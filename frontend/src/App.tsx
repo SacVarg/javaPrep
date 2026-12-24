@@ -3,7 +3,6 @@ import Layout from './components/Layout';
 import { Loading } from './components/ui';
 import { useAuth } from './context/AuthContext';
 import LoginPage from './pages/LoginPage';
-import RegisterPage from './pages/RegisterPage';
 import DashboardPage from './pages/DashboardPage';
 import SubjectsPage from './pages/SubjectsPage';
 import SubjectDetailPage from './pages/SubjectDetailPage';
@@ -55,7 +54,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<PublicOnly><LoginPage /></PublicOnly>} />
-      <Route path="/register" element={<PublicOnly><RegisterPage /></PublicOnly>} />
+      <Route path="/register" element={<Navigate to="/login" replace />} />
 
       <Route
         element={

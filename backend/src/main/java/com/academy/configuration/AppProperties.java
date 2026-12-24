@@ -37,7 +37,7 @@ public class AppProperties {
     @Getter
     @Setter
     public static class Registration {
-        private boolean enabled = true;
+        private boolean enabled = false;
     }
 
     @Getter

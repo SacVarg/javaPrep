@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, BookOpen, CheckCircle2, Code2, Layers, ListChecks, MessageSquare } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ArrowRight, BookOpen, Code2, Layers, ListChecks, MessageSquare } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ApiError } from '../services/api';
 
@@ -95,15 +95,9 @@ export default function LoginPage() {
           {submitting ? 'Signing in…' : 'Sign in'} <ArrowRight className="h-4 w-4" />
         </button>
       </form>
-      <p className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
-        New here? <Link to="/register" className="font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-400">Create an account</Link>
+      <p className="mt-6 text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
+        Need access? Ask an administrator to create an account for you.
       </p>
-      <div className="mt-8 rounded-xl border border-slate-200 bg-white p-4 text-xs leading-5 text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-slate-400">
-        <p className="mb-1 flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> Email or admin-created username accounts
-        </p>
-        Sign in with a username and password created by an administrator, or register with your own email. No credentials are bundled in the app; your progress is saved to PostgreSQL.
-      </div>
     </AuthShell>
   );
 }

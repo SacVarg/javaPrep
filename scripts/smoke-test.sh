@@ -2,7 +2,8 @@
 # End-to-end smoke test against a running backend.
 #
 # Required: BASE_URL (default http://localhost:8080)
-# Optional admin checks:
+# Optional admin checks (required when public registration is disabled, which is
+# the default; the admin then creates the smoke users through the Admin API):
 #   ADMIN_EMAIL / ADMIN_PASSWORD  bootstrap or existing ADMIN login; enables
 #                                 admin user-management, review-queue and SSRF checks
 #   SMOKE_INGEST_URL              a stable public HTML/text URL; enables the full
@@ -43,10 +44,48 @@ expect_status() {
 
 echo "Health: $(curl -sf "$BASE_URL/api/health")"
 
-REGISTER=$(curl -sf -X POST "$BASE_URL/api/auth/register" \
-  -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"displayName\":\"Smoke Tester\"}")
-TOKEN=$(printf '%s' "$REGISTER" | json_get 'd["token"]')
+ADMIN_TOKEN=""
+if [ -n "$ADMIN_EMAIL" ] && [ -n "$ADMIN_PASSWORD" ]; then
+  ADMIN_LOGIN=$(curl -sf -X POST "$BASE_URL/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}")
+  ADMIN_TOKEN=$(printf '%s' "$ADMIN_LOGIN" | json_get 'd["token"]')
+  side_role=$(printf '%s' "$ADMIN_LOGIN" | json_get 'd["user"]["role"]')
+  if [ "$side_role" != "ADMIN" ]; then echo "FAIL admin login role=$side_role"; exit 1; fi
+  echo "OK   admin login"
+fi
+
+# Uses admin-created username/password accounts when public registration is disabled
+# (the default); falls back to /api/auth/register only if the backend explicitly enables it.
+provision_user() {
+  local email="$1" username="$2" display="$3" token_var="$4" id_var="$5"
+  local code body
+  code=$(curl -s -o /tmp/academy-smoke.json -w '%{http_code}' -X POST "$BASE_URL/api/auth/register" \
+    -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$email\",\"password\":\"$PASSWORD\",\"displayName\":\"$display\"}")
+  if [ "$code" = "201" ]; then
+    body=$(cat /tmp/academy-smoke.json)
+    printf -v "$token_var" '%s' "$(printf '%s' "$body" | json_get 'd["token"]')"
+    printf -v "$id_var" '%s' "$(printf '%s' "$body" | json_get 'd["user"]["id"]')"
+    return 0
+  fi
+  if [ "$code" != "403" ] && [ "$code" != "404" ] && [ "$code" != "405" ]; then
+    echo "FAIL provisioning user via registration -> HTTP $code: $(head -c 400 /tmp/academy-smoke.json)"
+    exit 1
+  fi
+  if [ -z "$ADMIN_TOKEN" ]; then
+    echo "FAIL public registration is disabled (HTTP $code); set ADMIN_EMAIL and ADMIN_PASSWORD so the admin can create smoke users"
+    exit 1
+  fi
+  code=$(request_status POST "$BASE_URL/api/admin/users" "$ADMIN_TOKEN" \
+    "{\"username\":\"$username\",\"password\":\"$PASSWORD\",\"displayName\":\"$display\"}")
+  expect_status "admin creates smoke user $username" 201 "$code"
+  printf -v "$id_var" '%s' "$(json_get 'd["id"]' < /tmp/academy-smoke.json)"
+  body=$(curl -sf -X POST "$BASE_URL/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"email\":\"$username\",\"password\":\"$PASSWORD\"}")
+  printf -v "$token_var" '%s' "$(printf '%s' "$body" | json_get 'd["token"]')"
+}
+
+provision_user "$EMAIL" "smoke$STAMP" "Smoke Tester" TOKEN SMOKE_USER_ID
 AUTH="Authorization: Bearer $TOKEN"
 
 check() {
@@ -89,10 +128,7 @@ curl -sf -X PUT "$BASE_URL/api/notes" -H "$AUTH" -H 'Content-Type: application/j
 echo "OK   bookmark and note saved"
 
 # --- Per-user isolation -----------------------------------------------------
-OTHER_REGISTER=$(curl -sf -X POST "$BASE_URL/api/auth/register" \
-  -H 'Content-Type: application/json' \
-  -d "{\"email\":\"$OTHER_EMAIL\",\"password\":\"$PASSWORD\",\"displayName\":\"Other Tester\"}")
-OTHER_TOKEN=$(printf '%s' "$OTHER_REGISTER" | json_get 'd["token"]')
+provision_user "$OTHER_EMAIL" "smokeother$STAMP" "Other Tester" OTHER_TOKEN OTHER_USER_ID
 OTHER_BOOKMARKS=$(curl -sf -H "Authorization: Bearer $OTHER_TOKEN" "$BASE_URL/api/bookmarks" | json_get 'd["totalElements"]')
 OTHER_NOTES=$(curl -sf -H "Authorization: Bearer $OTHER_TOKEN" "$BASE_URL/api/notes" | json_get 'd["totalElements"]')
 if [ "$OTHER_BOOKMARKS" != "0" ] || [ "$OTHER_NOTES" != "0" ]; then
@@ -110,13 +146,7 @@ code=$(request_status GET "$BASE_URL/api/admin/resources/jobs" "$OTHER_TOKEN")
 expect_status "normal user blocked from admin ingestion jobs" 403 "$code"
 
 # --- Admin flow (optional credentials) --------------------------------------
-if [ -n "$ADMIN_EMAIL" ] && [ -n "$ADMIN_PASSWORD" ]; then
-  ADMIN_LOGIN=$(curl -sf -X POST "$BASE_URL/api/auth/login" -H 'Content-Type: application/json' \
-    -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}")
-  ADMIN_TOKEN=$(printf '%s' "$ADMIN_LOGIN" | json_get 'd["token"]')
-  side_role=$(printf '%s' "$ADMIN_LOGIN" | json_get 'd["user"]["role"]')
-  if [ "$side_role" != "ADMIN" ]; then echo "FAIL admin login role=$side_role"; exit 1; fi
-  echo "OK   admin login"
+if [ -n "$ADMIN_TOKEN" ]; then
 
   USERNAME="smokeuser$STAMP"
   code=$(request_status POST "$BASE_URL/api/admin/users" "$ADMIN_TOKEN" \
@@ -176,8 +206,8 @@ if [ -n "$ADMIN_EMAIL" ] && [ -n "$ADMIN_PASSWORD" ]; then
     fi
     INGEST_STATUS=$(json_get 'd["status"]' < /tmp/academy-smoke.json)
     INGEST_JOB_ID=$(json_get 'd["jobId"]' < /tmp/academy-smoke.json)
-    GEN_STATUS=$(json_get 'd["generationStatus"]' < /tmp/academy-smoke.json)
-    echo "OK   URL ingestion status=$INGEST_STATUS generation=$GEN_STATUS job=$INGEST_JOB_ID"
+    EXTRACT_STATUS=$(json_get 'd["generationStatus"]' < /tmp/academy-smoke.json)
+    echo "OK   URL ingestion status=$INGEST_STATUS extraction=$EXTRACT_STATUS job=$INGEST_JOB_ID"
     if [ "$INGEST_STATUS" = "DUPLICATE" ]; then
       echo "NOTE $SMOKE_INGEST_URL was already imported; skipping review/publish checks"
     else

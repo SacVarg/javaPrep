@@ -23,7 +23,7 @@ The backend follows a package-by-feature structure under `com.academy`:
 
 | Package | Responsibility |
 | --- | --- |
-| `auth` | Registration, login, JWT issue/parse, password change, rate limits |
+| `auth` | Login (email or username), JWT issue/parse, password change, rate limits; public registration endpoint guarded and disabled by default |
 | `user` | Profile, preferences, bookmarks, personal notes, entity title resolution |
 | `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search |
 | `coding` | Coding problems, test cases, attempts, SQL exercises |
@@ -33,7 +33,7 @@ The backend follows a package-by-feature structure under `com.academy`:
 | `revision` | Revision queue/calendar/stats and review endpoint |
 | `interview` | Mock interview sessions, question selection, rule-based/AI evaluation |
 | `ai` | Provider configuration, OpenAI-compatible client, quota/usage tracking |
-| `resource` | Curated resources, SSRF-safe URL ingestion, extraction, jobs |
+| `resource` | Curated resources, SSRF-safe URL ingestion, deterministic Q&A extraction/dedupe/classification, review/publish jobs |
 | `dashboard` / `analytics` | Readiness score, streaks, recommendations, charts |
 | `search` | Cross-entity search |
 | `common` | Error envelope, pagination, enums, JSON helpers, audit log |
@@ -42,7 +42,7 @@ The backend follows a package-by-feature structure under `com.academy`:
 
 ## Security model
 
-- **Authentication:** email + password, BCrypt(10), JWT HS256 with a minimum 32-byte secret. Stateless sessions. No secrets are hardcoded: the `prod` profile fails fast if `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `APP_JWT_SECRET` or `APP_CORS_ALLOWED_ORIGINS` are missing. `local` has explicit development-only fallbacks.
+- **Authentication:** email or admin-created username + password, BCrypt(10), JWT HS256 with a minimum 32-byte secret. Stateless sessions. Public self-registration is disabled by default (`APP_REGISTRATION_ENABLED=false`); `ADMIN` users create username/password accounts, activate/deactivate them, reset passwords and delete them via admin-only endpoints. No secrets are hardcoded: the `prod` profile fails fast if `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `APP_JWT_SECRET` or `APP_CORS_ALLOWED_ORIGINS` are missing. `local` has explicit development-only fallbacks.
 - **Authorization:** user-owned data (progress, notes, bookmarks, attempts, interviews, roadmaps) is always scoped by `userId`; admin endpoints use `@PreAuthorize("hasRole('ADMIN')")` plus URL-level rules.
 - **Rate limiting:** in-process sliding window on auth endpoints (`APP_AUTH_RATE_LIMIT_PER_MINUTE`, default 30/min/IP) and admin ingestion (10/min/IP). AI has a per-user daily request quota persisted in `ai_usage`.
 - **Input validation:** Jakarta Bean Validation on request DTOs; JSON columns are parsed with bounded structured helpers; error responses never include stack traces (`server.error.include-stacktrace=never`).
@@ -59,8 +59,9 @@ The backend follows a package-by-feature structure under `com.academy`:
 4. Manual redirect handling (max 3 hops); every redirect target is re-validated through the same checks, not just the initial URL.
 5. `robots.txt` fetched (64 KB cap) and matched for the target path with Allow/Disallow longest-prefix handling.
 6. Content-Type allowlist (`text/html`, `application/xhtml+xml`, `text/plain`); response body capped at 512 KB; connect/request timeouts.
-7. Only title, metadata, derived short summary and attribution are stored — never the full page. Deduped by normalized URL.
-8. Ingestion is not wrapped in a single long transaction, so failed job records persist even when the fetch fails.
+7. Extracts existing Q&A pairs deterministically from common layouts (schema.org FAQ JSON-LD/microdata, `details/summary`, question headings, accordion/FAQ classes, tables, definition lists, bold Q&A and plain Q/A text). Subject/topic detection and title/tag normalization run without AI; extracted pairs are deduplicated against the existing question bank and within the page.
+8. A limited readable excerpt, metadata, summary and attribution are saved as a `DRAFT` resource, and extracted pairs become `DRAFT` questions linked to the resource/job with the original source URL in their references. Admins review/edit/approve/publish; published questions appear in the matching subject/topic learning sections. If no Q&A can be extracted, the job is marked `FAILED` with a specific error (never a false success).
+9. Ingestion is not wrapped in a single long transaction, so failed job records persist even when the fetch/extraction fails.
 
 ## AI design
 
@@ -87,7 +88,7 @@ Roadmap generation distributes subjects, questions, coding/design/scenario tasks
 ## Frontend architecture
 
 - `src/services/api.ts`: typed fetch wrapper, bearer token storage, unified `ApiError`, query serialization, 401 broadcast.
-- `AuthContext` / `ThemeContext`: session restore, login/register/logout, dark/light theme.
+- `AuthContext` / `ThemeContext`: session restore, login/logout, dark/light theme (public registration UI is removed).
 - `Layout`: grouped sidebar (Overview, Practice, Study Plan, Workspace, full curriculum), global search, mobile drawer, admin entry.
 - TanStack Query for server state and cache invalidation after mutations; React Router routes for every module.
 - `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`.

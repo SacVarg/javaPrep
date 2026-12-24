@@ -4,7 +4,7 @@ Base URL locally: `http://localhost:8080`. All API routes are under `/api`. Open
 
 ## Conventions
 
-- **Auth:** `Authorization: Bearer <jwt>` for every endpoint except `/api/auth/register`, `/api/auth/login`, `/api/health`, `/actuator/health*` and Swagger paths.
+- **Auth:** `Authorization: Bearer <jwt>` for every endpoint except `/api/auth/login` (and `/api/auth/register`, which returns 403 `REGISTRATION_DISABLED` by default), `/api/health`, `/actuator/health*` and Swagger paths.
 - **Content type:** `application/json` (UTF-8).
 - **Errors:** consistent envelope; HTTP status matches `status`:
 
@@ -27,7 +27,7 @@ Validation failures return 400 with `code: "VALIDATION_ERROR"` and field details
 { "content": [], "page": 0, "size": 20, "totalElements": 0, "totalPages": 0, "first": true, "last": true }
 ```
 
-- **Auth response** (register returns 201, login 200):
+- **Auth response** (login returns 200; the opt-in registration endpoint returns 201 only when explicitly enabled):
 
 ```json
 {
@@ -44,8 +44,8 @@ Password rules: 8–72 characters, at least one letter and one number.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| POST | `/register` | Body `{email, password, displayName}` → 201 auth response. 409 `EMAIL_TAKEN`. Rate-limited. |
-| POST | `/login` | Body `{email, password}` → 200 auth response. 401 `INVALID_CREDENTIALS`. Rate-limited. |
+| POST | `/register` | Disabled by default: returns 403 `REGISTRATION_DISABLED`. If explicitly enabled with `APP_REGISTRATION_ENABLED=true`, body `{email, password, displayName}` → 201 auth response; 409 `EMAIL_TAKEN`. Rate-limited. Admin-created accounts use the admin user-management endpoints instead. |
+| POST | `/login` | Body `{email, password}` where `email` accepts either an email address or an admin-created username → 200 auth response. 401 `INVALID_CREDENTIALS`; 403 `ACCOUNT_DISABLED`. Rate-limited. |
 | GET | `/me` | Current user profile. |
 | POST | `/change-password` | Body `{currentPassword, newPassword}` → 204. |
 
@@ -155,8 +155,15 @@ Rule-based feedback is explicitly labeled “Rule-based evaluation (heuristic, n
 | --- | --- | --- |
 | GET | `/api/resources` | Public to authenticated users. Query `subjectId?, sourceType?, search?` → list. |
 | GET | `/api/resources/{id}` | Single resource. |
-| POST | `/api/admin/resources/ingest` | **ADMIN.** Body `{url, subjectId?, topicLabel?, sourceType?, publisher?}`. SSRF-safe synchronous fetch; returns `{jobId, status, duplicate, resource, message}`. 400 with specific codes like `BLOCKED_ADDRESS`, `INVALID_URL_PORT`, `INVALID_URL_SCHEME`. Rate-limited 10/min/IP. |
-| GET | `/api/admin/resources/jobs` | **ADMIN.** Recent ingestion jobs with status/error/HTTP status. |
+| POST | `/api/admin/resources/ingest` | **ADMIN.** Body `{url, subjectId?, topicLabel?, sourceType?, publisher?}`. SSRF-safe synchronous fetch that extracts existing Q&A pairs from common page layouts, classifies subject/topic, deduplicates against the question bank, and saves a `DRAFT` resource plus `DRAFT` questions (original source URL preserved in references). Returns `{jobId, status, duplicate, resource, message, generationStatus, generationMessage, questionCount, subjectSlug, topicLabel}` where `generationStatus` is `EXTRACTED`, `DUPLICATES`, or `SKIPPED` for an already-imported URL. If no Q&A can be extracted it returns 422 `QA_EXTRACTION_FAILED` and the job is persisted as `FAILED` with a specific message. Other errors: 400 like `BLOCKED_ADDRESS`, `INVALID_URL_PORT`, `INVALID_URL_SCHEME`, `ROBOTS_DISALLOWED`; 502 `FETCH_FAILED`. Rate-limited 10/min/IP. |
+| GET | `/api/admin/resources/jobs` | **ADMIN.** Recent ingestion jobs with status, error, HTTP status and extraction status/message. |
+| GET | `/api/admin/resources/jobs/{id}` | **ADMIN.** Job, imported resource (metadata + extracted excerpt) and its extracted draft/published questions for review. |
+| POST | `/api/admin/resources/jobs/{id}/retry` | **ADMIN.** Retry fetching/extraction for a failed job, or re-extract Q&A from saved content for a job that has a resource (already-published jobs are not changed). Returns `IngestResult`; 422 `QA_EXTRACTION_FAILED` with persisted failure details when no pairs can be extracted. |
+| POST | `/api/admin/resources/jobs/{id}/publish` | **ADMIN.** Approve/publish the extracted resource and its draft questions into their matching subject/topic learning section. Returns `{message, job, resource, publishedQuestions}`. |
+| DELETE | `/api/admin/resources/jobs/{id}` | **ADMIN.** Delete an ingestion job with its imported resource and extracted questions → 204. |
+| PUT | `/api/admin/resources/{id}` | **ADMIN.** Edit imported resource fields before publishing (`title`, `summary`, `publisher`, `author`, `publicationDate`, `attribution`, `subjectId`, `topicLabel`, `extractedContent`, `sourceType`). |
+| POST | `/api/admin/resources/{id}/publish` | **ADMIN.** Publish this resource and any draft questions linked to it/jobs. |
+| DELETE | `/api/admin/resources/{id}` | **ADMIN.** Delete a resource with its linked jobs/questions → 204. |
 | POST | `/api/admin/resources` | **ADMIN.** Manual curated resource: `{url, title, publisher?, author?, publicationDate?, subjectId?, topicLabel?, summary, attribution?, sourceType?}` → 201. No fetch is performed. |
 
 ## AI

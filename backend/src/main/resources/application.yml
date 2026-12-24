@@ -72,7 +72,7 @@ app:
   cors:
     allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:4173}
   registration:
-    enabled: ${APP_REGISTRATION_ENABLED:true}
+    enabled: ${APP_REGISTRATION_ENABLED:false}
   admin-email: ${APP_ADMIN_EMAIL:}
   seed:
     enabled: ${APP_SEED_ENABLED:true}

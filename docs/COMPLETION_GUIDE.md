@@ -41,7 +41,7 @@ cd frontend && npm test && npm run build && cd ..
 cd backend && mvn -B verify && cd ..
 ```
 
-Acceptance: 66 local backend tests + frontend 11 tests pass; Testcontainers IT runs in CI. CI also verifies the GitHub Pages subpath build (`VITE_BASE_PATH=/javaPrep/`) and both Docker images.
+Acceptance: 89 local backend tests + frontend 12 tests pass; Testcontainers IT runs in CI. CI also verifies the GitHub Pages subpath build (`VITE_BASE_PATH=/javaPrep/`) and both Docker images.
 
 ### 2.1 Create the database (Neon)
 
@@ -105,7 +105,7 @@ Acceptance: 66 local backend tests + frontend 11 tests pass; Testcontainers IT r
 Never set `SPRING_PROFILES_ACTIVE=local` in production — `prod` fails fast if required variables are missing, while `local` contains development fallbacks.
 
 5. Deploy and watch logs for Flyway migration + seed:
-   `Content seed complete in ...: 92 questions, 19 coding problems, 10 SQL exercises, 8 system design problems, 12 scenarios, 44 resources...`
+   `Content seed complete in ...: 186 questions, 19 coding problems, 10 SQL exercises, 8 system design problems, 12 scenarios, 44 resources...`
    Verify:
    ```bash
    curl -s https://<api-service>.onrender.com/api/health
@@ -144,7 +144,7 @@ Never set `SPRING_PROFILES_ACTIVE=local` in production — `prod` fails fast if 
 
 ### 2.5 First production login & admin
 
-1. Open `https://sacvarg.github.io/javaPrep/`, register a normal user or log in with the bootstrap admin.
+1. Open `https://sacvarg.github.io/javaPrep/` and log in with the bootstrap admin (public registration is disabled).
 2. If you set bootstrap admin envs, log in at `/login`; the **Admin Console** appears in the sidebar for `ADMIN`.
 3. Verify `/admin`: AI Provider status shows unavailable (expected without key), Resource Ingestion shows SSRF guard errors on bad URLs (e.g. `http://127.0.0.1/`), and jobs load.
 4. Optionally remove `APP_BOOTSTRAP_ADMIN_PASSWORD` from Render env once you no longer want env-managed credentials (the account persists; leaving it set means each restart re-applies the configured password). Keep the password in a password manager.
@@ -155,7 +155,7 @@ Never set `SPRING_PROFILES_ACTIVE=local` in production — `prod` fails fast if 
 - [ ] Render logs show Flyway applied `V1` and seed content loaded; no startup errors.
 - [ ] `GET /api/health` and `/actuator/health` return `UP`.
 - [ ] Browser Network tab shows API calls to `https://<api-service>.onrender.com/api/...` with no CORS errors (Render `APP_CORS_ALLOWED_ORIGINS` is `https://sacvarg.github.io` without the repo path).
-- [ ] Register → login → dashboard works; first request after Render free-tier idle may take 30–60 s (cold start) — retry if needed.
+- [ ] Login with the bootstrap admin or an admin-created username works; the login page has no public registration link or account-info section; first request after Render free-tier idle may take 30–60 s (cold start) — retry if needed.
 - [ ] Question list/detail, coding problem, SQL exercise, system design, scenario, mock interview (rule-based), revision due, roadmap creation and search work.
 - [ ] `VITE_API_BASE_URL` repository variable has no trailing slash and no `/api` suffix.
 - [ ] `/admin` only works for ADMIN; a normal `USER` gets the access-denied screen and backend returns 403.
@@ -234,7 +234,7 @@ Add a contract test using a local mock OpenAI-compatible HTTP server (e.g. JDK `
 - provider 5xx returns 502 `AI_PROVIDER_ERROR` without leaking the key.
 Then, when you have a real key, run a manual smoke in Render with `AI_ENABLED=true`, `AI_API_KEY=...`, modest `AI_DAILY_REQUEST_LIMIT`, verify assistant chat and AI mock interview, then decide whether to keep it enabled.
 
-### 3.7 Content expansion (92 → 200–300+ questions)
+### 3.7 Content expansion (186 → 250–300+ questions)
 
 Use `docs/CONTENT_GUIDELINES.md`; do not pad with duplicates. Suggested batches:
 1. Core Java / JVM / concurrency (add depth on memory model, GC collectors, virtual threads, structured concurrency, CompletableFuture failure modes).

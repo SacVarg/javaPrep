@@ -23,10 +23,10 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 ### Curriculum
 | Table | Purpose |
 | --- | --- |
-| `subjects` | 18 subjects with category, icon, color, ordering |
+| `subjects` | 20 subjects with category, icon, color, ordering |
 | `topics` | Topics within subjects (indexed by subject) |
 | `subtopics` | Optional subtopic layer under topics |
-| `questions` | Question text, difficulty, experience level, type, Java/Spring versions, tags; indexed by subject/topic/difficulty/type |
+| `questions` | Question text, difficulty, experience level, type, Java/Spring versions, tags, `publication_status` (`DRAFT`/`PUBLISHED`), `frequently_asked`, source resource/ingestion job links; indexed by subject/topic/difficulty/type |
 | `question_answers` | Three answer formats per question (`QUICK`, `DETAILED`, `REAL_WORLD`) |
 | `follow_up_questions` | Follow-up prompt + answer per question |
 | `question_relations` | Related question links with relation type |
@@ -40,8 +40,8 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | `sql_exercises` | Description, schema, sample data, expected result, hint, solution, explanation |
 | `system_design_problems` | HLD/LLD fields: requirements, NFRs, capacity, architecture, API, DB design, scaling, failure, security, bottlenecks, trade-offs, Java sketch |
 | `production_scenarios` | Incident story fields: symptoms, questions, investigation, tools, root causes, steps, resolution, prevention, interview answer |
-| `learning_resources` | Curated/ingested resources: URL, title, publisher, author, summary, source type, attribution |
-| `resource_ingestion_jobs` | Ingestion history with status, HTTP code, error message, resulting resource |
+| `learning_resources` | Curated/ingested resources: URL, title, publisher, author, summary, attribution, `publication_status` (`DRAFT`/`PUBLISHED`), extracted excerpt for admin review, source ingestion job link |
+| `resource_ingestion_jobs` | Ingestion history with status, HTTP code, error, resulting resource, subject/topic classification, extraction status (`NOT_STARTED`/`EXTRACTED`/`DUPLICATES`/`FAILED`/`SKIPPED`), extraction message/count and approval timestamp |
 
 ### Learning state
 | Table | Purpose | Notable constraints |
@@ -70,22 +70,24 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 ## Migrations
 
 - `V1__init_schema.sql` creates all tables, indexes, check constraints and the default AI provider configuration row.
-- Add new migrations as `V2__description.sql` etc.; never edit an applied migration.
+- `V2__admin_users_and_ingestion_workflow.sql` adds username/active admin-managed accounts, question/resource publication status, frequently-asked flag, source/job links, extracted content and ingestion classification/extraction fields.
+- `V3__extracted_question_statuses.sql` expands the extraction status constraint with `EXTRACTED` and `DUPLICATES`.
+- Add new migrations as `V4__description.sql` etc.; never edit an applied migration.
 - Seed content is **not** in migrations. It is loaded idempotently by `ContentSeeder` from YAML at startup (`APP_SEED_ENABLED`).
 
 ## Seeded data (actual)
 
 | Entity | Count |
 | --- | --- |
-| Subjects | 18 (topics/subtopics nested) |
-| Questions | 92 (each with 3 answer formats, follow-ups, references) |
+| Subjects | 20 (topics/subtopics nested) |
+| Questions | 186 (each with 3 answer formats, follow-ups, references) |
 | Coding problems | 19 |
 | SQL exercises | 10 |
 | System design problems | 8 (4 HLD + 4 LLD) |
 | Production scenarios | 12 |
 | Learning resources | 44 |
 
-Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. Content is intentionally smaller than a commercial question bank — see `docs/PROJECT_PROGRESS.md`.
+Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. The 186-question seed is quality-first and designed for expansion following `docs/CONTENT_GUIDELINES.md`.
 
 ## Backup/operations notes
 

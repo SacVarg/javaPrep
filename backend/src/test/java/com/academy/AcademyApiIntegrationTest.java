@@ -7,6 +7,7 @@ import com.academy.resource.LearningResource;
 import com.academy.resource.LearningResourceRepository;
 import com.academy.resource.ResourceIngestionJob;
 import com.academy.resource.ResourceIngestionJobRepository;
+import com.academy.resource.QuestionKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -761,7 +762,7 @@ class AcademyApiIntegrationTest {
         job.setTitle("Imported resource " + suffix);
         job.setSummary("Summary of imported resource " + suffix);
         job.setGenerationStatus("FAILED");
-        job.setGenerationMessage("Previous generation attempt failed.");
+        job.setGenerationMessage("Previous extraction attempt failed.");
         job.setQuestionCount(0);
         job.setStartedAt(Instant.now());
         job.setCompletedAt(Instant.now());
@@ -774,7 +775,13 @@ class AcademyApiIntegrationTest {
         resource.setSubjectId(subject.getId());
         resource.setTopicLabel(topic.getTitle());
         resource.setSummary("Summary of imported resource " + suffix);
-        resource.setExtractedContent("Extracted content about HashMap internals and resizing for " + marker);
+        resource.setExtractedContent("""
+                Q: How does HashMap resize buckets in Java %s?
+                A: HashMap doubles its table capacity when size exceeds capacity multiplied by the load factor and rehashes entries for %s.
+
+                Q: Why is ConcurrentHashMap size weakly consistent in Java %s?
+                A: ConcurrentHashMap computes size estimates without locking the whole map, so concurrent updates may not be reflected for %s.
+                """.formatted(marker, marker, marker, marker));
         resource.setSourceType(ResourceSourceType.INGESTED);
         resource.setVerified(true);
         resource.setAttribution("Source: " + url);
@@ -806,43 +813,35 @@ class AcademyApiIntegrationTest {
         JsonNode retried = objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/retry")
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.generationStatus").value("NOT_CONFIGURED"))
-                .andExpect(jsonPath("$.questionCount").value(0))
+                .andExpect(jsonPath("$.generationStatus").value("EXTRACTED"))
+                .andExpect(jsonPath("$.questionCount").value(2))
                 .andExpect(jsonPath("$.duplicate").value(false))
                 .andReturn().getResponse().getContentAsString());
         assertFalse(retried.get("message").asText().isBlank());
         assertFalse(retried.get("generationMessage").asText().isBlank());
+        assertTrue(retried.get("generationMessage").asText().contains("existing question-and-answer pair"));
 
         LearningResource refreshed = resourceRepository.findById(resourceId).orElseThrow();
         assertEquals("DRAFT", refreshed.getPublicationStatus());
         assertTrue(refreshed.getExtractedContent().contains(marker));
 
-        Question draft = new Question();
-        draft.setSubjectId(subject.getId());
-        draft.setTopicId(topic.getId());
-        draft.setSlug("ingested-q-" + suffix);
-        draft.setTitle("Generated draft " + marker);
-        draft.setDifficulty(Difficulty.HARD);
-        draft.setExperienceLevel(ExperienceLevel.SENIOR);
-        draft.setQuestionType(QuestionType.CONCEPTUAL);
-        draft.setTags("hashmap,ingested");
-        draft.setPracticalExample("Practical example for imported question");
-        draft.setCommonMistakes("Common mistakes");
-        draft.setInterviewerExpectations("Expectations");
-        draft.setReferencesJson("[]");
-        draft.setPublicationStatus("DRAFT");
-        draft.setSourceResourceId(resourceId);
-        draft.setIngestionJobId(jobId);
-        draft.setSortOrder(9998);
-        draft = questionRepository.save(draft);
-        long draftId = draft.getId();
-        for (AnswerFormat format : AnswerFormat.values()) {
-            QuestionAnswer answer = new QuestionAnswer();
-            answer.setQuestionId(draftId);
-            answer.setAnswerFormat(format);
-            answer.setContent("Imported draft " + format.name() + " " + marker);
-            answerRepository.save(answer);
-        }
+        JsonNode extractedDetail = getJson("/api/admin/resources/jobs/" + jobId, adminToken);
+        assertEquals("EXTRACTED", extractedDetail.get("job").get("generationStatus").asText());
+        assertEquals(2, extractedDetail.get("questions").size());
+        JsonNode firstDraft = extractedDetail.get("questions").get(0);
+        assertEquals("DRAFT", firstDraft.get("publicationStatus").asText());
+        assertEquals(resourceId, firstDraft.get("sourceResourceId").asLong());
+        assertEquals(jobId, firstDraft.get("ingestionJobId").asLong());
+        long firstDraftId = firstDraft.get("id").asLong();
+        String firstDraftSlug = firstDraft.get("slug").asText();
+        JsonNode firstDraftDetail = getJson("/api/admin/questions/" + firstDraftId, adminToken);
+        assertTrue(firstDraftDetail.get("references").toString().contains(url),
+                "imported question must preserve its original source URL");
+        assertEquals(subject.getId().longValue(), firstDraftDetail.get("subjectId").asLong());
+        assertEquals(topic.getId().longValue(), firstDraftDetail.get("topicId").asLong());
+        assertTrue(firstDraftDetail.get("answers").get("detailed").asText().contains(marker));
+        assertFalse(firstDraftDetail.get("answers").get("quick").asText().isBlank());
+        assertFalse(firstDraftDetail.get("answers").get("realWorld").asText().isBlank());
 
         JsonNode updatedResource = objectMapper.readTree(mockMvc.perform(put("/api/admin/resources/" + resourceId)
                         .header("Authorization", bearer(adminToken))
@@ -850,7 +849,7 @@ class AcademyApiIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "title", "Reviewed resource " + marker,
                                 "summary", "Reviewed summary " + marker,
-                                "extractedContent", "Reviewed extracted content " + marker,
+                                "extractedContent", refreshed.getExtractedContent(),
                                 "topicLabel", topic.getTitle(),
                                 "author", "Academy Reviewer",
                                 "sourceType", "INGESTED"))))
@@ -867,14 +866,19 @@ class AcademyApiIntegrationTest {
         mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/publish")
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.publishedQuestions").value(1))
+                .andExpect(jsonPath("$.publishedQuestions").value(2))
                 .andExpect(jsonPath("$.job.status").value("PUBLISHED"))
                 .andExpect(jsonPath("$.resource.publicationStatus").value("PUBLISHED"));
 
         JsonNode afterPublishQuestions = getJson("/api/questions?search=" + marker, user.token());
-        assertEquals(1, afterPublishQuestions.get("totalElements").asInt());
-        JsonNode publishedQuestion = getJson("/api/questions/ingested-q-" + suffix, user.token());
-        assertEquals("Generated draft " + marker, publishedQuestion.get("title").asText());
+        assertEquals(2, afterPublishQuestions.get("totalElements").asInt());
+        JsonNode inMatchingLearningSection = getJson("/api/questions?subject=core-java&topicId=" + topic.getId()
+                + "&search=" + marker, user.token());
+        assertEquals(2, inMatchingLearningSection.get("totalElements").asInt());
+        JsonNode publishedQuestion = getJson("/api/questions/" + firstDraftSlug, user.token());
+        assertEquals(subject.getSlug(), publishedQuestion.get("subjectSlug").asText());
+        assertEquals(topic.getTitle(), publishedQuestion.get("topicTitle").asText());
+        assertTrue(publishedQuestion.get("references").toString().contains(url));
         JsonNode afterPublishResources = getJson("/api/resources?search=" + marker, user.token());
         assertEquals(1, afterPublishResources.size());
         assertEquals("Reviewed resource " + marker, afterPublishResources.get(0).get("title").asText());
@@ -882,18 +886,147 @@ class AcademyApiIntegrationTest {
         JsonNode publishedDetail = getJson("/api/admin/resources/jobs/" + jobId, adminToken);
         assertEquals("PUBLISHED", publishedDetail.get("job").get("status").asText());
         assertFalse(publishedDetail.get("job").get("approvedAt").isNull());
-        assertEquals(1, publishedDetail.get("questions").size());
+        assertEquals(2, publishedDetail.get("questions").size());
+
+        // Retrying an already-published import must not unpublish it or recreate draft copies.
+        objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/retry")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.generationStatus").value("EXTRACTED"))
+                .andExpect(jsonPath("$.questionCount").value(2))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("already published")))
+                .andReturn().getResponse().getContentAsString());
+        assertEquals("PUBLISHED", resourceRepository.findById(resourceId).orElseThrow().getPublicationStatus());
+        assertEquals(2, getJson("/api/questions?search=" + marker, user.token()).get("totalElements").asInt());
 
         mockMvc.perform(delete("/api/admin/resources/jobs/" + jobId)
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isNoContent());
         mockMvc.perform(get("/api/admin/resources/jobs/" + jobId).header("Authorization", bearer(adminToken)))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/questions/ingested-q-" + suffix).header("Authorization", bearer(user.token())))
+        mockMvc.perform(get("/api/questions/" + firstDraftSlug).header("Authorization", bearer(user.token())))
                 .andExpect(status().isNotFound());
-        assertFalse(questionRepository.existsById(draftId));
+        assertFalse(questionRepository.existsById(firstDraftId));
         assertFalse(resourceRepository.existsById(resourceId));
         assertEquals(0, getJson("/api/resources?search=" + marker, user.token()).size());
+    }
+
+    @Test
+    void ingestionRetryDeduplicatesAndReportsExtractionFailures() throws Exception {
+        String adminToken = loginAdmin();
+        TestUser user = registerUser();
+        long adminId = getJson("/api/auth/me", adminToken).get("id").asLong();
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String marker = "dedupemarker" + suffix;
+        Subject subject = subjectRepository.findBySlug("core-java").orElseThrow();
+        Topic topic = topicRepository.findBySubjectIdAndSlug(subject.getId(), "collections").orElseThrow();
+        Question existing = questionRepository.findAll().stream()
+                .filter(q -> "PUBLISHED".equals(q.getPublicationStatus()))
+                .filter(q -> q.getTitle().length() >= 12 && q.getTitle().length() <= 500)
+                .findFirst().orElseThrow();
+
+        String uniqueQuestion = "How does a custom classloader delegate for " + marker + "?";
+        String url = "https://example.com/dedupe/" + suffix;
+        ResourceIngestionJob job = seedReviewJobWithResource(adminId, subject, topic, url,
+                "Dedupe import " + marker,
+                "Q: " + existing.getTitle() + "\n"
+                        + "A: Existing answer text used to test duplicate detection for " + marker + ".\n\n"
+                        + "Q: " + uniqueQuestion + "\n"
+                        + "A: A custom classloader delegates to its parent first unless it overrides loadClass for plugin isolation.");
+        long jobId = job.getId();
+        long resourceId = job.getResourceId();
+
+        JsonNode retried = objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/retry")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.generationStatus").value("EXTRACTED"))
+                .andExpect(jsonPath("$.questionCount").value(1))
+                .andReturn().getResponse().getContentAsString());
+        assertTrue(retried.get("generationMessage").asText().contains("Skipped 1 duplicate"));
+        JsonNode jobDetail = getJson("/api/admin/resources/jobs/" + jobId, adminToken);
+        assertEquals(1, jobDetail.get("questions").size());
+        assertEquals(uniqueQuestion, jobDetail.get("questions").get(0).get("title").asText());
+        assertEquals(1, questionRepository.findAll().stream()
+                .filter(q -> QuestionKeys.normalizeTitle(q.getTitle())
+                        .equals(QuestionKeys.normalizeTitle(existing.getTitle()))).count());
+
+        String duplicateUrl = "https://example.com/dedupe-duplicate/" + suffix;
+        ResourceIngestionJob duplicateJob = seedReviewJobWithResource(adminId, subject, topic, duplicateUrl,
+                "All duplicate import " + marker,
+                "Q: " + existing.getTitle() + "\n"
+                        + "A: Another extracted answer text that should not create a duplicate question " + marker + ".");
+        JsonNode duplicateResult = objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/jobs/" + duplicateJob.getId() + "/retry")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.generationStatus").value("DUPLICATES"))
+                .andExpect(jsonPath("$.questionCount").value(0))
+                .andReturn().getResponse().getContentAsString());
+        assertTrue(duplicateResult.get("generationMessage").asText().contains("already exists"));
+        assertEquals(0, getJson("/api/admin/resources/jobs/" + duplicateJob.getId(), adminToken)
+                .get("questions").size());
+
+        String emptyUrl = "https://example.com/no-qa/" + suffix;
+        ResourceIngestionJob emptyJob = seedReviewJobWithResource(adminId, subject, topic, emptyUrl,
+                "No Q&A import " + marker,
+                "This is a general overview article about Java with prose only and no interview questions or answers.");
+        mockMvc.perform(post("/api/admin/resources/jobs/" + emptyJob.getId() + "/retry")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("QA_EXTRACTION_FAILED"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("No existing question-and-answer pairs")));
+        JsonNode failedJob = getJson("/api/admin/resources/jobs/" + emptyJob.getId(), adminToken);
+        assertEquals("FAILED", failedJob.get("job").get("generationStatus").asText());
+        assertEquals("FAILED", failedJob.get("job").get("status").asText());
+        assertTrue(failedJob.get("job").get("errorMessage").asText().contains("No existing question-and-answer pairs"));
+        assertEquals(0, failedJob.get("questions").size());
+
+        // Verify the imported draft is visible only in admin review until published, then visible in learning sections.
+        assertEquals(0, getJson("/api/questions?search=" + marker, user.token()).get("totalElements").asInt());
+        assertNotNull(resourceRepository.findById(resourceId).orElse(null));
+
+        for (ResourceIngestionJob j : List.of(job, duplicateJob, emptyJob)) {
+            mockMvc.perform(delete("/api/admin/resources/jobs/" + j.getId())
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isNoContent());
+        }
+        assertEquals(0, getJson("/api/admin/resources/jobs", adminToken).findValues("url").stream()
+                .filter(value -> value.asText().contains(suffix)).count());
+    }
+
+    private ResourceIngestionJob seedReviewJobWithResource(long adminId, Subject subject, Topic topic,
+                                                          String url, String title, String extractedContent) {
+        ResourceIngestionJob job = new ResourceIngestionJob();
+        job.setUrl(url);
+        job.setStatus("REVIEW");
+        job.setRequestedBy(adminId);
+        job.setSubjectId(subject.getId());
+        job.setTopicLabel(topic.getTitle());
+        job.setTitle(title);
+        job.setSummary(title + " summary");
+        job.setGenerationStatus("FAILED");
+        job.setGenerationMessage("Previous extraction attempt failed.");
+        job.setQuestionCount(0);
+        job.setStartedAt(Instant.now());
+        job.setCompletedAt(Instant.now());
+        job = jobRepository.save(job);
+
+        LearningResource resource = new LearningResource();
+        resource.setUrl(url);
+        resource.setTitle(title);
+        resource.setSubjectId(subject.getId());
+        resource.setTopicLabel(topic.getTitle());
+        resource.setSummary(title + " summary");
+        resource.setExtractedContent(extractedContent);
+        resource.setSourceType(ResourceSourceType.INGESTED);
+        resource.setVerified(true);
+        resource.setAttribution("Source: " + url);
+        resource.setCreatedBy(adminId);
+        resource.setPublicationStatus("DRAFT");
+        resource.setIngestionJobId(job.getId());
+        resource = resourceRepository.save(resource);
+        job.setResourceId(resource.getId());
+        return jobRepository.save(job);
     }
 
     @Test

@@ -20,7 +20,7 @@ Strongly recommended:
 
 - `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` — create or synchronize the admin for the Admin Console (both must be set). Password: 8+ chars with a letter and a number. Changing either value and restarting updates the account; changing the email creates/activates the new admin and deactivates the previous bootstrap ADMIN so old credentials stop working. Removing the password variable leaves the existing account untouched.
 - `APP_SEED_ENABLED=true` — load curriculum on first boot (idempotent).
-- `APP_REGISTRATION_ENABLED=true` (or `false` for a private instance).
+- `APP_REGISTRATION_ENABLED` defaults to `false` and the blueprint sets it explicitly to `false`: public account creation is disabled and the login page has no signup/account-info section. Admins create username/password users in **Admin Console → Users**. Set `true` only if you deliberately want self-registration.
 - `AI_ENABLED=false` unless you also set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. With AI disabled, assistant endpoints return 409 with a clear message and mock interviews use rule-based evaluation.
 
 Never commit `.env` or real secrets. See `.env.example` for the full list.
@@ -84,7 +84,7 @@ Flyway migrates and the seeder loads content on first start. Free Render service
 
 ### 3. First production login
 
-Open `https://<github-username>.github.io/<repo>/`, register or log in with the bootstrap admin, verify the **Admin Console** appears for `ADMIN` only, and then remove `APP_BOOTSTRAP_ADMIN_PASSWORD` from Render if it was used.
+Open `https://<github-username>.github.io/<repo>/` and log in with the bootstrap admin (or an admin-created account); public registration is disabled. Verify the **Admin Console** appears for `ADMIN` only, create normal users under **Users**, and then remove `APP_BOOTSTRAP_ADMIN_PASSWORD` from Render if it was used. In **URL Ingestion**, paste a technical interview page URL to extract existing Q&A pairs, review/edit the imported drafts, approve/publish them into the matching subject/topic, and confirm failed extraction shows an explicit error rather than a false success.
 
 ## Option C — Cloudflare Pages (alternative frontend)
 

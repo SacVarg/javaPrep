@@ -6,8 +6,8 @@ Seed content lives in `backend/src/main/resources/seed/` and is loaded idempoten
 
 | File | Contents |
 | --- | --- |
-| `subjects.yml` | 18 subjects with category, description, icon, color and nested topics/subtopics |
-| `questions/*.yml` | One file per subject; 92 questions total (5–6 per subject) |
+| `subjects.yml` | 20 subjects with category, description, icon, color and nested topics/subtopics |
+| `questions/*.yml` | One file per subject; 186 questions total |
 | `coding-problems.yml` | 19 Java coding problems |
 | `sql-exercises.yml` | 10 SQL exercises |
 | `system-design.yml` | 8 system design problems (4 HLD + 4 LLD) |
@@ -60,4 +60,4 @@ Only curated metadata and short summaries are stored, with attribution and sourc
 
 ## Current volume honesty
 
-The seeded curriculum is **quality-first and modest**: 92 questions across 18 subjects. It demonstrates every feature and provides genuine study value, but it is not a complete commercial question bank. Expanding toward 250–300+ questions should follow the same schema and quality bar; no filler or duplicate questions should be added just to inflate counts.
+The seeded curriculum is **quality-first**: 186 questions across 20 subjects, including system design and production troubleshooting. Expansion should follow the same schema and quality bar; no filler or duplicate questions should be added just to inflate counts.

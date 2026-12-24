@@ -18,7 +18,7 @@ import java.util.Locale;
 /**
  * Creates optional accounts from environment variables and the default AI provider
  * configuration row. No credentials are hardcoded here; if env variables are absent
- * nothing is created and users register through the public registration endpoint.
+ * nothing is created and administrators create accounts from the Admin Console.
  */
 @Slf4j
 @Component

@@ -33,6 +33,8 @@ services:
         sync: false
       - key: APP_SEED_ENABLED
         value: "true"
+      - key: APP_REGISTRATION_ENABLED
+        value: "false"
       - key: APP_BOOTSTRAP_ADMIN_EMAIL
         sync: false
       - key: APP_BOOTSTRAP_ADMIN_PASSWORD

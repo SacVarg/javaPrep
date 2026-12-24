@@ -13,7 +13,7 @@ import java.util.*;
  * Heuristic subject/topic identification for admin-ingested content. Works without AI:
  * scores explicit keyword hits in the page title, URL and extracted text against the
  * curriculum subjects and topics. Administrators can always override the assignment
- * while reviewing the imported resource or its generated questions.
+ * while reviewing the imported resource or its extracted draft questions.
  */
 @Component
 public class IngestionClassifier {

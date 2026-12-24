@@ -9,7 +9,6 @@ import com.academy.question.Question;
 import com.academy.question.QuestionRepository;
 import com.academy.question.Subject;
 import com.academy.question.SubjectRepository;
-import com.academy.resource.ContentQuestionGenerator.Outcome;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -100,7 +99,8 @@ public class ResourceIngestionService {
     private final ResourceIngestionJobRepository jobRepository;
     private final SubjectRepository subjectRepository;
     private final IngestionClassifier classifier;
-    private final ContentQuestionGenerator questionGenerator;
+    private final InterviewQaExtractor qaExtractor;
+    private final GeneratedQuestionWriter questionWriter;
     private final QuestionRepository questionRepository;
     private final AdminQuestionService adminQuestionService;
     private final AuditService auditService;
@@ -111,7 +111,8 @@ public class ResourceIngestionService {
                                     LearningResourceRepository resourceRepository,
                                     ResourceIngestionJobRepository jobRepository,
                                     SubjectRepository subjectRepository,
-                                    IngestionClassifier classifier, ContentQuestionGenerator questionGenerator,
+                                    IngestionClassifier classifier, InterviewQaExtractor qaExtractor,
+                                    GeneratedQuestionWriter questionWriter,
                                     QuestionRepository questionRepository, AdminQuestionService adminQuestionService,
                                     AuditService auditService) {
         this.properties = properties;
@@ -120,7 +121,8 @@ public class ResourceIngestionService {
         this.jobRepository = jobRepository;
         this.subjectRepository = subjectRepository;
         this.classifier = classifier;
-        this.questionGenerator = questionGenerator;
+        this.qaExtractor = qaExtractor;
+        this.questionWriter = questionWriter;
         this.questionRepository = questionRepository;
         this.adminQuestionService = adminQuestionService;
         this.auditService = auditService;
@@ -232,11 +234,11 @@ public class ResourceIngestionService {
             duplicate.setStartedAt(now);
             duplicate.setCompletedAt(now);
             duplicate.setGenerationStatus("SKIPPED");
-            duplicate.setGenerationMessage("Already imported; no new content was fetched and no questions were generated.");
+            duplicate.setGenerationMessage("Already imported; no new content was fetched and no questions were extracted.");
             duplicate.setQuestionCount(questionCount);
             duplicate = jobRepository.save(duplicate);
             String message = "This URL is already imported as a " + resource.getPublicationStatus().toLowerCase(Locale.ROOT)
-                    + " resource. No new content was fetched or questions generated; open the existing import to review or publish it.";
+                    + " resource. No new content was fetched or questions extracted; open the existing import to review or publish it.";
             return new IngestResult(duplicate.getId(), "DUPLICATE", true, toView(resource), message,
                     "SKIPPED", duplicate.getGenerationMessage(), questionCount,
                     subjectSlug(resource.getSubjectId()), resource.getTopicLabel());
@@ -276,6 +278,19 @@ public class ResourceIngestionService {
             }
             String body = new String(page.body(), page.charset());
             ExtractedPage extracted = extractPage(body, page.contentType(), page.finalUri());
+
+            List<InterviewQaExtractor.ExtractedQa> qaPairs = qaExtractor.extract(body, page.contentType(), page.finalUri());
+            if (qaPairs.isEmpty()) {
+                String failure = extracted.text == null || extracted.text.isBlank()
+                        ? "The page was fetched (HTTP " + page.status() + "), but no readable content or question-and-answer pairs could be extracted. It may require JavaScript or login; nothing was imported."
+                        : "The page was fetched (HTTP " + page.status() + "), but no existing question-and-answer pairs could be extracted from its layout. It may render questions with JavaScript or use an unsupported format; nothing was imported.";
+                job.setGenerationStatus("FAILED");
+                job.setGenerationMessage(failure);
+                job.setQuestionCount(0);
+                job = jobRepository.save(job);
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "QA_EXTRACTION_FAILED", failure);
+            }
+
             String title = extracted.title == null || extracted.title.isBlank()
                     ? fallbackTitle(page.finalUri()) : extracted.title;
             String description = extracted.description == null || extracted.description.isBlank()
@@ -322,35 +337,42 @@ public class ResourceIngestionService {
             job.setCompletedAt(Instant.now());
             job = jobRepository.save(job);
 
-            Outcome outcome;
-            try {
-                outcome = questionGenerator.generate(job.getRequestedBy(), job, resource, classification);
-            } catch (Exception ex) {
-                log.warn("Question generation failed unexpectedly for resource {}: {}", resource.getId(), ex.toString());
-                outcome = new Outcome("FAILED", "Question generation failed unexpectedly. "
-                        + "Extracted content was saved and can be reviewed; retry generation later.", 0);
+            ExtractionSave saved = saveExtractedQuestions(job, resource, classification, qaPairs);
+            String outcomeStatus = saved.savedCount() > 0 ? "EXTRACTED" : "DUPLICATES";
+            String outcomeMessage;
+            if (saved.savedCount() > 0) {
+                outcomeMessage = "Extracted " + saved.savedCount() + " existing question-and-answer pair"
+                        + (saved.savedCount() == 1 ? "" : "s")
+                        + " and saved " + (saved.savedCount() == 1 ? "it" : "them") + " as draft question"
+                        + (saved.savedCount() == 1 ? "" : "s") + "."
+                        + (saved.duplicateCount() > 0
+                        ? " Skipped " + saved.duplicateCount() + " duplicate question"
+                        + (saved.duplicateCount() == 1 ? "" : "s") + " already in the bank." : "")
+                        + " Review, edit and publish them to the matching subject/topic.";
+            } else {
+                outcomeMessage = "Extracted " + saved.duplicateCount() + " question-and-answer pair"
+                        + (saved.duplicateCount() == 1 ? "" : "s")
+                        + ", but " + (saved.duplicateCount() == 1 ? "it already exists" : "they all already exist")
+                        + " in the question bank. No duplicate questions were saved; edit the existing question"
+                        + (saved.duplicateCount() == 1 ? "" : "s") + " or delete the import.";
             }
-            job.setGenerationStatus(outcome.status());
-            job.setGenerationMessage(outcome.message());
-            job.setQuestionCount(outcome.questionCount());
+            job.setGenerationStatus(outcomeStatus);
+            job.setGenerationMessage(outcomeMessage);
+            job.setQuestionCount(saved.savedCount());
             job.setStatus("REVIEW");
             job.setCompletedAt(Instant.now());
             job = jobRepository.save(job);
 
             auditService.record(job.getRequestedBy(), "RESOURCE_INGESTED", "RESOURCE", resource.getId(),
-                    page.finalUri().toString() + " status=" + outcome.status() + " questions=" + outcome.questionCount());
+                    page.finalUri().toString() + " status=" + outcomeStatus + " questions=" + saved.savedCount()
+                            + " duplicates=" + saved.duplicateCount());
 
             String base = "Extracted content was saved as a draft resource"
                     + (classification.topicCreated() ? " under new topic '" + classification.topicTitle() + "'" : "")
                     + " in " + classification.subjectTitle() + ".";
-            String message;
-            if ("GENERATED".equals(outcome.status())) {
-                message = base + " " + outcome.message();
-            } else {
-                message = base + " " + outcome.message();
-            }
+            String message = base + " " + outcomeMessage;
             return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
-                    outcome.status(), outcome.message(), outcome.questionCount(),
+                    outcomeStatus, outcomeMessage, saved.savedCount(),
                     classification.subjectSlug(), classification.topicLabel());
         } catch (ApiException ex) {
             failJob(job, ex.getMessage());
@@ -363,16 +385,124 @@ public class ResourceIngestionService {
         }
     }
 
+    private record ExtractionSave(int savedCount, int duplicateCount) {
+    }
+
+    private ExtractionSave saveExtractedQuestions(ResourceIngestionJob job, LearningResource resource,
+                                                   IngestionClassifier.Classification classification,
+                                                   List<InterviewQaExtractor.ExtractedQa> qaPairs) {
+        Set<String> existingKeys = new HashSet<>();
+        for (Question existing : questionRepository.findAll()) {
+            String key = QuestionKeys.normalizeTitle(existing.getTitle());
+            if (!key.isBlank()) existingKeys.add(key);
+        }
+        List<GeneratedQuestion> toSave = new ArrayList<>();
+        int duplicates = 0;
+        for (InterviewQaExtractor.ExtractedQa pair : qaPairs) {
+            String key = QuestionKeys.normalizeTitle(pair.question());
+            if (key.isBlank() || existingKeys.contains(key)) {
+                duplicates++;
+                continue;
+            }
+            existingKeys.add(key);
+            toSave.add(toGeneratedQuestion(pair, resource, classification));
+            if (toSave.size() >= 100) break;
+        }
+        int saved = toSave.isEmpty() ? 0 : questionWriter.saveDrafts(job.getRequestedBy(), job, resource,
+                classification, toSave).size();
+        int skipped = duplicates + Math.max(0, qaPairs.size() - saved - duplicates);
+        return new ExtractionSave(saved, skipped);
+    }
+
+    private GeneratedQuestion toGeneratedQuestion(InterviewQaExtractor.ExtractedQa pair, LearningResource resource,
+                                                  IngestionClassifier.Classification classification) {
+        String answer = pair.answer() == null ? "" : pair.answer().trim();
+        String code = pair.codeExample() == null ? "" : pair.codeExample().trim();
+        boolean hasCode = !code.isBlank();
+        String lowerQuestion = pair.question().toLowerCase(Locale.ROOT);
+        String lowerAnswer = answer.toLowerCase(Locale.ROOT);
+        String questionType;
+        if (hasCode) {
+            questionType = "CODING";
+        } else if (lowerQuestion.matches(".*(troubleshoot|debug|error|exception|fail|latency|slow|memory leak|outage|5\\d\\d).*")
+                || lowerAnswer.matches(".*(root cause|troubleshoot|stack trace|incident|outage|memory leak).*")) {
+            questionType = "TROUBLESHOOTING";
+        } else if (lowerQuestion.matches(".*(design|architect|scale|capacity|trade.?off|distributed).*")) {
+            questionType = "ARCHITECTURE";
+        } else if (lowerQuestion.matches(".*(scenario|would you|how would you handle|production).*")) {
+            questionType = "SCENARIO";
+        } else {
+            questionType = "CONCEPTUAL";
+        }
+        boolean hard = hasCode || answer.length() > 650
+                || lowerAnswer.matches(".*(internals|trade.?off|memory model|distributed|protocol|implementation detail).*");
+        String difficulty = hard ? "HARD" : (answer.length() > 220 ? "MEDIUM" : "EASY");
+        String level = hard ? "SENIOR" : "MID";
+        String quick = conciseAnswer(answer);
+        String realWorld = practicalAnswer(answer);
+        List<String> tags = new ArrayList<>();
+        tags.add("extracted");
+        if (classification.subjectSlug() != null && !classification.subjectSlug().isBlank()) {
+            tags.add(classification.subjectSlug());
+        }
+        if (classification.topicSlug() != null && !classification.topicSlug().isBlank()) {
+            tags.add(classification.topicSlug());
+        }
+        if (classification.topicSlug() != null && classification.topicSlug().equals("ingested-insights")) {
+            tags.add("imported");
+        }
+        tags = tags.stream().distinct().limit(6).toList();
+        boolean faq = pair.method() != null && pair.method().toLowerCase(Locale.ROOT).contains("json-ld")
+                || (resource.getTitle() != null && resource.getTitle().toLowerCase(Locale.ROOT).contains("faq"))
+                || (resource.getUrl() != null && resource.getUrl().toLowerCase(Locale.ROOT).contains("faq"));
+        return new GeneratedQuestion(limitForQuestion(pair.question()), difficulty, level, questionType, tags,
+                faq, "", "", quick, answer, realWorld, "", code, "", "", List.of(), List.of());
+    }
+
+    private String conciseAnswer(String answer) {
+        if (answer == null) return "";
+        String first = answer.split("\\n\\s*\\n", 2)[0].trim();
+        if (first.isBlank()) first = answer.trim();
+        if (first.length() > 900) {
+            int cut = first.lastIndexOf(' ', 900);
+            if (cut < 450) cut = 900;
+            first = first.substring(0, cut).trim() + "…";
+        }
+        return first;
+    }
+
+    private String practicalAnswer(String answer) {
+        if (answer == null) return "";
+        String[] paragraphs = answer.split("\\n\\s*\\n");
+        if (paragraphs.length > 1) {
+            String rest = String.join("\n\n", Arrays.copyOfRange(paragraphs, 1, paragraphs.length)).trim();
+            if (!rest.isBlank()) return rest;
+        }
+        return answer.trim();
+    }
+
+    private String limitForQuestion(String value) {
+        if (value == null) return "";
+        String trimmed = value.trim();
+        return trimmed.length() <= 500 ? trimmed : trimmed.substring(0, 500).trim();
+    }
+
     public IngestResult retryJob(Long adminId, Long jobId) {
         enforceRateLimit(adminId);
         ResourceIngestionJob job = requireJob(jobId);
         if (job.getResourceId() != null) {
             LearningResource resource = resourceRepository.findById(job.getResourceId()).orElse(null);
             if (resource != null) {
+                if ("PUBLISHED".equals(job.getStatus())) {
+                    String message = "This import is already published. Its extracted questions are live in the matching learning section; edit them from the Review Queue if needed.";
+                    return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
+                            job.getGenerationStatus(), job.getGenerationMessage(), job.getQuestionCount(),
+                            subjectSlug(resource.getSubjectId()), resource.getTopicLabel());
+                }
                 List<Question> drafts = questionRepository.findByIngestionJobId(jobId).stream()
                         .filter(q -> "DRAFT".equals(q.getPublicationStatus())).toList();
-                if ("GENERATED".equals(job.getGenerationStatus()) && !drafts.isEmpty()) {
-                    String message = "Questions were already generated for this import (" + drafts.size()
+                if ("EXTRACTED".equals(job.getGenerationStatus()) && !drafts.isEmpty()) {
+                    String message = "Questions were already extracted for this import (" + drafts.size()
                             + " draft" + (drafts.size() == 1 ? "" : "s") + "). Open them in the Review Queue to edit and publish.";
                     return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
                             job.getGenerationStatus(), job.getGenerationMessage(), drafts.size(),
@@ -381,23 +511,46 @@ public class ResourceIngestionService {
                 if (!drafts.isEmpty()) {
                     questionRepository.deleteAll(drafts);
                 }
-                IngestionClassifier.Classification classification = classifier.classify(
-                        resource.getTitle(),
-                        resource.getExtractedContent() == null ? resource.getSummary() : resource.getExtractedContent(),
-                        resource.getUrl(), resource.getSubjectId(), resource.getTopicLabel());
-                job.setGenerationStatus("NOT_STARTED");
-                job.setGenerationMessage(null);
-                job = jobRepository.save(job);
-                Outcome outcome;
-                try {
-                    outcome = questionGenerator.generate(adminId, job, resource, classification);
-                } catch (Exception ex) {
-                    log.warn("Question generation retry failed for resource {}: {}", resource.getId(), ex.toString());
-                    outcome = new Outcome("FAILED", "Question generation failed unexpectedly. Retry later.", 0);
+                String savedContent = resource.getExtractedContent() == null ? "" : resource.getExtractedContent();
+                URI baseUri = URI.create(resource.getUrl());
+                List<InterviewQaExtractor.ExtractedQa> qaPairs = savedContent.isBlank()
+                        ? List.of() : qaExtractor.extract(savedContent, "text/plain", baseUri);
+                if (qaPairs.isEmpty()) {
+                    String message = "No existing question-and-answer pairs could be re-extracted from the saved page text. "
+                            + "Delete this import and ingest the URL again, or add questions manually.";
+                    job.setGenerationStatus("FAILED");
+                    job.setGenerationMessage(message);
+                    job.setQuestionCount(0);
+                    job.setStatus("FAILED");
+                    job.setErrorMessage(message);
+                    job.setCompletedAt(Instant.now());
+                    job = jobRepository.save(job);
+                    throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "QA_EXTRACTION_FAILED", message);
                 }
-                job.setGenerationStatus(outcome.status());
-                job.setGenerationMessage(outcome.message());
-                job.setQuestionCount(outcome.questionCount());
+                IngestionClassifier.Classification classification = classifier.classify(
+                        resource.getTitle(), savedContent, resource.getUrl(),
+                        resource.getSubjectId(), resource.getTopicLabel());
+                ExtractionSave saved = saveExtractedQuestions(job, resource, classification, qaPairs);
+                String status = saved.savedCount() > 0 ? "EXTRACTED" : "DUPLICATES";
+                String message;
+                if (saved.savedCount() > 0) {
+                    message = "Extracted " + saved.savedCount() + " existing question-and-answer pair"
+                            + (saved.savedCount() == 1 ? "" : "s") + " from the saved page text and saved "
+                            + (saved.savedCount() == 1 ? "it" : "them") + " as draft question"
+                            + (saved.savedCount() == 1 ? "" : "s") + "."
+                            + (saved.duplicateCount() > 0
+                            ? " Skipped " + saved.duplicateCount() + " duplicate question"
+                            + (saved.duplicateCount() == 1 ? "" : "s") + " already in the bank." : "")
+                            + " Review, edit and publish them to the matching subject/topic.";
+                } else {
+                    message = "Extracted " + saved.duplicateCount() + " question-and-answer pair"
+                            + (saved.duplicateCount() == 1 ? "" : "s")
+                            + ", but " + (saved.duplicateCount() == 1 ? "it already exists" : "they all already exist")
+                            + " in the question bank. No duplicate questions were saved.";
+                }
+                job.setGenerationStatus(status);
+                job.setGenerationMessage(message);
+                job.setQuestionCount(saved.savedCount());
                 if (!"PUBLISHED".equals(job.getStatus())) {
                     job.setStatus("REVIEW");
                 }
@@ -405,12 +558,10 @@ public class ResourceIngestionService {
                 job.setCompletedAt(Instant.now());
                 job = jobRepository.save(job);
                 auditService.record(adminId, "INGESTION_RETRIED", "RESOURCE", resource.getId(),
-                        "generation=" + outcome.status() + " questions=" + outcome.questionCount());
-                String message = ("GENERATED".equals(outcome.status())
-                        ? "Question generation retried. " : "Question generation retry did not produce questions. ")
-                        + outcome.message();
+                        "extraction=" + status + " questions=" + saved.savedCount()
+                                + " duplicates=" + saved.duplicateCount());
                 return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
-                        outcome.status(), outcome.message(), outcome.questionCount(),
+                        status, message, saved.savedCount(),
                         classification.subjectSlug(), classification.topicLabel());
             }
         }

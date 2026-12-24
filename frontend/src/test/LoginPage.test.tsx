@@ -23,6 +23,14 @@ function renderLogin() {
 }
 
 describe('LoginPage', () => {
+  it('does not expose public registration or account-creation info', () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: 'not found' }), { status: 404 })));
+    renderLogin();
+    expect(screen.queryByRole('link', { name: /create an account|register|sign up/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/register with your own email/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/ask an administrator to create an account/i)).toBeInTheDocument();
+  });
+
   it('posts credentials, stores the token and navigates to the dashboard', async () => {
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
       if (url === '/api/auth/login') {

@@ -65,7 +65,7 @@ public class ResourceController {
     @GetMapping("/api/admin/resources/jobs/{id}")
     @PreAuthorize("hasRole('ADMIN')")
     @Tag(name = "Admin - Resource Ingestion")
-    @Operation(summary = "Get an ingestion job with extracted content and generated draft questions")
+    @Operation(summary = "Get an ingestion job with extracted content and extracted draft questions")
     public JobDetail jobDetail(@PathVariable Long id) {
         return service.jobDetail(id);
     }
@@ -73,7 +73,7 @@ public class ResourceController {
     @PostMapping("/api/admin/resources/jobs/{id}/retry")
     @PreAuthorize("hasRole('ADMIN')")
     @Tag(name = "Admin - Resource Ingestion")
-    @Operation(summary = "Retry a failed fetch or retry question generation from saved content")
+    @Operation(summary = "Retry a failed fetch or re-extract Q&A from saved content")
     public IngestResult retry(@AuthenticationPrincipal User admin, @PathVariable Long id) {
         return service.retryJob(admin.getId(), id);
     }
@@ -81,7 +81,7 @@ public class ResourceController {
     @PostMapping("/api/admin/resources/jobs/{id}/publish")
     @PreAuthorize("hasRole('ADMIN')")
     @Tag(name = "Admin - Resource Ingestion")
-    @Operation(summary = "Approve the extracted resource and publish generated draft questions")
+    @Operation(summary = "Approve the extracted resource and publish extracted draft questions")
     public PublishResult publishJob(@AuthenticationPrincipal User admin, @PathVariable Long id) {
         return service.publishJob(admin.getId(), id);
     }
@@ -90,7 +90,7 @@ public class ResourceController {
     @PreAuthorize("hasRole('ADMIN')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Tag(name = "Admin - Resource Ingestion")
-    @Operation(summary = "Delete an ingestion job together with its imported resource and generated questions")
+    @Operation(summary = "Delete an ingestion job together with its imported resource and extracted questions")
     public void deleteJob(@AuthenticationPrincipal User admin, @PathVariable Long id) {
         service.deleteJob(admin.getId(), id);
     }
@@ -116,7 +116,7 @@ public class ResourceController {
     @PreAuthorize("hasRole('ADMIN')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Tag(name = "Admin - Resource Ingestion")
-    @Operation(summary = "Delete an imported resource and its generated draft questions")
+    @Operation(summary = "Delete an imported resource and its extracted draft questions")
     public void deleteResource(@AuthenticationPrincipal User admin, @PathVariable Long id) {
         service.deleteResource(admin.getId(), id);
     }

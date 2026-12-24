@@ -60,7 +60,7 @@ export default function AdminPage() {
       <PageHeader
         eyebrow="Admin"
         title="Admin Console"
-        subtitle="Manage username accounts, review URL ingestion, edit and publish generated questions, and configure the optional AI provider. Every endpoint here is role-protected on the server."
+        subtitle="Manage username accounts, review URL ingestion, edit and publish extracted questions, and configure the optional AI provider. Every endpoint here is role-protected on the server."
       />
       {toast && <div className="mb-4"><Toast message={toast.message} tone={toast.tone} /></div>}
       <div className="mb-5">
@@ -323,7 +323,7 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
   };
 
   const publishJob = async (jobId: number) => {
-    if (!window.confirm('Approve this imported resource and publish its draft questions to the matching subject/topic?')) return;
+    if (!window.confirm('Approve this imported resource and publish its extracted draft questions to the matching subject/topic?')) return;
     setBusyJobId(jobId);
     try {
       const res = await api<PublishResult>(`/api/admin/resources/jobs/${jobId}/publish`, { method: 'POST' });
@@ -337,11 +337,11 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
   };
 
   const deleteJob = async (job: IngestionJobView) => {
-    if (!window.confirm('Delete this imported resource, its generated questions and the ingestion record? This cannot be undone.')) return;
+    if (!window.confirm('Delete this imported resource, its extracted questions and the ingestion record? This cannot be undone.')) return;
     setBusyJobId(job.id);
     try {
       await api(`/api/admin/resources/jobs/${job.id}`, { method: 'DELETE' });
-      setToast({ message: 'Deleted the ingestion job, imported resource and generated questions.', tone: 'success' });
+      setToast({ message: 'Deleted the ingestion job, imported resource and extracted questions.', tone: 'success' });
       if (selectedJobId === job.id) setSelectedJobId(null);
       invalidate();
     } catch (err) {
@@ -355,11 +355,11 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
     <div className="space-y-5">
       <form onSubmit={ingest} className="card space-y-4 p-5">
         <div>
-          <h2 className="flex items-center gap-2 text-sm font-bold"><Globe className="h-4 w-4 text-indigo-500" /> Ingest a public URL</h2>
+          <h2 className="flex items-center gap-2 text-sm font-bold"><Globe className="h-4 w-4 text-indigo-500" /> Extract existing Q&amp;A from a public URL</h2>
           <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            Fetches an allowed public HTML/text page and extracts a bounded readable excerpt, title, metadata and summary.
-            It respects robots.txt, blocks private/internal addresses and non-HTTP schemes, revalidates every redirect, and applies size/time limits.
-            Extracted content is saved as a draft resource for review. Draft questions are generated only when an AI provider is configured; otherwise the content is still saved and the job clearly reports that generation did not run.
+            Fetches an allowed public HTML/text page and extracts existing interview question-and-answer pairs from common layouts (FAQ structured data, accordions, question headings, tables, definition lists and Q/A text), plus the resource title, metadata and summary.
+            Extracted Q&amp;A is classified into a subject/topic, deduplicated against the question bank, and saved as draft questions with the original source URL preserved. No AI provider is required; review, edit and publish the drafts to show them in the matching learning sections.
+            It respects robots.txt, blocks private/internal addresses and non-HTTP schemes, revalidates every redirect, and applies size/time limits. If no Q&amp;A can be extracted, the job fails with a clear error instead of reporting success.
           </p>
         </div>
         <div>
@@ -389,7 +389,7 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
             <input id="i-pub" className="input" placeholder="Detected from page" value={publisher} onChange={(e) => setPublisher(e.target.value)} />
           </div>
         </div>
-        <button type="submit" disabled={ingesting} className="btn-primary"><Link2 className="h-4 w-4" /> {ingesting ? 'Fetching, extracting & saving…' : 'Ingest URL'}</button>
+        <button type="submit" disabled={ingesting} className="btn-primary"><Link2 className="h-4 w-4" /> {ingesting ? 'Fetching & extracting Q&A…' : 'Extract & save Q&A'}</button>
         {lastResult && (
           <div className={`rounded-xl p-3 text-xs leading-5 ${lastResult.status === 'DUPLICATE' ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'}`}>
             <p className="font-semibold">{lastResult.status} · {lastResult.generationStatus} · {lastResult.questionCount} draft question{lastResult.questionCount === 1 ? '' : 's'}</p>
@@ -404,7 +404,7 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
           <button onClick={() => refetchJobs()} className="btn-ghost px-2 py-1 text-xs"><RefreshCw className="h-3.5 w-3.5" /> Refresh</button>
         </div>
         {jobsLoading ? <Loading label="Loading jobs…" /> : jobsError ? <ErrorState message={(jobsError as Error).message} onRetry={() => refetchJobs()} /> : jobs.length === 0 ? (
-          <EmptyState icon={<Globe className="h-6 w-6" />} title="No ingestion jobs yet" description="Submit a public URL above to fetch, extract and review content." />
+          <EmptyState icon={<Globe className="h-6 w-6" />} title="No ingestion jobs yet" description="Submit a public URL above to fetch and extract existing interview Q&A." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[1000px] text-left text-xs">
@@ -435,7 +435,7 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
                     <td className="px-4 py-3">
                       <span className={`badge ${JOB_STATUS_STYLE[j.status] ?? 'bg-slate-500/10 text-slate-500'}`}>{j.status}</span>
                       <p className="mt-1 text-[11px] text-slate-500">
-                        Generation: {j.generationStatus}
+                        Extraction: {j.generationStatus}
                         {j.resourcePublicationStatus ? ` · resource ${j.resourcePublicationStatus}` : ''}
                       </p>
                       {j.generationMessage && <p className="mt-1 max-w-[260px] text-[11px] leading-4 text-slate-500 dark:text-slate-400">{j.generationMessage}</p>}
@@ -452,8 +452,8 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
                         {j.resourceId && j.status !== 'PUBLISHED' && (
                           <button disabled={busyJobId === j.id} onClick={() => publishJob(j.id)} className="btn-primary px-2.5 py-1.5 text-[11px]"><CheckCircle2 className="h-3 w-3" /> Approve & publish</button>
                         )}
-                        {(j.status === 'FAILED' || (j.resourceId && j.generationStatus !== 'GENERATED' && j.status !== 'PUBLISHED')) && (
-                          <button disabled={busyJobId === j.id} onClick={() => retryJob(j.id)} className="btn-secondary px-2.5 py-1.5 text-[11px]"><PlayCircle className="h-3 w-3" /> {j.resourceId ? 'Retry generation' : 'Retry fetch'}</button>
+                        {(j.status === 'FAILED' || (j.resourceId && j.generationStatus !== 'EXTRACTED' && j.status !== 'PUBLISHED')) && (
+                          <button disabled={busyJobId === j.id} onClick={() => retryJob(j.id)} className="btn-secondary px-2.5 py-1.5 text-[11px]"><PlayCircle className="h-3 w-3" /> {j.resourceId ? 'Retry extraction' : 'Retry fetch'}</button>
                         )}
                         <button disabled={busyJobId === j.id} onClick={() => deleteJob(j)} className="btn-secondary px-2.5 py-1.5 text-[11px] text-rose-600"><Trash2 className="h-3 w-3" /> Delete</button>
                       </div>
@@ -527,15 +527,15 @@ function JobDetailPanel({ jobId, subjects, setToast, onClose, onEditQuestion, in
   return (
     <div className="card border-indigo-200 p-5 dark:border-indigo-500/30">
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-bold">Imported content & generated questions · Job #{jobId}</h2>
+        <h2 className="text-sm font-bold">Imported content & extracted questions · Job #{jobId}</h2>
         <button onClick={onClose} className="btn-ghost px-2 py-1 text-xs">Close</button>
       </div>
       {isLoading ? <Loading label="Loading import details…" /> : error ? <ErrorState message={(error as Error).message} onRetry={() => refetch()} /> : !data ? null : (
         <div className="space-y-5">
           <div className="grid gap-3 text-xs sm:grid-cols-3">
             <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]"><p className="text-[10px] uppercase text-slate-400">Submitted URL</p><p className="mt-1 break-all font-medium">{data.job.url}</p></div>
-            <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]"><p className="text-[10px] uppercase text-slate-400">Status / generation</p><p className="mt-1 font-medium">{data.job.status} · {data.job.generationStatus}</p><p className="mt-1 text-slate-500">{data.job.generationMessage || data.job.errorMessage || '—'}</p></div>
-            <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]"><p className="text-[10px] uppercase text-slate-400">Detected assignment</p><p className="mt-1 font-medium">{data.job.subjectTitle || '—'} · {data.job.topicLabel || '—'}</p><p className="mt-1 text-slate-500">{data.job.questionCount} generated question{data.job.questionCount === 1 ? '' : 's'}</p></div>
+            <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]"><p className="text-[10px] uppercase text-slate-400">Status / extraction</p><p className="mt-1 font-medium">{data.job.status} · {data.job.generationStatus}</p><p className="mt-1 text-slate-500">{data.job.generationMessage || data.job.errorMessage || '—'}</p></div>
+            <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]"><p className="text-[10px] uppercase text-slate-400">Detected assignment</p><p className="mt-1 font-medium">{data.job.subjectTitle || '—'} · {data.job.topicLabel || '—'}</p><p className="mt-1 text-slate-500">{data.job.questionCount} extracted draft question{data.job.questionCount === 1 ? '' : 's'}</p></div>
           </div>
 
           {data.resource ? (
@@ -587,10 +587,10 @@ function JobDetailPanel({ jobId, subjects, setToast, onClose, onEditQuestion, in
           ) : <p className="rounded-xl bg-amber-500/10 p-3 text-xs text-amber-700">No extracted resource was saved for this job. {data.job.errorMessage || 'Retry the fetch or check the URL.'}</p>}
 
           <div>
-            <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Generated draft questions ({data.questions.length})</h3>
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">Extracted draft questions ({data.questions.length})</h3>
             {data.questions.length === 0 ? (
               <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500 dark:bg-white/[0.03]">
-                No questions were generated for this import. {data.job.generationMessage || 'Configure an AI provider and retry generation.'}
+                No questions were extracted for this import. {data.job.generationMessage || data.job.errorMessage || 'Retry extraction or ingest a URL that contains interview Q&A.'}
               </p>
             ) : (
               <div className="space-y-2">
@@ -687,7 +687,7 @@ function ReviewTab({ setToast, jobId, clearJobFilter, editQuestionId, setEditQue
       )}
 
       {isLoading ? <Loading label="Loading review queue…" /> : error ? <ErrorState message={(error as Error).message} onRetry={() => refetch()} /> : questions.length === 0 ? (
-        <EmptyState icon={<FileText className="h-6 w-6" />} title="No questions in this view" description="Generated drafts from URL ingestion appear here for editing and approval before publication." />
+        <EmptyState icon={<FileText className="h-6 w-6" />} title="No questions in this view" description="Extracted drafts from URL ingestion appear here for editing and approval before publication." />
       ) : (
         <div className="card overflow-hidden">
           <div className="overflow-x-auto">

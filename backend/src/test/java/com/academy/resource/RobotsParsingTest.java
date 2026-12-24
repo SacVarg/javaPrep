@@ -11,7 +11,7 @@ class RobotsParsingTest {
 
     private final ResourceIngestionService service = new ResourceIngestionService(
             new AppProperties(), new UrlSafetyValidator(), null, null, null,
-            null, null, null, null, null);
+            null, null, null, null, null, null);
 
     @Test
     void allowsPathWhenNoRulesMatch() {

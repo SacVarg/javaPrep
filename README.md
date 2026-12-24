@@ -26,7 +26,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and register an account. Seeded content is available immediately.
+Open http://localhost:5173 and sign in with an account created by an administrator (public registration is disabled by default; set `APP_REGISTRATION_ENABLED=true` only if you explicitly want self-signup). Seed content is available immediately.
 
 See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Docker/GitHub Pages/Render/Neon instructions and [docs/PROJECT_PROGRESS.md](docs/PROJECT_PROGRESS.md) for an honest status report.
 
@@ -34,7 +34,7 @@ See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/
 
 | Area | What works |
 | --- | --- |
-| Curriculum | 18 subjects grouped into 5 categories, topics/subtopics, 92 seeded interview questions |
+| Curriculum | 20 subjects grouped into categories, topics/subtopics, 186 seeded interview questions |
 | Question bank | Filters by subject/topic/subtopic/difficulty/experience/type/status/bookmark, full-text search, pagination |
 | Question detail | Quick, detailed and real-world answers; practical example; code; mistakes; interviewer expectations; follow-ups; related; references; notes; self-rated attempt |
 | Coding practice | 19 Java problems with starter code, hints, test cases, complexity, edge cases, solution reveal, local Monaco editor, attempt recording (no server-side execution) |
@@ -44,18 +44,18 @@ See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/
 | Mock interviews | 13 modes, rule-based evaluation always available; AI evaluator when provider configured and quota remains; per-dimension scores, feedback, missing concepts, model answer; attempts feed revision |
 | Revision engine | SM-2 style scheduling, due queue, ratings, upcoming calendar, stats |
 | Roadmaps | Generate 30/45/60/90-day or custom plans; day-by-day tasks linked to content; task status; adapt to progress |
-| Resources | 44 curated resources with attribution; admin URL ingestion with SSRF protections and manual curation |
+| Resources | 44 curated resources with attribution; admin URL ingestion extracts existing interview Q&A from varied page layouts (FAQ JSON-LD/microdata, accordions, headings, tables, definition lists, Q/A text), classifies, deduplicates against the bank, preserves source URLs, and saves drafts for admin edit/approval/publish; SSRF protections included |
 | Analytics | Daily activity chart, mastery by subject, difficulty mix, coding/mock/revision stats, streaks |
 | Workspace | Global search, bookmarks, personal notes, AI assistant, profile/goals, settings, admin console |
-| Security | JWT HS256, BCrypt, role-based admin endpoints, rate limits, validation, ownership-scoped resources |
+| Security | JWT HS256, BCrypt, public registration disabled by default with admin-only username/password account management, role-based admin endpoints, rate limits, validation, ownership-scoped resources |
 
 ## Tests
 
 ```bash
-# Backend: 66 unit/integration tests + 1 Testcontainers IT (auto-skips without Docker)
+# Backend: 89 unit/integration tests + 1 Testcontainers IT (auto-skips without Docker)
 cd backend && mvn verify
 
-# Frontend: 11 Vitest/RTL tests + production build
+# Frontend: 12 Vitest/RTL tests + production build
 cd frontend && npm test && npm run build
 ```
 
@@ -73,7 +73,7 @@ scripts/    Smoke test and local verification helpers
 
 ## Honest limitations
 
-- Seed curriculum is intentionally quality-first but **modest in volume**: 92 questions across 18 subjects (~5 each). It is a solid study set, not a 300+ question bank.
+- Seed curriculum is intentionally quality-first: 186 questions across 20 subjects, including system design and production troubleshooting.
 - Arbitrary user Java/SQL code is **never executed on the server**; practice is self-assessed against test cases and reference solutions.
 - AI features require an external provider key; no AI key is bundled. AI calls are synchronous and subject to a per-user daily limit.
 - Testcontainers integration test requires Docker; the local environment used for verification had no Docker so it was skipped locally, but it passes in GitHub Actions CI after the Testcontainers 1.21.4 upgrade.

@@ -6,7 +6,6 @@ interface AuthState {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (email: string, password: string, displayName: string) => Promise<User>;
   logout: () => void;
   refresh: () => Promise<void>;
   setUser: (user: User) => void;
@@ -54,24 +53,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const register = useCallback(async (email: string, password: string, displayName: string) => {
-    const res = await api<AuthResponse>('/api/auth/register', {
-      method: 'POST',
-      body: { email, password, displayName },
-    });
-    setToken(res.token);
-    setUser(res.user);
-    return res.user;
-  }, []);
-
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
   }, []);
 
   const value = useMemo(
-    () => ({ user, loading, login, register, logout, refresh, setUser }),
-    [user, loading, login, register, logout, refresh],
+    () => ({ user, loading, login, logout, refresh, setUser }),
+    [user, loading, login, logout, refresh],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
