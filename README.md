@@ -75,7 +75,7 @@ scripts/    Smoke test and local verification helpers
 - Seed curriculum is intentionally quality-first but **modest in volume**: 92 questions across 18 subjects (~5 each). It is a solid study set, not a 300+ question bank.
 - Arbitrary user Java/SQL code is **never executed on the server**; practice is self-assessed against test cases and reference solutions.
 - AI features require an external provider key; no AI key is bundled. AI calls are synchronous and subject to a per-user daily limit.
-- Testcontainers integration test requires Docker; the local environment used for verification had no Docker, so that one test was skipped locally and is wired for CI runners.
+- Testcontainers integration test requires Docker; the local environment used for verification had no Docker so it was skipped locally, but it passes in GitHub Actions CI after the Testcontainers 1.21.4 upgrade.
 - Rate limiting and ingestion throttling are in-process (fine for a single instance; use a shared store for multi-instance deployments).
 - No email verification, password reset or refresh-token rotation yet.
 - Cloud deployment (Cloudflare Pages / Render / Neon) was prepared as configuration and docs but not executed because this environment had no provider credentials.
