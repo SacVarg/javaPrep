@@ -7,6 +7,7 @@ questions:
     experienceLevel: MID
     questionType: CONCEPTUAL
     javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
     tags: [ci, cd, github-actions, testing]
     quick: |
       A good pipeline runs cheap, fast checks first: build/lint/format, unit tests, then integration tests with
@@ -53,6 +54,31 @@ questions:
       Order stages by speed/confidence, explain caching, real DB integration tests, artifact reuse, secrets/OIDC,
       branch protection and flaky test management.
 
+    followUps:
+      - prompt: |
+          How do you cache Maven dependencies in GitHub Actions without caching stale build outputs or leaking poisoned caches?
+        answer: |
+          Cache ~/.m2/repository keyed by OS + hash of pom.xml (and mvnw/.mvn), use restore-keys for partial fallback,
+          and avoid caching target/ or generated artifacts. Caches are immutable once saved, so prefix keys by workflow
+          and dependency hash; don't cache across untrusted PRs with write access to caches, and validate/scan downloaded
+          dependencies. For multi-module builds, key on all pom files.
+      - prompt: |
+          Integration tests pass locally but fail in CI intermittently. What are the common root causes and fixes?
+        answer: |
+          Timezone/locale differences, test ordering/state leakage, shared DB without per-test isolation, port conflicts,
+          missing service readiness wait, clock/timeouts under slower CI, and Testcontainers resource limits. Fix by
+          pinning TZ/locale, enabling Testcontainers reuse disabled in CI, waiting on health checks, running parallel
+          tests with unique schemas/containers, and recording logs/artifacts on failure.
+    related: [github-actions-cache-matrix-supply-chain, blue-green-canary-feature-flags, zero-downtime-db-migrations-pipeline]
+    references:
+      - title: "GitHub Actions dependency caching"
+        url: https://docs.github.com/en/actions/using-workflows/caching-dependencies-to-speed-up-workflows
+      - title: "Spring Boot testing with Testcontainers"
+        url: https://docs.spring.io/spring-boot/reference/testing/testcontainers.html
+      - title: "GitHub Actions OIDC to AWS"
+        url: https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services
+    frequentlyAsked: true
+
   - slug: blue-green-canary-feature-flags
     topic: deployment-strategies
     title: Compare rolling, blue-green and canary deployments, and where do feature flags and backward-compatible migrations fit?
@@ -60,6 +86,7 @@ questions:
     experienceLevel: SENIOR
     questionType: ARCHITECTURE
     javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
     tags: [cd, deployment, canary, blue-green, feature-flags]
     quick: |
       Rolling replaces instances gradually with minimal extra infrastructure but mixed versions during rollout.
@@ -97,6 +124,31 @@ questions:
     interviewerExpectations: |
       Compare trade-offs of all three, explain mixed-version compatibility, expand/contract migrations, feature
       flags and canary automation with rollback criteria.
+
+    followUps:
+      - prompt: |
+          What metrics and guardrails would you require before automatically promoting a canary from 5% to 100%?
+        answer: |
+          Compare canary vs baseline on error rate (5xx/exception), p95/p99 latency, saturation (CPU/memory/GC),
+          business KPIs (order success, conversion), and dependency errors over a meaningful window. Require minimum
+          sample size/time, automatic abort on any SLO burn or threshold breach, alerting on strategy errors, and a
+          one-command rollback; don't promote on tiny traffic where noise dominates.
+      - prompt: |
+          How do feature flags differ from deployment strategies, and what risks do long-lived flags introduce?
+        answer: |
+          Deployment strategies control which binary receives traffic; flags control which code path a user/tenant
+          executes after deployment, enabling decoupling deploy from release and instant kill switches. Long-lived
+          flags create untested combinations, dead code and security risks if flags expose unfinished paths; assign
+          owners, expiry dates, audit flag changes, and clean up flags after rollout.
+    related: [progressive-delivery-automated-rollback, github-actions-cache-matrix-supply-chain, zero-downtime-db-migrations-pipeline, slo-error-budget-alerting]
+    references:
+      - title: "Argo Rollouts documentation"
+        url: https://argo-rollouts.readthedocs.io/en/stable/
+      - title: "Flagger progressive delivery"
+        url: https://flagger.app/
+      - title: "Martin Fowler: CanaryRelease"
+        url: https://martinfowler.com/bliki/CanaryRelease.html
+    frequentlyAsked: false
 
   - slug: terraform-state-modules-plan
     topic: infrastructure-as-code
@@ -147,6 +199,32 @@ questions:
       Explain module/root structure, remote state/locking/encryption, environment isolation, CI plan/apply with
       OIDC, version pinning and drift detection.
 
+    followUps:
+      - prompt: |
+          Should you use Terraform workspaces or separate root directories/state per environment? Why?
+        answer: |
+          Workspaces share one backend configuration and code, with separate state keys; they are convenient for
+          ephemeral/test environments but risky for prod/dev isolation because a wrong workspace selection can apply
+          to the wrong env. Separate root configurations/accounts with distinct backends and variable files give
+          stronger blast-radius and credential isolation; use workspaces only if governance and naming discipline
+          make workspace mistakes hard.
+      - prompt: |
+          Someone manually changed a security group in the AWS console and Terraform plan shows the difference. How do you respond?
+        answer: |
+          Confirm whether the manual change was intentional emergency work; if legitimate, codify it via a reviewed PR
+          and import/adjust state so plans converge; if not, apply Terraform to restore desired state. Investigate how
+          console access bypassed controls, add CloudTrail/SCP restrictions or drift alerts (scheduled plan) so future
+          drift is detected early.
+    related: [terraform-state-locking-workspaces-drift, zero-downtime-db-migrations-pipeline, aws-iam-policy-evaluation]
+    references:
+      - title: "Terraform state locking"
+        url: https://developer.hashicorp.com/terraform/language/state/locking
+      - title: "Terraform workspaces"
+        url: https://developer.hashicorp.com/terraform/language/state/workspaces
+      - title: "Terraform modules"
+        url: https://developer.hashicorp.com/terraform/language/modules
+    frequentlyAsked: false
+
   - slug: slo-error-budget-alerting
     topic: monitoring-sre
     title: How do you define SLIs, SLOs and error budgets, and what should alerting look like for a backend service?
@@ -193,6 +271,31 @@ questions:
       Define SLI/SLO/error budget precisely, explain burn-rate alerting and symptom-based paging, discuss
       dashboards/tracing/logs and postmortem culture.
 
+    followUps:
+      - prompt: |
+          Derive why a 14.4x burn rate over 1 hour corresponds to roughly 2% of a 30-day error budget.
+        answer: |
+          For a 99.9% SLO, monthly budget is 0.001 of requests over 30 days (~720h). Burning at 14.4 times the
+          allowed error rate means in 1h you consume 14.4 * 1/720 of the monthly budget = 0.02 = 2%. Multi-window
+          alerts require both a short window (fast detection) and a longer window (confirmation), often 5m/1h for
+          page and 6h/3d for tickets.
+      - prompt: |
+          Why exclude HTTP 4xx errors from an availability SLO, and what would you monitor instead?
+        answer: |
+          Client errors usually indicate caller mistakes, not service unreliability, and including them lets bad
+          clients consume the error budget; track 429/401 spikes separately as client-impact/capacity signals. Count
+          server 5xx, timeouts, and connection failures as availability errors, and define latency SLIs on valid
+          requests.
+    related: [opentelemetry-tracing-slo-burn-rate, blue-green-canary-feature-flags, resilience-timeouts-circuit-breakers]
+    references:
+      - title: "Google SRE Workbook: Alerting on SLOs"
+        url: https://sre.google/workbook/alerting-on-slos/
+      - title: "Prometheus alerting best practices"
+        url: https://prometheus.io/docs/practices/alerting/
+      - title: "OpenTelemetry Java instrumentation"
+        url: https://opentelemetry.io/docs/languages/java/
+    frequentlyAsked: false
+
   - slug: zero-downtime-db-migrations-pipeline
     topic: deployment-strategies
     title: How do you run database migrations safely in a CI/CD pipeline with zero downtime?
@@ -200,6 +303,7 @@ questions:
     experienceLevel: SENIOR
     questionType: ARCHITECTURE
     javaVersion: "Java 21 + Flyway"
+    springVersion: "Spring Boot 3.3 / Flyway"
     tags: [cd, flyway, postgresql, zero-downtime]
     quick: |
       Version migrations in git, run them as part of deployment before new code (or at startup), and keep them
@@ -237,3 +341,445 @@ questions:
     interviewerExpectations: |
       Explain expand/contract phases, Flyway rules and multi-pod execution, PostgreSQL lock/concurrent index
       specifics, batched backfills, production-like testing and rollback planning.
+
+    followUps:
+      - prompt: |
+          How do you run Flyway migrations from a Kubernetes Deployment without multiple pods racing?
+        answer: |
+          Run migrations in a dedicated pre-deploy Kubernetes Job (one pod) with a DB advisory lock or Flyway's lock,
+          or use an init container with a shared lock; alternatively configure application startup migration only
+          when a leader election/lock is guaranteed. Keep DDL backward compatible with the currently running app
+          pods, set statement/lock timeouts, and gate the rollout on Job success.
+      - prompt: |
+          Flyway fails with a checksum mismatch on an already-applied migration. What happened and how do you handle it?
+        answer: |
+          Someone edited an applied migration file (or line endings/encoding changed), changing its checksum; Flyway
+          refuses to continue to avoid silent drift. Never edit applied migrations—write a new corrective migration.
+          In an incident, verify what changed, restore the original file or use repair only with deliberate review of
+          the schema history; validate in staging first.
+    related: [blue-green-canary-feature-flags, k8s-statefulset-jobs-config-rotation, postgres-deadlocks-locks, rds-vs-dynamodb-tradeoffs]
+    references:
+      - title: "Flyway migrations and checksums"
+        url: https://documentation.red-gate.com/flyway/flyway-cli-and-api/concepts/migrations
+      - title: "PostgreSQL CREATE INDEX CONCURRENTLY"
+        url: https://www.postgresql.org/docs/current/sql-createindex.html
+      - title: "PostgreSQL ALTER TABLE"
+        url: https://www.postgresql.org/docs/current/sql-altertable.html
+    frequentlyAsked: true
+
+  - slug: github-actions-cache-matrix-supply-chain
+    topic: ci-pipelines
+    title: "GitHub Actions for Java: caching, artifacts, matrices, reproducible builds, and supply-chain gates (SBOM/SAST/signing)."
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CODING
+    javaVersion: "Java 21"
+    tags: [github-actions, ci, caching, artifacts, matrix, sbom, sast, reproducible-builds]
+    quick: |
+      Cache dependency directories keyed by lockfile/pom hash (never build outputs), upload immutable artifacts
+      (jar, test reports, coverage) with retention and reuse them across jobs/environments instead of rebuilding.
+      Use a matrix for OS/JDK/module or sharded test splits with fail-fast consideration, and pin actions by commit
+      SHA. Enforce reproducibility with pinned toolchain (Maven wrapper, JDK distribution/version, container image
+      digests, fixed timestamps/normalized jars where needed). Supply chain: Dependabot/dependency review, SAST
+      (CodeQL/Semgrep), secret scanning, SBOM generation, image scan, OIDC to cloud (no static keys), provenance
+      and cosign signing with verification at deploy.
+    detailed: |
+      Workflow design: separate build/test/package/publish/deploy with job-level permissions least privilege
+      (contents: read, id-token: write only where needed, packages: write on main), concurrency groups to cancel
+      superseded PR runs, and environment protection/approvals for prod. Caching: actions/setup-java cache: maven or
+      explicit actions/cache on ~/.m2/repository with key hashFiles('**/pom.xml') and restore-keys; Gradle cache
+      ~/.gradle/caches and wrapper. Cache poisoning risk: caches from PRs can be restored by default branches if
+      keys collide—use scoped keys and don't cache secrets/artifacts. Artifacts: actions/upload-artifact for jars,
+      test reports, SBOM, container digest metadata; pass build outputs between jobs, never rebuild for each env;
+      use download-artifact. Matrix: JDK 17/21 test matrix, OS matrix for native libs, test splitting (JUnit
+      develocity/partition) to shorten suites; include/exclude and fail-fast. Reproducibility: pin maven/gradle
+      wrapper, pin base images by digest, use -Dproject.build.outputTimestamp for reproducible jars, lock
+      dependencies (Maven dependencyManagement/BOM, Gradle lockfiles), use a hermetic build container, avoid
+      timestamped SNAPSHOT deps in releases, and store checksums. Supply chain: generate SBOM (CycloneDX Maven
+      plugin/syft), upload to artifact/registry with provenance attestation (actions/attest-build-provenance or
+      docker buildx attest), sign with cosign keyless OIDC and verify in admission/deploy; run CodeQL/Semgrep
+      (SAST), OWASP dependency-check/Trivy (SCA), gitleaks (secrets), license checks, and enforce branch protection
+      required checks. Avoid pull_request_target with untrusted checkout, avoid script injection from PR titles,
+      and use GitHub OIDC federation for AWS deploy roles with repo/branch conditions.
+    realWorld: |
+      A monorepo pipeline duplicated Maven builds in three jobs and rebuilt images per environment. Refactoring to a
+      build job with setup-java cache keyed on all poms, matrix tests for JDK 17/21, and uploaded jar + SBOM
+      artifacts cut PR time and guaranteed the same artifact was promoted dev->prod. Deploy jobs used OIDC to assume
+      AWS roles scoped by environment and verified cosign signatures before applying; CodeQL and dependency review
+      blocked PRs with high findings. A dependency SNAPSHOT slipped into a release once, so they added enforcer
+      banSnapshots and reproducible build checks comparing checksums across two runs.
+    practicalExample: |
+      Jobs:
+        build: setup-java cache maven, mvn -B -ntp verify, upload surefire reports + jar + sbom artifacts
+        test-matrix: needs build, matrix java [17,21], runs tests using cached deps
+        security: codeql init/analyze, dependency-review on PR, trivy fs scan, gitleaks
+        image: needs build, buildx with --sbom --provenance, push by digest to GHCR/ECR
+        deploy: environment prod, OIDC role, download artifact/digest, verify signature, deploy
+    codeExample: |
+      name: ci
+      on: [pull_request, push]
+      permissions: { contents: read }
+      jobs:
+        build:
+          runs-on: ubuntu-latest
+          outputs: { jar: ${{ steps.meta.outputs.jar }} }
+          steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned SHA
+            - uses: actions/setup-java@v4
+              with:
+                distribution: temurin
+                java-version: "21"
+                cache: maven
+            - run: ./mvnw -B -ntp -Dproject.build.outputTimestamp=2026-01-01T00:00:00Z verify
+            - uses: actions/upload-artifact@v4
+              with:
+                name: app-jar
+                path: target/app-*.jar
+                retention-days: 7
+      # Deploy uses OIDC, no AWS keys
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::111122223333:role/github-prod-deploy
+          aws-region: eu-west-1
+    commonMistakes: |
+      Caching target/ or ~/.m2 across unrelated branches and trusting poisoned caches; rebuilding artifacts per
+      environment; unpinned actions/tags (@v4 mutable); giving default write permissions and using long-lived
+      cloud keys; matrix without cache key differentiation or hidden fail-fast surprise; SNAPSHOT/timestamped
+      dependencies breaking reproducibility; uploading huge artifacts with no retention; running SAST/SBOM only
+      after deploy; pull_request_target checkout of untrusted code with secrets.
+    interviewerExpectations: |
+      Explain cache key design and artifact reuse, matrix/test splitting trade-offs, reproducibility levers,
+      supply-chain gates (SDLC, OIDC, SBOM, signing, SAST), permissions/security pitfalls, and concrete workflow
+      structure.
+    followUps:
+      - prompt: |
+          Why are Maven cache keys based only on pom.xml sometimes stale or inefficient in multi-module repos?
+        answer: |
+          Only one pom hashed misses module pom changes, causing stale dependencies; hashFiles('**/pom.xml') and
+          .mvn/wrapper properties covers modules. Caches are immutable, so an unchanged key won't refresh SNAPSHOT
+          or newly added deps unless key changes; prefer restore-keys fallback and no SNAPSHOT deps in CI.
+      - prompt: |
+          How does a reproducible build differ from a deterministic test suite, and why care?
+        answer: |
+          Reproducible build means building the same commit/toolchain/inputs yields bit-identical artifacts
+          (normalized timestamps, pinned deps/tools), enabling verification that the deployed artifact matches source
+          and supply-chain attestations. Deterministic tests mean no flakes/order/time/network dependence; both
+          increase trust but use different mechanisms (build plugins/pins vs test isolation/mocks/Testcontainers).
+    related: [ci-pipeline-fast-feedback, docker-jvm-hardening-readonly-scanning, blue-green-canary-feature-flags, terraform-state-locking-workspaces-drift]
+    references:
+      - title: "GitHub Actions caching dependencies"
+        url: https://docs.github.com/en/actions/using-workflows/caching-dependencies-to-speed-up-workflows
+      - title: "GitHub Actions artifacts"
+        url: https://docs.github.com/en/actions/using-workflows/storing-workflow-data-as-artifacts
+      - title: "GitHub Actions matrix jobs"
+        url: https://docs.github.com/en/actions/using-jobs/using-a-matrix-for-your-jobs
+      - title: "SLSA supply-chain levels"
+        url: https://slsa.dev/
+      - title: "Maven Reproducible Builds"
+        url: https://maven.apache.org/guides/mini/guide-reproducible-builds.html
+    frequentlyAsked: false
+
+  - slug: progressive-delivery-automated-rollback
+    topic: deployment-strategies
+    title: "Design progressive delivery: canary/blue-green automation, metric analysis, automatic rollback and safe database compatibility."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [cd, progressive-delivery, canary, blue-green, rollback, argo-rollouts, metrics]
+    quick: |
+      Progressive delivery automates traffic shifting and promotion based on metrics: deploy new version to a
+      small canary (5-10%), compare against stable on error rate, latency and business metrics, then increase
+      steps or abort automatically. Blue-green swaps full traffic atomically with instant rollback but double
+      capacity. Both require backward-compatible schema and stateless/session-compatible behavior across versions.
+      Define abort criteria, minimum sample windows, analysis templates/dashboards, and keep flags for feature-level
+      kill switches.
+    detailed: |
+      Kubernetes: Argo Rollouts or Flagger controller manages ReplicaSets/Services/Ingress or mesh routing weights
+      (Istio/Linkerd/NGINX/ALB) and runs AnalysisTemplates querying Prometheus/Datadog for success rate, p99 latency,
+      error rate and custom business metrics; failure or inconclusive analysis triggers abort and traffic return to
+      stable. Canary steps with pause durations, maxWeight, scaleDownDelay, and anti-affinity/topology spread for
+      canary pods. Blue-green: active/preview services, prePromotionAnalysis, autoPromotion disabled for manual
+      approval, preview service for smoke tests. Rollback only reverts app code—database changes must be
+      expand/contract and dual-compatible; async events/outbox consumers must tolerate old/new event versions and
+      mixed producers; sessions must be stateless JWT or shared compatible store. Traffic splitting granularity:
+      L4/L7 ingress or service mesh supports weights; ALB weighted target groups; NLB/L4 less flexible. Watch out for
+      canary analysis on low traffic (statistical noise), load balancer sticky sessions skewing samples, warm-up
+      effects/JIT cache, and metric attribution (compare same endpoints/regions/time windows, exclude bot/canary
+      internal calls). Feature flags handle risky features independent of deployment, but must be audited/expired.
+      Deployment pipeline should verify image signature/SBOM, run smoke tests against preview, shift traffic,
+      analyze, promote or abort, emit deployment events/annotations for dashboards and incident correlation.
+    realWorld: |
+      A checkout service used Argo Rollouts with steps 5% -> 25% -> 50% -> 100% and 5m pauses. Prometheus analysis
+      compared canary vs stable 5xx ratio and p99 latency; a bad GC config spiked canary p99 and the rollout
+      auto-aborted within minutes, avoiding customer impact. They had to add expand/contract migrations earlier
+      because a rollback left newly written rows in a new nullable column the old code ignored. Canary pods were
+      kept warm with a startupProbe and pre-promotion smoke test to avoid cold-start bias.
+    practicalExample: |
+      Rollout spec: replicas 10, canary steps [{setWeight: 10}, {pause: 5m}, {setWeight: 50}, {pause: 5m}],
+      analysis with successRate threshold 99.5%, p99 latency < 400ms, min sample 200 requests; abortScaleDownDelay
+      1m. Blue-green: preview service tested with smoke suite, autoPromotionEnabled false, manual promote in prod.
+    codeExample: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Rollout
+      metadata: { name: orders-api }
+      spec:
+        replicas: 10
+        strategy:
+          canary:
+            steps:
+              - setWeight: 10
+              - pause: { duration: 5m }
+              - setWeight: 50
+              - pause: { duration: 5m }
+            analysis:
+              templates: [{ templateName: success-rate }]
+              startingStep: 1
+      ---
+      apiVersion: argoproj.io/v1alpha1
+      kind: AnalysisTemplate
+      metadata: { name: success-rate }
+      spec:
+        metrics:
+          - name: success-rate
+            interval: 1m
+            successCondition: result[0] >= 0.995
+            failureLimit: 1
+            provider:
+              prometheus:
+                address: http://prometheus.monitoring:9090
+                query: |
+                  sum(rate(http_requests_total{job="orders",status!~"5.."}[5m]))
+                  / sum(rate(http_requests_total{job="orders"}[5m]))
+    commonMistakes: |
+      Canary promoting on too little traffic or noisy single-minute metrics; no automated abort or unclear
+      thresholds; canary and stable not comparable (different load, warmup, region, config); destructive DB
+      migrations that break rollback; stateful sessions incompatible across versions; ignoring async consumers
+      and event schema compatibility; no deployment annotations in dashboards/traces; manual blue-green switch
+      without smoke tests; keeping ingress/service labels inconsistent so traffic splits fail silently.
+    interviewerExpectations: |
+      Explain canary vs blue-green mechanics and automation, metric selection/sample size/abort policy,
+      Kubernetes/ingress tooling examples, rollback limits with data/sessions/events, feature flags, and
+      observability/verification before promotion.
+    followUps:
+      - prompt: |
+          Why can automated canary analysis falsely pass or fail on a low-traffic service, and how do you fix it?
+        answer: |
+          Small sample sizes make error ratios and p99 noisy; a single 500 can flip the ratio, or a quiet period
+          hides regressions. Require minimum request counts and longer windows, aggregate across endpoints with
+          weights, use statistical/sequential tests (or success+latency composite), combine with synthetic traffic
+          and holdout, and fail to manual pause rather than auto-promote when sample size is insufficient.
+      - prompt: |
+          You rolled back the Deployment, but customer issues continue. What non-code state might be incompatible?
+        answer: |
+          New rows/columns written by the new version, new enum/code values old code can't parse, published events
+          with new schema still queued, cache keys with changed serialization, session/token format changes, and
+          external side effects. Roll back safely via backward-compatible schema (expand/contract), consumer
+          tolerance, versioned events, and feature-flag disable rather than dropping data.
+    related: [blue-green-canary-feature-flags, zero-downtime-db-migrations-pipeline, opentelemetry-tracing-slo-burn-rate, k8s-probes-hpa-pdb-rollout]
+    references:
+      - title: "Argo Rollouts documentation"
+        url: https://argo-rollouts.readthedocs.io/en/stable/
+      - title: "Flagger progressive delivery"
+        url: https://flagger.app/
+      - title: "Kubernetes Deployments rolling updates"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/deployment/
+    frequentlyAsked: false
+
+  - slug: terraform-state-locking-workspaces-drift
+    topic: infrastructure-as-code
+    title: "Terraform production operations: state locking failures, workspace vs directory isolation, module versioning and drift/import handling."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "N/A"
+    tags: [terraform, iac, state-locking, workspaces, modules, drift, import]
+    quick: |
+      Remote state (S3 + DynamoDB lock or Terraform Cloud) prevents concurrent applies and lost state; if apply
+      fails to acquire lock, investigate stale locks/previous runs rather than forcing unlock blindly. Use separate
+      root configs per environment/account (distinct backend keys) for isolation; workspaces share config/code and
+      differ only by state/vars, useful for ephemeral envs but riskier for prod. Pin terraform/providers/modules
+      versions, expose minimal module interfaces, and detect drift with scheduled plans. Reconcile drift via
+      reviewed code changes + import/moved/removed blocks, never ad-hoc console edits.
+    detailed: |
+      Locking: S3 backend uses DynamoDB table (or S3 conditional writes in newer Terraform) with LockID; failures
+      show who holds lock? Inspect CI/previous apply logs, DynamoDB lock item and state lock ID; only force-unlock
+      after verifying no apply is running (split-brain risk). CI concurrency groups per environment/state key are
+      important; plan artifacts should be applied from the same commit with approvals. Workspaces vs directories:
+      workspaces let one codebase terraform.workspace-select state/prefix and variables, but shared backend config
+      and provider credentials can cause wrong-workspace blast radius; prod usually deserves separate account +
+      state + pipeline. Modules: version modules via git tags/registry semver, pin exact versions, avoid leaking
+      provider config, use variable validation/optional objects, keep outputs stable; avoid giant root modules and
+      circular cross-state data sources—use explicit outputs/remote state with narrow contracts or SSM/parameter
+      store. Drift: scheduled terraform plan in CI and alert on non-empty diff; manual changes are reconciled by
+      codifying if desired (update HCL, terraform plan/apply or import) or reverting. Import: terraform import into
+      a resource block; newer import blocks + moved blocks make refactors/renames safe; generate-config-out
+      (1.5+) helps bootstrap. State surgery: terraform state mv/rm only with backups and PR-reviewed commands; lock
+      state file. Policy as code: Conftest/OPA/Sentinel in plan phase; checkov/tfsec scanning; plan JSON review for
+      destructive changes (replace/destroy) on stateful resources (DB, S3, EKS). Secrets: use external secret
+      managers/SSM; sensitive state outputs remain in state, so restrict backend access and encrypt.
+    realWorld: |
+      A CI job was cancelled mid-apply, leaving a DynamoDB lock; an engineer almost force-unlocked while another
+      manual apply ran, which could have corrupted state. They verified lock ID/CI logs, waited/terminated the
+      orphaned runner, then unlocked carefully. A prod console change added a public ingress rule; weekly drift plan
+      alerted and a PR reverted it. Refactoring a module moved resources between states using moved blocks and
+      state mv with backups, avoiding destroy/recreate of a production Aurora cluster; a plan check blocked
+      replacement of the database due to a storage parameter change.
+    practicalExample: |
+      Backend per env:
+        terraform { backend "s3" { bucket="acme-tfstate" key="prod/network/terraform.tfstate" region="eu-west-1" dynamodb_table="acme-tf-lock" encrypt=true } }
+      CI: matrix env, concurrency group per env, terraform fmt -check, validate, tflint, plan -out, policy check,
+      apply saved plan on main with OIDC role. Drift workflow: nightly plan -detailed-exitcode, alert on exit 2.
+      Lock recovery: aws dynamodb get-item on lock table, confirm ID matches failed run, then terraform force-unlock
+      only if no active job.
+    codeExample: |
+      # Drift detection and safe import blocks
+      terraform plan -detailed-exitcode -out=tfplan   # exit 0 no changes, 2 changes, 1 error
+      # Import an existing bucket instead of recreating it
+      import {
+        to = aws_s3_bucket.assets
+        id = "acme-prod-assets"
+      }
+      # Refactor without destroy/recreate
+      moved {
+        from = module.legacy_network
+        to   = module.network
+      }
+    commonMistakes: |
+      Force-unlocking state while another apply is active; local state or unencrypted world-readable state (contains
+      secrets); one state for all envs/accounts; selecting wrong terraform workspace before apply; unpinned provider/
+      module versions causing surprise replacements; using console edits and ignoring drift plans; manual state
+      edits without backup/PR; destroying/recreating stateful resources due to trivial config change; exposing
+      broad admin cloud credentials in CI.
+    interviewerExpectations: |
+      Explain remote state/locking and safe lock recovery, workspace vs directory isolation trade-offs,
+      module/version/policy practices, drift detection and reconciliation with import/moved, state surgery safety,
+      and CI plan/apply with approvals/OIDC.
+    followUps:
+      - prompt: |
+          Terraform plan wants to replace an RDS instance after changing a parameter. How do you investigate and prevent data loss?
+        answer: |
+          Read the plan reason (forces replacement, e.g., name/identifier/engine/storage/network change), check
+          lifecycle prevent_destroy and deletion_protection, and consult provider docs for which attributes force
+          new. Prefer in-place updates or create-before-destroy/migration paths, snapshot/backup and test in staging;
+          block applies on replace for stateful resources via policy checks/manual approval.
+      - prompt: |
+          Why can terraform workspace selection cause a production incident, and what guardrails help?
+        answer: |
+          Commands operate on whatever workspace is currently selected; a missing/typo workspace with shared config
+          can target wrong state/account, especially with broad provider credentials. Guard with explicit workspace
+          checks in CI, environment-specific backends/accounts, workspace name interpolation in resource names, and
+          plan review/approval; for prod prefer dedicated root configs rather than workspaces.
+    related: [terraform-state-modules-plan, aws-iam-policy-evaluation, github-actions-cache-matrix-supply-chain, zero-downtime-db-migrations-pipeline]
+    references:
+      - title: "Terraform state locking"
+        url: https://developer.hashicorp.com/terraform/language/state/locking
+      - title: "Terraform workspaces"
+        url: https://developer.hashicorp.com/terraform/language/state/workspaces
+      - title: "Terraform import and moved blocks"
+        url: https://developer.hashicorp.com/terraform/language/import
+      - title: "Terraform drift detection"
+        url: https://developer.hashicorp.com/terraform/tutorials/state/resource-drift
+    frequentlyAsked: false
+
+  - slug: opentelemetry-tracing-slo-burn-rate
+    topic: monitoring-sre
+    title: "Connect traces, logs and metrics: OpenTelemetry instrumentation in Spring Boot, trace-context propagation, RED/USE, and multi-window burn-rate alerting."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [observability, opentelemetry, tracing, logging, metrics, slo, burn-rate]
+    quick: |
+      Instrument with Micrometer/OpenTelemetry (Java agent or Micrometer Tracing/Brave/OTel bridge) to emit metrics
+      (RED for requests, USE for resources), traces and structured logs correlated by traceId/spanId. Propagate
+      W3C traceparent through HTTP clients, Kafka headers, async executors and thread pools—missing propagation breaks
+      traces. Export via OTLP to Collector -> backend; control cardinality (no user IDs in metric tags) and sampling
+      (head/tail) to manage cost. Define SLOs from SLIs and alert on multi-window, multi-burn-rate ratios rather
+      than raw CPU thresholds; route pages to dashboards, traces and runbooks.
+    detailed: |
+      Spring Boot 3 uses Micrometer Observation; add micrometer-tracing-bridge-otel + opentelemetry-exporter-otlp
+      or the OTel Java agent for auto-instrumentation of Spring MVC/WebFlux, JDBC, Kafka, RestTemplate/WebClient,
+      scheduled tasks and virtual threads (context propagation caveats). Use Observation API/tags low-cardinality
+      (route template, status, method, dependency), not raw URLs/IDs; high-cardinality belongs in logs/traces. Logs:
+      JSON structured via logstash/Logback encoder with traceId/spanId from MDC (OTel bridge/agent populates), no
+      PII/secrets, correlation across services; Loki/ELK/CloudWatch with retention tiers. Traces: sampling—head
+      sample 1-10% for volume plus tail sampling in Collector to keep all errors/slow traces; span attributes for
+      DB statement/sanitized query, messaging destination, tenant tier; context propagation across Kafka
+      producer/consumer interceptors, @Async/CompletableFuture/Reactor using context hooks, and executors wrapping.
+      Metrics: Prometheus/Micrometer counters/histograms with SLO-compatible buckets; exemplars link traces;
+      histogram_quantile issues/small samples; service-level dashboards (traffic, errors, latency, saturation) and
+      dependency dashboards. SLO alerting: burn-rate over 1h/5m page for rapid burn, 6h/30m or 1d/2h ticket for slow
+      burn; alert on symptoms affecting users (5xx ratio, p99 latency, queue age, dependency errors) with runbooks.
+      Distributed failure diagnosis workflow: alert -> SLO dashboard -> exemplar trace -> span waterfall ->
+      correlated logs -> dependency metrics/Kubernetes events. Alert hygiene: dedupe/inhibition, grouping by
+      service/route, ownership, avoid paging on causes like CPU if user impact absent. Chaos/incident review
+      improves instrumentation gaps (black-box probes, synthetic transactions).
+    realWorld: |
+      An order API p99 regressed after a deploy. A burn-rate page showed route /orders/checkout 5xx and latency;
+      exemplar trace revealed 800ms spent in a DB span with contention plus retry storm to payment provider;
+      logs correlated by traceId showed Hikari pool timeout. Fix: tune pool/timeout, cache, and add SLO burn alerts
+      per route. They also discovered Kafka consumer lag traces broken because traceparent wasn't propagated in
+      Kafka headers; adding producer/consumer instrumentation restored end-to-end traces, enabling root-cause in
+      minutes instead of log grepping.
+    practicalExample: |
+      Dependencies: micrometer-registry-prometheus, micrometer-tracing-bridge-otel, opentelemetry-exporter-otlp,
+      logstash-logback-encoder; management.tracing.sampling.probability=0.1; management.otlp.tracing.endpoint.
+      Collector pipelines with batch + memory limiter, tail sampling policy keep errors/latency>1s, Prometheus
+      remote write/metrics exporter. SLO: 99.9% availability, 95% <400ms; Prometheus rules for 5m/1h and 6h/3d
+      burn rate; runbook links trace query + dashboard panels.
+    codeExample: |
+      // Micrometer Observation with low-cardinality tags
+      observationRegistry.observationConfig().observationHandler(new DefaultMeterObservationHandler(meterRegistry));
+      Observation.createNotStarted("checkout.submit", observationRegistry)
+          .lowCardinalityKeyValue("result", "success")
+          .observe(() -> checkoutService.submit(cart));
+
+      # Prometheus burn-rate alert for 99.9% SLO
+      - alert: CheckoutHighErrorBurn
+        expr: |
+          (sum(rate(http_server_requests_seconds_count{uri="/orders/checkout",status=~"5.."}[5m]))
+           / sum(rate(http_server_requests_seconds_count{uri="/orders/checkout"}[5m]))) > (14.4 * 0.001)
+          and
+          (sum(rate(http_server_requests_seconds_count{uri="/orders/checkout",status=~"5.."}[1h]))
+           / sum(rate(http_server_requests_seconds_count{uri="/orders/checkout"}[1h]))) > (14.4 * 0.001)
+        for: 2m
+        labels: { severity: page }
+        annotations: { runbook_url: "https://runbooks/checkout", summary: "Checkout burning error budget" }
+    commonMistakes: |
+      High-cardinality metric labels (userId, raw URI, exception message) exploding Prometheus; alerts on CPU/memory
+      instead of user-impact SLOs; no trace context across async/Kafka/thread pools; logging full requests/PII;
+      sampling everything or only head-sampling (losing all errors); no exemplars/trace links from dashboards;
+      alert thresholds without runbooks/ownership; missing queue/lag/freshness alerts for async paths; dashboards
+      with averages and no p95/p99.
+    interviewerExpectations: |
+      Explain Micrometer/OTel instrumentation and context propagation (including async/Kafka), metrics/logs/traces
+      correlation and cardinality/sampling/cost, SLO burn-rate alert design, and a concrete investigation flow from
+      alert to trace/span to logs/metrics.
+    followUps:
+      - prompt: |
+          Why does a trace stop at an @Async method or Kafka consumer unless you add special wiring?
+        answer: |
+          Thread-local context (MDC/current span) does not cross thread boundaries automatically and Kafka messages
+          need trace headers. Use Micrometer context-propagation with task decorators/executor wrappers, Reactor
+          context hooks, and Kafka client interceptors/OTel agent to inject/extract traceparent into message headers.
+      - prompt: |
+          Why use tail sampling in the OpenTelemetry Collector instead of only head sampling at 1%?
+        answer: |
+          Head sampling makes the keep/drop decision at trace start before knowing outcome, so rare errors and slow
+          traces are mostly dropped at 1%. Tail sampling buffers complete traces and can keep all errors/slow traces
+          plus a baseline of normal traces, improving debugging while controlling cost; it requires collector
+          memory/affinity design and routing all spans of a trace to the same collector.
+    related: [slo-error-budget-alerting, resilience-timeouts-circuit-breakers, spring-boot-graceful-shutdown, ai-cost-evaluation-graceful-degradation]
+    references:
+      - title: "OpenTelemetry Java instrumentation"
+        url: https://opentelemetry.io/docs/languages/java/
+      - title: "Spring Boot observability with Micrometer"
+        url: https://docs.spring.io/spring-boot/reference/actuator/observability.html
+      - title: "OpenTelemetry sampling"
+        url: https://opentelemetry.io/docs/concepts/sampling/
+      - title: "Google SRE Workbook: Alerting on SLOs"
+        url: https://sre.google/workbook/alerting-on-slos/
+    frequentlyAsked: false

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BookOpen, Layers } from 'lucide-react';
+import { ArrowRight, BookOpen, Flame, Layers } from 'lucide-react';
 import { api } from '../services/api';
 import type { SubjectSummary } from '../types/api';
 import { ErrorState, Loading, PageHeader, ProgressBar } from '../components/ui';
@@ -25,7 +25,13 @@ export function SubjectCard({ subject }: { subject: SubjectSummary }) {
       <div className="mt-4 flex items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
         <span className="flex items-center gap-1"><Layers className="h-3.5 w-3.5" /> {subject.topicCount} topics</span>
         <span className="flex items-center gap-1"><BookOpen className="h-3.5 w-3.5" /> {subject.questionCount} questions</span>
+        {!!subject.frequentlyAskedCount && <span className="flex items-center gap-1 text-rose-500"><Flame className="h-3.5 w-3.5" /> {subject.frequentlyAskedCount}</span>}
       </div>
+      {subject.difficultyCounts && (
+        <p className="mt-2 text-[11px] text-slate-400">
+          Basic {subject.difficultyCounts.EASY ?? 0} · Intermediate {subject.difficultyCounts.MEDIUM ?? 0} · Advanced {subject.difficultyCounts.HARD ?? 0} · Expert {subject.difficultyCounts.EXPERT ?? 0}
+        </p>
+      )}
       <div className="mt-3">
         <div className="mb-1 flex justify-between text-[11px] text-slate-400">
           <span>{subject.masteredCount} mastered</span>

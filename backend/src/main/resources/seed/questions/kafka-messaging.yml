@@ -1,5 +1,6 @@
 subject: kafka-messaging
 questions:
+
   - slug: kafka-partitions-ordering
     topic: kafka-fundamentals
     title: How do Kafka partitions, keys and replication affect ordering and durability?
@@ -44,6 +45,13 @@ questions:
     references:
       - title: "Apache Kafka documentation"
         url: https://kafka.apache.org/documentation/
+    followUps:
+      - prompt: "What happens to key-to-partition mapping when you increase partition count, and how do you handle it safely?"
+        answer: "The default key-to-partition hash changes for many keys, so records for the same key can land on a different partition after the change and overlap with older records in the original partition. Per-key ordering can break across the boundary; plan partition counts up front, or migrate via a new topic/dual processing instead of resizing an ordered topic casually."
+      - prompt: "How do you prevent partition hot spots when one key or tenant dominates traffic?"
+        answer: "Skewed keys overload one partition while others idle. Monitor per-partition bytes and lag, redesign keys (for example tenantId + bucket suffix when per-tenant ordering can be split, or a dedicated stream/topic for a hot entity), use a custom partitioner carefully, and size partitions for the busiest partition rather than the average. Pure salting breaks per-key ordering, so choose ordering granularity deliberately."
+    related: [kafka-isr-acks-min-insync-replicas, consumer-groups-offsets-lag, kafka-consumer-pause-backoff-hotspot, saga-pattern-outbox]
+    frequentlyAsked: true
 
   - slug: consumer-groups-offsets-lag
     topic: consumers-groups
@@ -92,6 +100,18 @@ questions:
     interviewerExpectations: |
       Explain partition assignment, offset semantics, at-least-once vs at-most-once, lag monitoring and rebalance
       triggers, and poison-message handling.
+    followUps:
+      - prompt: "What is the difference between auto.offset.reset and committed offsets?"
+        answer: "auto.offset.reset only applies when the group has no valid committed offset (new group or expired offsets): earliest replays from the beginning, latest starts at the end. It does not rewind an existing group; to replay you must seek, use a reset tool or start a new group/subscription."
+      - prompt: "Why does a slow consumer keep triggering rebalances, and what should you check?"
+        answer: "If processing between polls exceeds max.poll.interval.ms the consumer is removed from the group and partitions are reassigned, causing repeated rebalances and duplicate work. Reduce max.poll.records or per-record latency, fix blocking calls, raise the interval only with care, and inspect rebalance logs plus per-partition lag; keep heartbeats/polling healthy rather than moving processing to a detached thread."
+    references:
+      - title: "Kafka consumer configs"
+        url: https://kafka.apache.org/documentation/#consumerconfigs
+      - title: "Spring Kafka consumption"
+        url: https://docs.spring.io/spring-kafka/reference/kafka/consumption.html
+    related: [kafka-partitions-ordering, kafka-rebalancing-cooperative, kafka-consumer-pause-backoff-hotspot, kafka-delivery-semantics-exactly-once]
+    frequentlyAsked: false
 
   - slug: kafka-delivery-semantics-exactly-once
     topic: delivery-semantics
@@ -138,6 +158,18 @@ questions:
     interviewerExpectations: |
       Compare the three semantics, explain idempotent producer/transactions scope, and propose practical
       deduplication with DB constraints/idempotency keys for end-to-end correctness.
+    followUps:
+      - prompt: "Does enabling Kafka transactions make a database write or HTTP call exactly-once?"
+        answer: "No. Kafka transactions atomically commit records and consumer offsets within Kafka; an external DB/API side effect is not part of that transaction. Use idempotency keys with a unique constraint in the same local DB transaction, an outbox/inbox table, or naturally idempotent operations; read_committed controls visibility of Kafka records, not external effects."
+      - prompt: "What can go wrong when offsets are auto-committed while processing is asynchronous?"
+        answer: "The commit may advance past records that were never processed (or whose side effect failed), so a crash loses them; committing after handing work to an unbounded queue can also lose in-flight work. Use manual acknowledgment after durable processing or persist progress with the business transaction, and bound in-flight work."
+    references:
+      - title: "Kafka delivery semantics"
+        url: https://kafka.apache.org/documentation/#semantics
+      - title: "Kafka transactions"
+        url: https://kafka.apache.org/documentation/#transactions
+    related: [kafka-idempotent-producer-transactions, kafka-isr-acks-min-insync-replicas, outbox-relay-idempotent-consumers, kafka-schema-compaction-dlq]
+    frequentlyAsked: true
 
   - slug: kafka-rebalancing-cooperative
     topic: consumers-groups
@@ -180,6 +212,18 @@ questions:
     interviewerExpectations: |
       List rebalance triggers, contrast eager vs cooperative vs static membership, discuss timeout tuning and
       processing-loop hygiene, and explain offset commitment on revocation.
+    followUps:
+      - prompt: "What is the difference between session.timeout.ms and max.poll.interval.ms?"
+        answer: "session.timeout.ms is how long the group coordinator waits for heartbeats from a consumer before declaring it dead; a background heartbeat thread can keep it alive while application threads are stuck. max.poll.interval.ms bounds the time between poll() calls, so if processing blocks longer than that the consumer proactively leaves the group and triggers a rebalance."
+      - prompt: "What should a partition revocation listener do, and why?"
+        answer: "Commit offsets synchronously for the partitions being revoked and flush or clean up in-flight state. Otherwise a new owner may process from an older offset, duplicating work or losing progress; with cooperative rebalancing only moved partitions are revoked, so handle partial revocation and keep handlers idempotent anyway."
+    references:
+      - title: "KIP-429 incremental rebalancing"
+        url: https://cwiki.apache.org/confluence/display/KAFKA/KIP-429%3A+Kafka+Consumer+Incremental+Rebalance+Protocol
+      - title: "Kafka consumer configs"
+        url: https://kafka.apache.org/documentation/#consumerconfigs
+    related: [consumer-groups-offsets-lag, kafka-partitions-ordering, kafka-consumer-pause-backoff-hotspot]
+    frequentlyAsked: false
 
   - slug: kafka-schema-compaction-dlq
     topic: operations-schema
@@ -224,3 +268,377 @@ questions:
     interviewerExpectations: |
       Discuss compatibility modes and evolution rules, compacted topic semantics and tombstones, and DLQ/retry
       design with observability and replay.
+    followUps:
+      - prompt: "How do you replay messages from a DLQ safely without duplicating side effects?"
+        answer: "Fix the root cause first, then replay with rate limiting and idempotent consumers/dedupe keys. Preserve original key and coordinates in headers; republish to the original topic (or a controlled replay topic) respecting per-key order, track replay progress, and audit or skip poison records deliberately instead of bulk re-injecting blindly."
+      - prompt: "When would you use Kafka Connect or Kafka Streams instead of a custom consumer/producer service?"
+        answer: "Kafka Connect is for managed source/sink pipelines (JDBC, S3, Debezium CDC) with offset tracking, retries and converters, reducing boilerplate. Kafka Streams is for stateful stream processing (joins, windows, aggregations, changelog state stores) with exactly-once_v2 and local state. Custom services remain appropriate for complex external side effects and business workflows; each adds operations overhead to understand."
+    references:
+      - title: "Confluent Schema Registry evolution"
+        url: https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html
+      - title: "Kafka log compaction"
+        url: https://kafka.apache.org/documentation/#compaction
+    related: [kafka-schema-registry-compatibility, kafka-delivery-semantics-exactly-once, outbox-relay-idempotent-consumers]
+    frequentlyAsked: false
+
+  - slug: kafka-isr-acks-min-insync-replicas
+    topic: kafka-fundamentals
+    title: "Explain ISR, acks=all and min.insync.replicas: how do you configure durability without killing availability?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, replication, durability, isr, acks]
+    quick: |
+      The in-sync replica set (ISR) is the leader plus followers caught up within replica.lag.time.max.ms. With
+      replication.factor=3, min.insync.replicas=2 and acks=all, a write must reach all current ISR members (at least two)
+      before acknowledgment, tolerating one broker failure without data loss. If ISR shrinks below min.insync.replicas,
+      acks=all producers are rejected just as the cluster runs out of replicas; unclean leader election should stay off
+      to avoid losing acknowledged data.
+    detailed: |
+      Each partition has a leader and follower replicas that fetch from the leader; the high watermark advances to the
+      minimum log-end-offset among ISR members, and consumers only see committed records up to it. ISR membership is
+      maintained dynamically (replicas lagging beyond replica.lag.time.max.ms are removed). acks=0 sends and forgets,
+      acks=1 waits only for the leader's local log, and acks=all waits for all current ISR members. acks=all alone does
+      not protect against data loss if min.insync.replicas is 1 and the ISR has shrunk to one replica; the combination
+      is what encodes durability. If RF=3 and minISR=2, one broker can be down, but if a second replica falls out of
+      ISR, writes with acks=all fail with NotEnoughReplicas/NotEnoughReplicasAfterAppend—an intentional availability
+      sacrifice to avoid acknowledging writes that only exist on one broker. Lowering minISR or enabling
+      unclean.leader.election trades durability for availability and can lose acknowledged records or cause divergent
+      logs. Idempotent producers require acks=all, retries>0 and bounded in-flight requests (max.in.flight<=5 for
+      ordering guarantees). Use broker.rack to spread replicas across racks/AZs, avoid rolling restarts of multiple
+      brokers at once, and watch UnderReplicatedPartitions, OfflinePartitionsCount, ISR shrink/expand rates and
+      replication lag; throttle reassignment/restarts so followers can catch up.
+    realWorld: |
+      An orders topic used RF=3, min.insync.replicas=2, acks=all. During maintenance one broker was down while another
+      had a slow disk and fell out of ISR; ISR dropped to 1 and producers got NotEnoughReplicas, making the topic
+      temporarily unwritable. The team kept minISR=2 for payment data, fixed the slow replica and throttled recovery;
+      for low-value analytics events they used a separate topic with looser durability settings.
+    practicalExample: |
+      For durable business events use replication factor 3 across racks, min.insync.replicas=2,
+      unclean.leader.election.enable=false, acks=all and idempotent producers with bounded retries/delivery timeout.
+      Alert on under-replicated and offline partitions before maintenance windows.
+    codeExample: |
+      # Topic-level durability settings
+      kafka-topics.sh --create --topic orders --partitions 24 --replication-factor 3 \
+        --config min.insync.replicas=2 \
+        --config unclean.leader.election.enable=false
+
+      # Producer
+      acks=all
+      enable.idempotence=true
+      retries=2147483647
+      delivery.timeout.ms=120000
+      max.in.flight.requests.per.connection=5
+    commonMistakes: |
+      Setting acks=all but leaving min.insync.replicas at 1; using replication factor 1 or 2 in production; enabling
+      unclean.leader.election for convenience and losing committed data; restarting several brokers at once; placing
+      all replicas in one rack; retrying forever without a delivery timeout or alerting; ignoring under-replicated
+      partitions during incident response.
+    interviewerExpectations: |
+      Explain ISR/high watermark, acks values, the acks=all plus minISR interaction and availability trade-off, unclean
+      leader election danger, rack placement, idempotence requirements, and operational monitoring/recovery.
+    followUps:
+      - prompt: What happens to acks=all producers when a broker fails and ISR drops below min.insync.replicas?
+        answer: >
+          The leader rejects writes with NotEnoughReplicas or NotEnoughReplicasAfterAppend because fewer than
+          min.insync.replicas in-sync replicas can acknowledge. Idempotent producers retry until the ISR recovers or
+          delivery.timeout.ms expires, so the topic is effectively unavailable for durable writes by design. Operators
+          must restore the lagging broker/replica quickly, page on under-replicated partitions, and not casually lower
+          minISR on critical topics without accepting data-loss risk.
+      - prompt: Why is acks=1 with replication factor 3 still risky?
+        answer: >
+          With acks=1 the leader acknowledges once the record is in its local log, before followers necessarily fetch
+          it. If the leader then crashes or loses its disk, a new leader elected from the ISR may not have that record,
+          so an acknowledged write disappears. Replication factor alone does not help because the followers were not in
+          the acknowledgment path; use acks=all with min.insync.replicas>=2 and idempotent producers for durability.
+      - prompt: How do rack awareness and replica placement affect durability?
+        answer: >
+          Setting broker.rack spreads each partition's replicas across racks or availability zones, so a single
+          rack/AZ outage does not take all replicas offline simultaneously. RF=3 across three AZs can survive one AZ
+          loss while preserving min.insync.replicas, at the cost of cross-AZ replication latency/bandwidth. A cluster
+          whose replicas all sit in one rack has correlated failure risk and defeats the benefit of RF=3.
+    references:
+      - title: "Apache Kafka - Replication"
+        url: https://kafka.apache.org/documentation/#replication
+      - title: "Apache Kafka - Producer configs (acks)"
+        url: https://kafka.apache.org/documentation/#producerconfigs_acks
+    related: [kafka-partitions-ordering, kafka-idempotent-producer-transactions, kafka-delivery-semantics-exactly-once]
+    frequentlyAsked: false
+
+  - slug: kafka-idempotent-producer-transactions
+    topic: delivery-semantics
+    title: How do the idempotent producer and Kafka transactions work internally, and where do they stop providing exactly-once?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, exactly-once, transactions, idempotent-producer, java]
+    quick: |
+      enable.idempotence=true gives a producer a producer ID and per-partition sequence numbers so broker-side
+      deduplication and ordering survive retries; max.in.flight should stay <=5 for ordering. A transactional.id adds
+      epochs and a transaction coordinator so multiple partition writes and consumer offset commits commit atomically
+      with begin/commit/abort markers. Exactly-once stops at Kafka's boundary: external DB or HTTP side effects still
+      need idempotency keys, inbox tables or outbox coupling.
+    detailed: |
+      With idempotence the broker assigns a producer ID at InitProducerId; each batch carries a monotonically increasing
+      sequence per topic-partition. The broker tracks recent batches and rejects duplicates or out-of-order sequences,
+      so a producer retry after a network timeout does not create a duplicate record in the log. Transactions extend
+      this with a transactional.id (unique per logical producer/task), an epoch bumped on init to fence older zombie
+      instances, and a transaction coordinator that records transaction state. The producer calls beginTransaction,
+      writes records to partitions, optionally sends consumer offsets via sendOffsetsToTransaction, then
+      commitTransaction or abortTransaction; control batches/markers are written to the partitions. Consumers with
+      isolation.level=read_committed only read up to the last stable offset and filter aborted records, which adds
+      latency when transactions stay open long. Exactly-once works end-to-end only for Kafka-to-Kafka processing
+      (consume-transform-produce, Kafka Streams exactly_once_v2). If the handler writes to PostgreSQL or calls a
+      payment API, the offset commit and external side effect are not in one atomic transaction; keep an idempotency
+      key/unique inbox row in the same local DB transaction as the side effect, or write to an outbox. Transactional
+      producers add coordinator round trips and latency, require broker-side transaction state/cleanup and careful
+      transaction.max.timeout.ms versus processing time. Fencing exceptions (ProducerFencedException) mean another
+      instance took over the transactional.id, so the old instance must stop rather than retry.
+    realWorld: |
+      A stream processor consumed orders and emitted payment instructions. During a rolling deploy, a GC pause caused
+      a rebalance while an old instance was still mid-transaction; transactional.id fencing plus read_committed
+      prevented duplicate Kafka outputs in the processing pipeline. The actual external charge call was still wrapped
+      with an idempotency key stored in a unique table in the same DB transaction as its local state, because Kafka
+      transactions could not make the bank API atomic.
+    practicalExample: |
+      Use a stable transactional.id per processing task/partition owner, initialize transactions once, wrap
+      consume-transform-produce and sendOffsetsToTransaction in begin/commit, abort on error, and add DB-level
+      idempotency for any external side effect.
+    codeExample: |
+      Properties props = new Properties();
+      props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "broker:9092");
+      props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+      props.put(ProducerConfig.ACKS_CONFIG, "all");
+      props.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, 5);
+      props.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, "orders-processor-" + instanceId);
+
+      producer.initTransactions();
+      try {
+          producer.beginTransaction();
+          producer.send(new ProducerRecord<>("orders-out", key, result));
+          producer.sendOffsetsToTransaction(offsets, consumerGroupMetadata);
+          producer.commitTransaction();
+      } catch (ProducerFencedException | CommitFailedException e) {
+          // another instance owns this transactional.id; stop consuming
+          throw e;
+      } catch (Exception e) {
+          producer.abortTransaction();
+          throw e;
+      }
+    commonMistakes: |
+      Assuming Kafka transactions include external DB/HTTP side effects; sharing one transactional.id across many
+      active instances; not handling ProducerFencedException or zombie producers; keeping transactions open longer
+      than transaction.max.timeout.ms; using read_uncommitted consumers and seeing aborted data; setting
+      max.in.flight above 5 while expecting strict ordering; committing offsets before external work without
+      idempotency.
+    interviewerExpectations: |
+      Explain producer ID/sequence deduplication, transactional ID/epoch fencing and coordinator/markers,
+      read_committed/LSO behavior, consume-transform-produce and Streams exactly-once_v2, and clearly bound exactly-once
+      to Kafka with idempotency/outbox for external systems.
+    followUps:
+      - prompt: How does transactional.id fence an old producer instance during a rolling restart or network partition?
+        answer: >
+          When a new instance calls initTransactions with the same transactional.id, the coordinator increments the
+          producer epoch. The old instance's PID/epoch is then invalid, so its commits and sends fail with
+          ProducerFencedException/InvalidProducerEpoch, and its open transaction can be aborted. This prevents a
+          paused/zombie old instance from writing after the new owner starts; the application must treat fencing as a
+          fatal signal and stop, and transactional.id values must be unique per logical producer task rather than
+          shared by concurrent healthy instances.
+      - prompt: Why can a read_committed consumer see higher latency than read_uncommitted?
+        answer: >
+          read_committed consumers can only read up to the last stable offset (LSO), which is held back by the oldest
+          open transaction in the partition. A long-running or stuck transaction prevents later committed records from
+          being visible, and aborted records are skipped at read time. Keep transactions short, monitor open
+          transaction age/transaction timeouts, and avoid using transactions for long batch jobs that delay downstream
+          visibility.
+      - prompt: Does an idempotent producer prevent duplicate business events caused by application retries?
+        answer: >
+          No. Producer idempotence deduplicates retries of the same batch within the same producer session using
+          PID/sequence, but if the application itself times out, retries the business operation with a new send call
+          or restarts with a new PID, a second distinct record can be produced. Business-level duplicates require an
+          idempotency key/dedupe table in consumers or a unique constraint on the outbox/event id.
+    references:
+      - title: "Apache Kafka - Delivery semantics"
+        url: https://kafka.apache.org/documentation/#semantics
+      - title: "Apache Kafka - Transactions"
+        url: https://kafka.apache.org/documentation/#transactions
+    related: [kafka-delivery-semantics-exactly-once, kafka-isr-acks-min-insync-replicas, outbox-relay-idempotent-consumers]
+    frequentlyAsked: false
+
+  - slug: kafka-consumer-pause-backoff-hotspot
+    topic: consumers-groups
+    title: How do you handle slow or poison messages with pause/resume backoff, and how do you fix a hot partition key?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, consumers, backoff, dlq, hot-partition]
+    quick: |
+      Do not sleep inside the poll loop: an overrun of max.poll.interval.ms triggers a rebalance and duplicate work.
+      Pause the offending partition, keep polling so heartbeats stay alive and other partitions progress, then resume
+      after a backoff or move the message to retry topics/DLQ after bounded attempts. Hot partitions come from skewed
+      keys: measure per-partition throughput/lag, then redesign keys (composite/salted where ordering permits), split
+      hot entities, or increase partitions without casually breaking key ordering.
+    detailed: |
+      A retry strategy has to distinguish transient failures (downstream timeout, throttling) from poison messages
+      (deserialization error, malformed payload, permanent business validation). For transient retries, pause the
+      affected partition(s) with consumer.pause and schedule resume, continuing poll() calls so group heartbeats and
+      other partitions are unaffected; in Spring Kafka the default error handler can apply exponential backoff and a
+      DeadLetterPublishingRecoverer, or route to retry topics with increasing delays. Avoid blocking Thread.sleep in
+      the listener or retrying forever inline: both stall the partition, risk max.poll.interval.ms expiry and hide the
+      failure. Cap attempts, add jitter, send permanent failures to a DLQ with original topic/partition/offset/error
+      headers, alert on DLQ depth and replay deliberately. Hot partition diagnosis: compare per-partition bytes-in,
+      record counts and consumer lag; sample key distribution; remember partition assignment is hash(key) mod
+      partitions, so one dominant tenant/order/user can saturate a single partition and consumer thread while others
+      idle. Fixes depend on ordering needs: a composite key with a bucket suffix spreads load but weakens per-entity
+      ordering; deduplicating/hot-key caching or splitting a giant tenant into sub-keys preserves partial order; a
+      dedicated topic/partition for a few hot keys; null keys for events that don't need ordering; more partitions
+      planned before production because resizing changes key mapping. Consumer parallelism cannot exceed partition
+      count, and processing one partition concurrently breaks per-key order unless you keep in-key serialization.
+    realWorld: |
+      A consumer used Thread.sleep(5000) on downstream timeouts, causing rebalances every few minutes and duplicate
+      processing. They replaced it with pause/resume and a Spring DefaultErrorHandler with exponential backoff plus a
+      DLQ, and kept the poll loop healthy. Separately, one enterprise tenant produced 40 percent of events under a
+      single tenant key, pinning one partition at 100 percent CPU; salting with tenantId + shard for non-ordered
+      analytics events spread the load, while order-status events kept orderId ordering and used a dedicated high
+      partition count.
+    practicalExample: |
+      Pause only the failing partition during backoff, resume on a scheduler, retry a bounded number of times, then
+      publish to a retry topic/DLQ. For skew, inspect per-partition metrics and choose between composite keys, hot-key
+      fan-out or dedicated topics based on the ordering contract.
+    codeExample: |
+      // Pause one partition during backoff; keep polling for heartbeats and other partitions
+      consumer.pause(Collections.singleton(partition));
+      scheduler.schedule(
+          () -> consumer.resume(Collections.singleton(partition)),
+          2, TimeUnit.SECONDS);
+
+      // Spring Kafka: bounded retries + exponential backoff + DLQ publishing
+      DefaultErrorHandler handler = new DefaultErrorHandler(
+          new DeadLetterPublishingRecoverer(kafkaTemplate),
+          new ExponentialBackOffWithMaxRetries(3));
+
+      // Never Thread.sleep() in the poll loop: it can exceed max.poll.interval.ms
+      // and trigger rebalances and duplicate processing.
+    commonMistakes: |
+      Sleeping or retrying forever inside the listener; blocking the whole consumer when only one partition failed;
+      no distinction between poison and transient errors; DLQ without alerting or replay tooling; choosing partition
+      keys without checking hash distribution; adding partitions to fix skew without planning key ordering impacts;
+      expecting more consumers than partitions to increase parallelism; ignoring per-partition lag skew.
+    interviewerExpectations: |
+      Explain safe backoff using pause/resume or retry topics and why sleep breaks the poll contract, bounded retries
+      plus DLQ, and a systematic approach to diagnosing and fixing hot partition keys while respecting ordering
+      requirements.
+    followUps:
+      - prompt: How does pausing a partition differ from sleeping in the poll loop, and why does it matter?
+        answer: >
+          pausing removes only that partition's records from subsequent polls while the consumer keeps calling poll(),
+          so heartbeats/group liveness stay healthy and other partitions continue. Sleeping blocks the poll loop; if
+          the sleep plus processing exceeds max.poll.interval.ms the consumer is considered failed, triggers a rebalance
+          and duplicates work, and other partitions are stalled too. Pause only offending partitions where possible and
+          still bound retries and backoff.
+      - prompt: How can you diagnose which key is causing partition skew?
+        answer: >
+          Compare per-partition bytes-in, record rate and consumer lag in broker/consumer metrics and inspect record
+          key cardinality; sample events to find dominant keys or tenants. Reproduce the default partitioner hash
+          distribution offline with candidate keys, and instrument the producer/partition map if needed. Once the hot
+          key is known, choose a fix aligned with the ordering contract: composite/bucketed key, fan-out for hot
+          entities, dedicated topic/partition or keyless events where order does not matter.
+    references:
+      - title: "Apache Kafka - Consumer API (pause/resume)"
+        url: https://kafka.apache.org/documentation/#consumerapi
+      - title: "Spring Kafka - Error handling"
+        url: https://docs.spring.io/spring-kafka/reference/kafka/annotation-error-handling.html
+    related: [consumer-groups-offsets-lag, kafka-partitions-ordering, kafka-rebalancing-cooperative, kafka-schema-compaction-dlq]
+    frequentlyAsked: false
+
+  - slug: kafka-schema-registry-compatibility
+    topic: operations-schema
+    title: How does a schema registry enforce compatibility, and how do you migrate a breaking event schema change?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Kafka 3.x+ (Avro/Protobuf)"
+    tags: [kafka, schema-registry, avro, compatibility, schema-evolution]
+    quick: |
+      A schema registry stores versioned schemas per subject and checks new registrations against a compatibility mode:
+      BACKWARD means the new schema can read data written with the previous schema, FORWARD means the previous schema
+      can read data written with the new one, FULL requires both, and TRANSITIVE checks all previous versions. On the
+      wire, producers send a magic byte, schema ID and payload; consumers fetch the schema by ID. True breaking changes
+      need a new subject/topic or versioned event plus dual-publish and migration, not just a bumped ID.
+    detailed: |
+      The registry is usually a separate service used by serializers (Avro, Protobuf, JSON Schema). It enforces subject
+      compatibility at registration time and returns a schema ID; the Kafka record value is typically
+      [0x00][4-byte schema ID][serialized payload], and brokers store bytes without understanding the schema.
+      Subjects are named by strategy (TopicNameStrategy by default, RecordNameStrategy or TopicRecordNameStrategy for
+      multiple event types per topic). Compatibility semantics: BACKWARD lets a consumer using the new schema read old
+      data (for example adding an optional field with a default); FORWARD lets an old consumer read new data (for
+      example removing a field); FULL requires both; *_TRANSITIVE applies the check against all registered versions,
+      not just the latest, which matters when replaying long-retained data. Rolling deployments often have old
+      consumers reading new data while new consumers read old history, so FULL or a careful deploy order is required.
+      Avro rules: adding fields with defaults is backward-compatible, removing fields without defaults is
+      forward-compatible, renaming/type changes/required fields break; Protobuf relies on field numbers, reserved
+      fields and optional/default semantics; JSON Schema needs required/additionalProperties care. For a truly breaking
+      change, create an event version or new topic (orders.v2), dual-write/translate from old to new, deploy tolerant
+      consumers that upcast old events, backfill/rebuild projections, then retire v1 after consumers drain and
+      retention passes. Run schema compatibility checks in CI against the registry, keep schemas in version control,
+      monitor consumer deserialization errors, and plan registry HA/backups.
+    realWorld: |
+      A producer changed an amount field from integer cents to a decimal string; the registry rejected it under the
+      subject's BACKWARD mode when a CI check ran, so the release was blocked before production. The team added a new
+      optional field with a default for minor changes, and for the currency migration introduced OrderAmountV2 on a
+      new subject/topic with dual publishing; consumers upcasted v1 amounts until old events aged out of retention.
+    practicalExample: |
+      Pin compatibility per subject (BACKWARD_TRANSITIVE or FULL_TRANSITIVE for critical events), verify schemas in CI
+      with the registry compatibility endpoint, and plan breaking changes as versioned event types with dual-publish
+      and consumer-first rollout.
+    codeExample: |
+      # Set transitive compatibility for a subject
+      curl -X PUT http://schema-registry:8081/config/orders-value \
+        -H 'Content-Type: application/vnd.schemaregistry.v1+json' \
+        -d '{"compatibility": "BACKWARD_TRANSITIVE"}'
+
+      # Wire format: [0x00][4-byte schema id][Avro binary payload]
+
+      # Compatible evolution: add a field with a default value
+      {"name": "currency", "type": "string", "default": "EUR"}
+    commonMistakes: |
+      Changing field types, names or required/default semantics without a migration; checking only the latest schema
+      instead of transitive compatibility for replayed history; assuming default BACKWARD covers rolling deploys with
+      old consumers still running; reusing Protobuf field numbers or Avro field names; registering a schema without
+      updating consumers; skipping schema checks in CI; treating the registry as high availability without backups.
+    interviewerExpectations: |
+      Explain registry wire format and subject strategies, BACKWARD/FORWARD/FULL/TRANSITIVE meanings with deploy-order
+      implications, common breaking changes in Avro/Protobuf/JSON, CI enforcement and a safe migration plan with
+      versioned event types and dual publishing.
+    followUps:
+      - prompt: What is the difference between BACKWARD and FORWARD compatibility, and which should you choose for independently deployed consumers?
+        answer: >
+          BACKWARD means a consumer with the new schema can read data produced with the old schema; FORWARD means an
+          old consumer can read data produced with the new schema. During a rolling deploy, old consumers may still
+          read new records while new consumers read old retained records, so neither alone covers every ordering:
+          choose based on upgrade order, or use FULL/FULL_TRANSITIVE for critical independently deployed consumers.
+          Remember that compatibility only covers schema resolution; changing field semantics or units still breaks
+          consumers even if the schema is technically compatible.
+      - prompt: What breaking changes are commonly missed, and how can CI catch them?
+        answer: >
+          Common misses include renaming a field or record, changing type/precision or units, adding a required field
+          without default, removing an enum symbol that old data contains, Protobuf field number reuse/change, and
+          tightening validation/nullability. CI can submit proposed schemas to the registry compatibility endpoint or
+          run registry compatibility plugins in the build against all relevant versions (transitive), combine with
+          consumer contract tests and sample old-payload deserialization tests, and fail the build before deployment.
+      - prompt: Why does registering a compatible new schema not fully migrate an event safely?
+        answer: >
+          The registry only validates schema resolution between serializers; it does not update consumer code that
+          expects old semantics, projections that need rebuilding, or clients still on old event versions. Teams still
+          need consumer-first rollout/upcasting, dual publishing for versioned events, backfill or replay planning,
+          monitoring deserialization/business errors and a deprecation window after old events leave retention.
+    references:
+      - title: "Confluent Schema Registry - Schema evolution"
+        url: https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html
+      - title: "Apache Avro specification"
+        url: https://avro.apache.org/docs/1.11.3/specification/
+    related: [kafka-schema-compaction-dlq, kafka-delivery-semantics-exactly-once, kafka-partitions-ordering]
+    frequentlyAsked: false

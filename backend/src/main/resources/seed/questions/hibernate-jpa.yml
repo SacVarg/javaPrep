@@ -47,9 +47,13 @@ questions:
     followUps:
       - prompt: Why does join fetch with pagination warn or paginate in memory?
         answer: Hibernate cannot apply SQL LIMIT safely when a fetched collection multiplies rows; it fetches all rows and paginates the distinct roots in memory, or warns. Use two queries or batch fetching instead.
+      - prompt: "How do you detect N+1 queries reliably in CI or tests?"
+        answer: "Enable Hibernate statistics or a datasource proxy in tests and assert SQL statement counts for hot repository/service methods; log SQL in dev and use p6spy/Micrometer in staging. Keep the count assertion alongside the fix to prevent regressions."
     references:
       - title: "Hibernate ORM User Guide - Fetching"
-        url: https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#fetching
+        url: "https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#fetching"
+    related: [lazy-vs-eager-and-session, jpa-fetch-join-pagination-batch, persistence-context-flush-dirty-checking, jpa-repository-vs-jdbc-projection]
+    frequentlyAsked: true
 
   - slug: lazy-vs-eager-and-session
     topic: relationships-fetching
@@ -93,6 +97,13 @@ questions:
     interviewerExpectations: |
       Explain session/transaction scope, the role of OSIV and its trade-offs, and the service-layer DTO/entity-graph
       solution.
+    followUps:
+      - prompt: "What are the trade-offs of spring.jpa.open-in-view?"
+        answer: "OSIV keeps the EntityManager open through view rendering, reducing LazyInitializationException but tying connections/session to the whole request, masking N+1 and allowing lazy loads during serialization. Prefer DTOs fetched in service transactions and disable OSIV deliberately."
+      - prompt: "Why can Hibernate.initialize() still fail or be dangerous?"
+        answer: "It works only while a session is open and the entity is managed/attached; detached entities throw. Using it in controllers hides boundary problems and can trigger many queries; fetch explicitly with EntityGraph/join fetch inside the transaction."
+    related: [n-plus-one-queries-jpa, jpa-fetch-join-pagination-batch, persistence-context-flush-dirty-checking, jpa-repository-vs-jdbc-projection]
+    frequentlyAsked: true
 
   - slug: optimistic-vs-pessimistic-locking
     topic: transactions-locking
@@ -144,6 +155,13 @@ questions:
     interviewerExpectations: |
       Explain version-based checks and SQL mechanics, lock modes and trade-offs, retry/409 handling, and cases
       needing atomic conditional updates or external coordination.
+    followUps:
+      - prompt: "Why can you not retry an optimistic-lock failure inside the same transaction?"
+        answer: "Once the exception is thrown the transaction/persistence context may be rollback-only or inconsistent, so commit will fail. Retry in a new transaction, reload fresh state, and use bounded retries with idempotency."
+      - prompt: "What are the risks of pessimistic locking in a high-throughput service?"
+        answer: "Row locks held for the transaction block other writers, increase latency and can deadlock if lock order varies. Configure lock/statement timeouts, keep transactions short, and consider atomic conditional updates for hot rows."
+    related: [persistence-context-flush-dirty-checking, pessimistic-locks-timeouts-deadlocks, spring-transaction-propagation, transactional-isolation-and-db-semantics]
+    frequentlyAsked: false
 
   - slug: persistence-context-flush-dirty-checking
     topic: caching-performance
@@ -193,6 +211,13 @@ questions:
     interviewerExpectations: |
       Explain first-level cache, dirty checking, flush modes, identity map, detached/merge semantics and practical
       mass-assignment/bulk-update pitfalls.
+    followUps:
+      - prompt: "Why do bulk @Modifying queries need flushAutomatically/clearAutomatically?"
+        answer: "Bulk JPQL/native updates bypass the persistence context, so pending changes may not be flushed first and already-loaded entities stay stale afterward. Flush before, clear/refresh after, or run the update in a separate transaction."
+      - prompt: "Why can a readOnly=true transaction still help JPA reads?"
+        answer: "It signals no changes are expected, allowing Hibernate/Spring to skip dirty checking/snapshots or unnecessary flush and documenting intent. It is a hint, not a hard guarantee; verify provider/DB behavior when writes sneak in."
+    related: [lazy-vs-eager-and-session, n-plus-one-queries-jpa, optimistic-vs-pessimistic-locking, spring-transaction-propagation]
+    frequentlyAsked: false
 
   - slug: jpa-repository-vs-jdbc-projection
     topic: entity-mapping
@@ -238,3 +263,276 @@ questions:
     interviewerExpectations: |
       Discuss read vs write model needs, projection types, JdbcTemplate/JdbcClient use cases, SQL control, and
       avoiding premature abandonment of JPA.
+    followUps:
+      - prompt: "Why can Spring Data interface projections trigger N+1 queries?"
+        answer: "If a projection getter navigates a lazy association, Hibernate initializes it per row. Use constructor DTO projections selecting joined columns or explicit JPQL joins for report reads; verify generated SQL."
+      - prompt: "When is JdbcClient/JdbcTemplate preferable to JPA for writes?"
+        answer: "For batch upserts, bulk updates, PostgreSQL-specific SQL or performance-critical paths where entity lifecycle overhead is unwanted. Keep simple CRUD/invariants in JPA and be explicit about transactions and parameter binding."
+    related: [n-plus-one-queries-jpa, jpa-fetch-join-pagination-batch, persistence-context-flush-dirty-checking, explain-analyze-slow-query]
+    frequentlyAsked: false
+
+  - slug: entity-lifecycle-callbacks-converters
+    topic: entity-mapping
+    title: "How do JPA entity lifecycle callbacks, auditing, converters and equals/hashCode work together safely?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, entity-lifecycle, auditing, converters]
+    quick: |
+      JPA callbacks (@PrePersist, @PostLoad etc.) and Spring Data auditing (@CreatedDate, @LastModifiedDate)
+      run around persistence events; @EntityListeners centralizes them. Keep callbacks simple and side-effect free,
+      use @Convert/AttributeConverter for value objects and @Enumerated(STRING) for enums, and avoid Lombok @Data
+      equals/hashCode on entities because lazy fields and mutable ids break collections and trigger N+1.
+    detailed: |
+      Callback timing: @PrePersist/@PostPersist around insert, @PreUpdate/@PostUpdate around flush update,
+      @PreRemove/@PostRemove around delete and @PostLoad after loading. They run during flush/commit or query
+      auto-flush, not on every setter, so validation errors can surface late. Do not call remote services or
+      traverse lazy associations inside callbacks; entities are not Spring beans, so injecting dependencies into
+      them requires special listener wiring and is best avoided. Spring Data auditing with @EnableJpaAuditing and
+      AuditingEntityListener fills timestamps/author fields; use Instant/UTC, not LocalDateTime, and make audit
+      fields non-editable by clients. AttributeConverter maps value objects to columns (autoApply global can be
+      surprising; prefer explicit @Convert); use EnumType.STRING or converters, never ORDINAL. equals/hashCode
+      should use an immutable business key or a safe id/proxy-aware strategy, not all fields; records cannot be
+      JPA entities because entities need mutable state. Validate DTOs at the API boundary too.
+    realWorld: |
+      An entity used Lombok @Data/@EqualsAndHashCode including lazy items, causing StackOverflow and N+1 when
+      entities were logged or placed in sets. Explicit business-key equals/hashCode and DTOs fixed it. Another
+      import stored enum ordinals and broke when enum values were reordered; a migration moved to STRING plus a
+      converter. Client-supplied audit timestamps caused clock skew, so timestamps moved to @PrePersist Instant.now.
+    practicalExample: |
+      Use an Auditable @MappedSuperclass with @EntityListeners(AuditingEntityListener.class), an
+      AttributeConverter<Phone, String> for a value object, and explicit equals/hashCode in entities.
+    codeExample: |
+      @MappedSuperclass
+      @EntityListeners(AuditingEntityListener.class)
+      abstract class Auditable {
+          @CreatedDate @Column(updatable = false) private Instant createdAt;
+          @LastModifiedDate private Instant updatedAt;
+      }
+      @Converter(autoApply = true)
+      class PhoneConverter implements AttributeConverter<Phone, String> {
+          public String convertToDatabaseColumn(Phone p) { return p == null ? null : p.value(); }
+          public Phone convertToEntityAttribute(String v) { return v == null ? null : new Phone(v); }
+      }
+    commonMistakes: |
+      Lombok @Data on entities; EnumType.ORDINAL; including generated mutable ids in equals/hashCode; remote I/O or
+      heavy logic in callbacks; using LocalDateTime for audit timestamps; expecting Spring injection in entities;
+      assuming @PreUpdate fires on every setter; allowing clients to write audit fields.
+    interviewerExpectations: |
+      Explain callback timing and safe usage, auditing setup, enum/converter choices, equals/hashCode/proxy issues
+      and entity vs DTO validation.
+    followUps:
+      - prompt: "Why shouldn't an entity use Lombok @Data or @EqualsAndHashCode on all fields?"
+        answer: "Generated methods include lazy associations, causing proxy initialization/N+1, recursion and broken hash codes when fields change after insertion. toString can also trigger lazy loads or log sensitive data; write explicit equals/hashCode using an immutable business key or safe id convention."
+      - prompt: "When does @PreUpdate fire, and why can validation there surprise you?"
+        answer: "It runs during flush (commit, query auto-flush or explicit flush), not when setters are called, so it may see batched changes and execute unexpectedly during queries. Validation errors surface at flush/commit; validate in domain methods/DTOs and keep callbacks deterministic."
+    references:
+      - title: "Hibernate ORM User Guide - JPA Callback Events"
+        url: https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#events-jpa-callbacks
+      - title: "Spring Data JPA - Auditing"
+        url: https://docs.spring.io/spring-data/jpa/reference/auditing.html
+    related: [jpa-repository-vs-jdbc-projection, persistence-context-flush-dirty-checking, optimistic-vs-pessimistic-locking, jpa-fetch-join-pagination-batch]
+    frequentlyAsked: false
+  - slug: jpa-fetch-join-pagination-batch
+    topic: relationships-fetching
+    title: "How do you fix N+1 and collection fetching with pagination without in-memory pagination or Cartesian products?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x (Hibernate 6)"
+    tags: [hibernate, jpa, pagination, fetch-join, batch-size]
+    quick: |
+      Do not join-fetch a to-many collection on a paginated query: rows multiply, Hibernate warns (HHH000104/
+      HHH90003004) and paginates in memory, or fails with MultipleBagFetchException for multiple bags. Use two
+      queries (page IDs first, then fetch associations with EntityGraph/join fetch and reorder), @BatchSize /
+      default_batch_fetch_size, or DTO projections. For multiple collections fetch one per query/batch.
+    detailed: |
+      With join fetch on a collection plus Pageable, SQL returns one row per child and LIMIT applies to rows, not
+      roots; Hibernate either warns and pages in memory or makes a mess of counts. Two-query approach: query
+      Page<Long> of root IDs with explicit ordering and countQuery, then fetch roots with @EntityGraph(attributePaths
+      = {"items", "customer"}) or join fetch where id in :ids, reorder by ID page order, map to DTOs inside the
+      transaction. Watch IN-clause size/page size limits. default_batch_fetch_size=50 or @BatchSize reduces N+1 with
+      `where id in (...)` batches but still lazy-loads extra data; tune with memory and query count. Multiple List
+      bags in one join fetch throw MultipleBagFetchException; use Set or fetch each collection separately. Count
+      queries on join fetch can be wrong/expensive—override countQuery or use PageableExecutionUtils/ID page.
+      DTO constructor projections avoid entity tracking and over-fetching for read models; Hibernate 6 may use
+      window functions/SQL pagination optimizations, but verify generated SQL with statistics/logs and tests.
+    realWorld: |
+      An admin orders page returned 20 rows but fetched 50k join rows due to HHH000104 and ran out of memory. The
+      fix used an ID page query plus EntityGraph fetch and mapping to DTOs; query count dropped to two and latency
+      improved dramatically. Another endpoint threw MultipleBagFetchException fetching two List collections; they
+      switched to @BatchSize/DTO projection and added SQL count tests.
+    practicalExample: |
+      Repository returns Page<Long> IDs, then findAllWithDetailsByIdIn fetches with EntityGraph and reorders by
+      page IDs; list endpoints use constructor-projection DTOs instead of entities.
+    codeExample: |
+      public interface OrderRepository extends JpaRepository<Order, Long> {
+          @Query(value = "select o.id from Order o where o.customer.id = :customerId order by o.createdAt desc",
+                 countQuery = "select count(o) from Order o where o.customer.id = :customerId")
+          Page<Long> findPageIds(@Param("customerId") long customerId, Pageable pageable);
+
+          @EntityGraph(attributePaths = {"items", "shippingAddress"})
+          @Query("select distinct o from Order o where o.id in :ids")
+          List<Order> findAllWithDetailsByIdIn(@Param("ids") Collection<Long> ids);
+      }
+    commonMistakes: |
+      Join-fetching a collection with Pageable; fetching multiple List bags in one query; relying on distinct to
+      fix pagination; wrong/expensive count query on join fetch; EAGER to hide LazyInitializationException; huge IN
+      lists; losing page order after two-query fetch; fetching entities when a DTO projection suffices.
+    interviewerExpectations: |
+      Explain SQL row multiplication and Hibernate pagination behavior, two-query/batch/projection fixes,
+      MultipleBagFetchException, countQuery and verification via SQL/logs/statistics.
+    followUps:
+      - prompt: "Why might two-query pagination return items in the wrong order, and how do you fix it?"
+        answer: "The `where id in (:ids)` query does not guarantee output order matching the ID page. Reorder results by an ID-to-entity map (or add CASE ordering), keep page size reasonable to avoid huge IN clauses, and map to DTOs inside the transaction."
+      - prompt: "Why can batch fetching still cause problems with large graphs or pages?"
+        answer: "It reduces query count but still loads lazy associations in batches, potentially fetching far more rows than needed and issuing SQL for multiple levels. It is not a substitute for query-specific fetching or DTO projections; tune batch size against page size and memory."
+    references:
+      - title: "Hibernate ORM User Guide - Fetching"
+        url: "https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#fetching"
+      - title: "Spring Data JPA - Entity Graphs"
+        url: https://docs.spring.io/spring-data/jpa/reference/jpa/query-methods.html#jpa.query-methods.entity-graph
+    related: [n-plus-one-queries-jpa, lazy-vs-eager-and-session, jpa-repository-vs-jdbc-projection, persistence-context-flush-dirty-checking]
+    frequentlyAsked: false
+  - slug: flyway-migrations-jpa-schema-validation
+    topic: entity-mapping
+    title: "How do you manage schema evolution with Flyway alongside Hibernate ddl-auto, especially for zero-downtime deploys?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: SCENARIO
+    javaVersion: "Java 21 + Flyway"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, flyway, migrations, zero-downtime]
+    quick: |
+      Treat versioned Flyway SQL migrations as the schema source of truth and set ddl-auto=validate (or none) in
+      production; never rely on Hibernate update. During rolling deploys use expand-contract: add nullable columns,
+      dual-write/backfill, switch reads, then drop old structures only after all old instances are gone. Test
+      migrations against real PostgreSQL and avoid long locks/non-concurrent index creation on hot tables.
+    detailed: |
+      Boot runs Flyway before the EntityManagerFactory and validates schema against entities. Flyway tracks applied
+      scripts in flyway_schema_history with checksums: never edit an applied migration; add a new version or
+      repeatable R__ script. Concurrent pod startups serialize on Flyway's database lock, but a dedicated pre-deploy
+      Kubernetes Job with the same image is often cleaner so migration failures block rollout explicitly. Expand-
+      contract handles old/new pods running together: add new nullable column/default or new table, deploy code
+      writing both/reading safely, backfill in batches outside long transactions, add constraints/indexes with
+      appropriate lock timeouts, then contract drop old column in a later release. PostgreSQL DDL is mostly
+      transactional, but CREATE INDEX CONCURRENTLY cannot run inside a transaction; configure/run it outside
+      Flyway's transaction or in a dedicated job and check for invalid indexes. Hibernate validate can fail on type
+      mismatches (varchar/text, timestamptz, custom converters/enums) and does not validate constraints/defaults;
+      keep entity mappings aligned with explicit SQL migrations. Test migrations from previous release snapshot on
+      Testcontainers PostgreSQL and have a forward-fix/backup strategy rather than relying on down migrations.
+    realWorld: |
+      Production used ddl-auto=update and drifted from entities while causing lock contention. The team moved to
+      Flyway with ddl-auto=validate and a pre-deploy migration Job. A planned column rename broke old pods during
+      rollout, so they changed to expand-contract: add new column, dual-write, background backfill, switch reads,
+      drop old column next release. A large index build blocked writes until moved to CREATE INDEX CONCURRENTLY in
+      a non-transactional migration job.
+    practicalExample: |
+      Put V1/V2... SQL in classpath:db/migration, set ddl-auto=validate and flyway.validate-on-migrate=true, and
+      run Flyway as an explicit pre-deploy Job before rolling out pods.
+    codeExample: |
+      spring:
+        jpa:
+          hibernate:
+            ddl-auto: validate
+        flyway:
+          enabled: true
+          locations: classpath:db/migration
+          validate-on-migrate: true
+      -- V3__add_order_status.sql (expand phase)
+      ALTER TABLE orders ADD COLUMN status VARCHAR(32);
+      -- backfill in batches in a job/application, then add NOT NULL later
+    commonMistakes: |
+      ddl-auto=update in production; editing an applied migration (checksum mismatch); destructive rename/drop in
+      the same release as code change; long ACCESS EXCLUSIVE locks or non-concurrent indexes on huge tables;
+      concurrent migrations without lock coordination; skipping PostgreSQL migration tests; assuming Hibernate
+      validate checks all constraints/defaults.
+    interviewerExpectations: |
+      Explain Flyway vs Hibernate schema ownership, expand-contract for rolling deploys, locking/backfill/index
+      hazards, migration testing and forward-fix strategy.
+    followUps:
+      - prompt: "Why is expand-contract necessary for renames/drops during rolling deployments?"
+        answer: "Old and new application instances run simultaneously. Renaming/dropping immediately breaks old pods or loses writes; expand adds new structures compatible with old code, dual-write/backfill, switch reads/new code, then contract removes old structures after old versions are gone."
+      - prompt: "Why does CREATE INDEX CONCURRENTLY sometimes fail in a Flyway migration?"
+        answer: "PostgreSQL forbids CONCURRENTLY inside a transaction block, and Flyway wraps migrations in a transaction by default. Run it in a non-transactional migration/job (depending on Flyway version/config), check for invalid indexes on failure, and avoid blocking concurrent writes."
+    references:
+      - title: "Flyway - Migrations"
+        url: https://documentation.red-gate.com/flyway/flyway-concepts/migrations
+      - title: "Spring Boot - Database Initialization"
+        url: https://docs.spring.io/spring-boot/how-to/data-initialization.html
+      - title: "Spring Boot - SQL Databases"
+        url: https://docs.spring.io/spring-boot/reference/data/sql.html
+    related: [entity-lifecycle-callbacks-converters, zero-downtime-db-migrations-pipeline, jpa-fetch-join-pagination-batch, spring-boot-config-precedence]
+    frequentlyAsked: false
+  - slug: pessimistic-locks-timeouts-deadlocks
+    topic: transactions-locking
+    title: "When does pessimistic locking in JPA go wrong, and how do you handle lock timeouts, deadlocks and hot rows?"
+    difficulty: EXPERT
+    experienceLevel: LEAD
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, pessimistic-locking, deadlocks, timeouts]
+    quick: |
+      Pessimistic locks (PESSIMISTIC_WRITE/READ, SELECT ... FOR UPDATE/FOR SHARE) hold database locks until commit;
+      long transactions, inconsistent lock order, missing timeouts and hot rows cause latency spikes, deadlocks and
+      connection-pool exhaustion. Keep transactions tiny, lock in consistent order, set lock/statement timeouts,
+      retry transient deadlock/serialization failures outside the transaction, and use atomic SQL/queueing for hot rows.
+    detailed: |
+      JPA LockModeType.PESSIMISTIC_WRITE maps to FOR UPDATE (PESSIMISTIC_READ to FOR SHARE depending on database;
+      PESSIMISTIC_FORCE_INCREMENT also bumps @Version). Lock timeout hints like jakarta.persistence.lock.timeout
+      are database/driver-dependent; configure PostgreSQL lock_timeout/statement_timeout and Spring transaction
+      timeouts too. Hibernate/Spring translate failures to LockTimeoutException, PessimisticLockException,
+      CannotAcquireLockException or DeadlockLoserDataAccessException; deadlocks SQLState 40P01 abort one
+      transaction. Never retry inside the same failed transaction; catch at the service boundary, start a fresh
+      transaction with bounded jittered backoff and ensure idempotency. Avoid remote calls or human think time while
+      holding locks, lock entities/aggregates in stable order to avoid ABBA deadlocks, and avoid row-by-row lock
+      loops. SELECT FOR UPDATE SKIP LOCKED claims queued rows for workers in short batches; for hot counters use
+      atomic conditional UPDATE or sharding/queueing. Distributed locks (e.g., Redis Redlock) are not transactional
+      with the database—use fencing tokens/constraints. Test with concurrent transactions on real Postgres and monitor
+      pg_locks/pg_stat_activity/deadlock logs and pool saturation.
+    realWorld: |
+      A withdrawal flow locked an account row and called a fraud API inside the transaction; under load locks were
+      held for seconds, causing timeouts, deadlocks and pool exhaustion. Moving the remote call before the
+      transaction, switching balance updates to atomic conditional SQL and adding bounded deadlock retry fixed it.
+      An outbox worker used FOR UPDATE SKIP LOCKED in short batches to avoid two workers claiming the same rows.
+    practicalExample: |
+      Lock rows in deterministic order with a short timeout hint, keep the transaction tiny, and retry deadlocks at
+      the service boundary; use conditional atomic updates for hot balances/counters.
+    codeExample: |
+      public interface InventoryRepository extends JpaRepository<Inventory, Long> {
+          @Lock(LockModeType.PESSIMISTIC_WRITE)
+          @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
+          @Query("select i from Inventory i where i.sku in :skus order by i.sku")
+          List<Inventory> lockAllBySkuOrdered(@Param("skus") List<String> skus);
+
+          @Modifying
+          @Query("update Inventory i set i.reserved = i.reserved + :qty " +
+                 "where i.sku = :sku and i.available >= :qty")
+          int reserveAtomically(@Param("sku") String sku, @Param("qty") int qty);
+      }
+    commonMistakes: |
+      Holding pessimistic locks during remote calls or user think time; inconsistent lock order; missing lock/statement
+      timeouts; catching deadlock inside the same transaction and continuing; retrying non-idempotent operations;
+      locking hot rows for high-throughput counters; assuming lock timeout hints behave identically across databases;
+      relying on Redis locks without DB fencing.
+    interviewerExpectations: |
+      Explain lock modes/SQL/timeouts, deadlock detection and retry boundaries, lock ordering and hot-row
+      alternatives, pool/transaction interactions, and testing/monitoring strategy.
+    followUps:
+      - prompt: "Why must deadlock retries happen outside the failed transaction?"
+        answer: "The database rolls back one transaction and the Hibernate session/transaction is failed or rollback-only with stale state. Catch the transient exception after the transactional proxy exits, then start a new transaction with bounded backoff and an idempotent operation."
+      - prompt: "How does SELECT ... FOR UPDATE SKIP LOCKED help a background job, and what are its limits?"
+        answer: "Workers claim unlocked rows in short transactions without blocking each other or processing the same row concurrently, which suits outbox/queue tables. Locks still end at commit, long processing inside the transaction recreates contention, and side effects still need idempotency and sensible batch sizes."
+    references:
+      - title: "Hibernate ORM User Guide - Locking"
+        url: https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#locking
+      - title: "PostgreSQL Documentation - Explicit Locking"
+        url: https://www.postgresql.org/docs/current/explicit-locking.html
+      - title: "Spring Framework - @Transactional Settings"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html
+    related: [optimistic-vs-pessimistic-locking, persistence-context-flush-dirty-checking, transactional-isolation-and-db-semantics, postgres-deadlocks-locks]
+    frequentlyAsked: false

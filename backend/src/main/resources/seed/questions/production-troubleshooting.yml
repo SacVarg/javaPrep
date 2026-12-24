@@ -1,0 +1,1415 @@
+subject: production-troubleshooting
+questions:
+  - slug: high-cpu-thread-dump-triage
+    topic: jvm-memory-triage
+    title: "CPU is at 100% on a Java pod. Walk me through triage with thread dumps without making it worse."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+ (virtual threads in Java 21)"
+    tags: [jvm, high-cpu, thread-dump, jstack, troubleshooting]
+    frequentlyAsked: true
+    quick: |
+      Confirm scope and recent changes first: one pod or all, deploy/config/traffic change, container throttling vs
+      actual JVM CPU, and whether GC is eating the CPU. Then take 2-3 thread dumps 5-10s apart from one affected
+      pod (jcmd <pid> Thread.print -l) and correlate the busiest OS threads (top -H, nid) with RUNNABLE stacks.
+      Look for the same hot stack (regex, serialization, retry loop, busy-wait), GC threads, lock contention, or
+      thread-pool spin. Mitigate by draining/rolling back, then capture JFR to find the root cause.
+    detailed: |
+      Triage order: (1) Impact: kubectl top pods, error/latency dashboards, which endpoints/tenants/regions. (2)
+      Change correlation: recent deploy, feature flag, config, traffic, batch job, upstream retry storm. (3) Where
+      is CPU going? Container CPU usage vs limit and `cpu.stat` nr_throttled/throttled_time; `top -H -p <pid>`
+      for thread-level CPU; `jstat -gcutil <pid> 1000` or GC logs to separate application CPU from GC CPU. High
+      sys CPU suggests syscalls/context switching/network (logging, epoll busy loop, TLS), high user CPU suggests
+      application code/JIT. (4) Evidence: take 2-3 `jcmd <pid> Thread.print -l` dumps ~5s apart (or `jstack -l`,
+      `kill -3`), saving to files. Each dump pauses at a safepoint briefly; don't loop them on every pod at peak.
+      Convert thread nids: `top -H -p <pid>` shows decimal TID; thread dump nids are hex (`printf '%x\n' <tid>`).
+      Use `jcmd <pid> Thread.print | grep -A 20 'nid=0x<hex>'`. Count how many threads are RUNNABLE in the same
+      stack, BLOCKED on the same monitor, or WAITING on a lock/pool. (5) JFR: `jcmd <pid> JFR.start
+      duration=60s settings=profile filename=/tmp/hot.jfr`, then JFR summary / JDK Mission Control for hot methods
+      and allocation. (6) Java 21 virtual threads: if CPU is high and carriers are pinned, `jcmd <pid>
+      Thread.dump_to_file -format=json /tmp/threads.json` and look for pinning (synchronized blocking, native
+      frames); consider `-Djdk.tracePinnedThreads=full` for tests.
+      Common root causes with examples: catastrophic regex backtracking (`Pattern.matcher` in RUNNABLE); infinite
+      loop/retry with no backoff; busy-wait spinning on an AtomicBoolean; unbounded parallel streams or
+      ForkJoinPool work; JSON/XML serialization of huge object graphs; excessive DEBUG logging in a hot loop;
+      synchronized contention turning CPU into futex spinning; runaway GC (allocation storm, humongous objects,
+      full GCs); crypto/compression on many threads; JIT deoptimization thrash. (7) Mitigate before deep root
+      cause: drain the pod from the LB, roll back the deploy, disable the feature flag, scale out if capacity-bound,
+      rate-limit or open circuit breakers for the offending path, stop the batch job. Preserve logs/dumps/JFR.
+      (8) Fix with a regression test/load test and add an alert on the user-visible symptom plus a CPU spike
+      dashboard; write the postmortem.
+    realWorld: |
+      A release added a "search suggestions" endpoint that ran a backtracking regex on unbounded input. All pods
+      hit 100% CPU within minutes; JFR showed 90% of samples in Pattern.matcher, and three thread dumps showed
+      200 Tomcat threads RUNNABLE inside the same stack. Rolling back restored service in under 2 minutes. The
+      regex was replaced with a linear-time parser, input length was capped, and a load test with adversarial
+      input was added.
+    practicalExample: |
+      Commands on a bad pod before draining it:
+      kubectl top pod -l app=orders; kubectl exec <pod> -- sh -c 'top -H -b -n1 -p $(pidof java) | head -30'
+      jcmd <pid> GC.heap_info; jstack <pid> > /tmp/d1.txt; sleep 5; jstack <pid> > /tmp/d2.txt
+      jcmd <pid> JFR.start duration=60s settings=profile filename=/tmp/hot.jfr; sleep 65; jcmd <pid> JFR.stop
+      Then compare dumps, map top threads to nid hex, and inspect JFR hot methods before deciding rollback vs config.
+    codeExample: |
+      # Container + JVM CPU: distinguish throttling, GC and application threads
+      cat /sys/fs/cgroup/cpu.stat            # nr_periods, nr_throttled, throttled_usec
+      top -H -b -n1 -p <pid> | head -25      # per-thread CPU; TID -> hex: printf '%x\n' <tid>
+      jstat -gcutil <pid> 1000 10            # high FGC/YGC or near-100% old = allocation/GC pressure
+
+      # Thread dumps and hot-method evidence (take 2-3 dumps 5-10s apart)
+      jcmd <pid> Thread.print -l > /tmp/td1.txt
+      sleep 5
+      jcmd <pid> Thread.print -l > /tmp/td2.txt
+      jcmd <pid> JFR.start duration=60s settings=profile filename=/tmp/hot.jfr
+      jcmd <pid> JFR.stop
+
+      # Count which frames dominate across dumps
+      grep -E '^"|at ' /tmp/td1.txt | sort | uniq -c | sort -rn | head -20
+      # Find the stack for a thread nid (hex) from top -H
+      grep -A 25 'nid=0x1a2b' /tmp/td1.txt
+    commonMistakes: |
+      Restarting immediately and destroying evidence; only taking one thread dump; running jstack in a tight loop
+      on every replica; assuming JVM CPU when the pod is actually CPU-throttled or the DB is the bottleneck;
+      ignoring GC/JFR and blaming application code; not comparing with the previous release/config; forgetting
+      that BLOCKED threads waiting on a lock are not consuming CPU (look for RUNNABLE and native/sys CPU);
+      confusing nid hex with decimal TIDs; fixing the symptom with more replicas while the runaway loop multiplies
+      load on a shared dependency.
+    interviewerExpectations: |
+      A structured flow: impact/scope -> change correlation -> container vs JVM vs GC -> capture multiple thread
+      dumps and JFR safely -> identify hot stack/root cause -> mitigate (drain/rollback/flag) -> preserve evidence
+      -> permanent fix and prevention. You should mention concrete commands and safety (safepoint pause, one pod,
+      LB drain), and avoid jumping straight to "restart" or "scale out".
+    followUps:
+      - prompt: |
+          How do you map a high-CPU thread from `top -H` to a Java thread dump?
+        answer: |
+          `top -H -p <pid>` gives decimal OS TIDs. Convert each to hex with `printf '%x\n' <tid>` and search the
+          dump for `nid=0x<hex>`. Read its state and stack; if it's RUNNABLE in the same framework/application
+          frames across multiple dumps, that's your hot thread. Note the JVM's own GC/VM threads will be visible
+          too; if those dominate, pivot to GC/allocation analysis rather than application code.
+      - prompt: |
+          CPU is high but thread dumps show most threads WAITING or BLOCKED. What does that suggest?
+        answer: |
+          Possibly high system CPU from context switching, or a small number of RUNNABLE threads spinning, or GC/JIT
+          compiler threads using CPU while application threads wait on a lock or pool. Look at per-thread CPU, GC
+          logs/JFR, lock contention (JFR Java monitor/blocked events, `Thread.print -l` for deadlock/lock owners),
+          and whether a latch/semaphore or DB pool is saturated. Also check container throttling and noisy
+          neighbors on the node.
+      - prompt: |
+          Why capture JFR in addition to thread dumps?
+        answer: |
+          Thread dumps are point-in-time samples; a rare or short hot path may be missed, and they don't show
+          allocation or lock statistics. JFR records CPU samples, allocation, GC pauses, lock contention, file/socket
+          I/O and exceptions over 60s with low overhead, letting you separate e.g. GC from regex from logging and
+          quantify allocation rate. Use dumps for exact stack/thread state and JFR for the profile trend.
+    references:
+      - title: "Java SE 21: jcmd Command-Line Tool"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/jcmd.html
+      - title: "Java SE 21: Troubleshooting Guide"
+        url: https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshooting-guide.html
+    related:
+      - diagnose-high-cpu-production
+      - gc-pause-latency-triage
+      - thread-pool-exhaustion
+      - memory-leak-oomkilled-heap-dump
+
+  - slug: memory-leak-oomkilled-heap-dump
+    topic: jvm-memory-triage
+    title: "Pods are getting OOMKilled (exit 137) every few hours. How do you distinguish a leak from native/container pressure and find it?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [jvm, oomkilled, heap-dump, memory-leak, container]
+    frequentlyAsked: true
+    quick: |
+      Exit 137 means the kernel/container OOM-killed the process, not necessarily a Java heap OutOfMemoryError.
+      First compare container working set (RSS) against the pod limit and the JVM heap flags; account for
+      metaspace, thread stacks, direct buffers, code cache and GC overhead. Check cgroup memory.events oom_kill and
+      pod events, GC logs and live-set after full GC. Capture a heap dump from a drained replica or via
+      -XX:+HeapDumpOnOutOfMemoryError on a persistent volume; compare dumps in MAT (dominator tree, retained size,
+      paths to GC roots) and check NativeMemoryTracking for off-heap growth.
+    detailed: |
+      Step 1: confirm the killer. `kubectl describe pod` shows Last State Terminated Reason OOMKilled Exit Code 137;
+      cgroup `memory.events` shows oom_kill count, `memory.current` vs `memory.max`. Exit 137 can also be SIGKILL
+      from probes/eviction, so check. If the heap never printed OutOfMemoryError, either the JVM died from stack/
+      metaspace/native OOM or, more commonly, RSS crossed the limit before heap exhaustion (heap not full but
+      non-heap + heap > limit).
+      Step 2: memory budget. Example: limit 2GiB, `-XX:MaxRAMPercentage=70` => heap ~1.4GiB. Remaining 600MiB must
+      cover Metaspace (can grow 150-300MB+ with proxies/generated classes), code cache (~50-240MB), thread stacks
+      (1MB x native thread count; virtual threads still use heap for stacks but carrier stacks exist), direct
+      buffers (Netty `-XX:MaxDirectMemorySize`, often 512MB default cap but can grow), GC structures, JIT,
+      glibc arenas/fragmentation (set MALLOC_ARENA_MAX=2 historically), and JVM overhead. If the container limit
+      is too close to -Xmx, kill without Java OOM is expected. Use `-XX:MaxRAMPercentage=65-75` with headroom and
+      check `jcmd <pid> VM.native_memory summary` (start with `-XX:NativeMemoryTracking=summary`).
+      Step 3: heap vs off-heap. GC logs (`-Xlog:gc*`) and `jstat -gcutil 1s` show whether old gen is near full and
+      full GCs recurring, and whether live set after full GC keeps growing. `jcmd <pid> GC.class_histogram` gives
+      a quick top-class snapshot (can pause; use on drained instance). If heap live set is stable but RSS grows,
+      suspect direct buffers, metaspace/classloader leak, native libraries, thread growth, or unclosed resources
+      (NMT diff over time). Netty leak detectors (`-Dio.netty.leakDetection.level=paranoid` in staging) help.
+      Step 4: capture evidence. Ideally `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps` with a mounted
+      persistent volume; also `-XX:+ExitOnOutOfMemoryError` so the pod restarts cleanly after dump, plus GC logs
+      to a persistent volume. If the kill is from container OOM (no heap OOM), set heap dump on a drained replica
+      via `jcmd <pid> GC.heap_dump /dumps/heap-$(date +%s).hprof` (takes seconds to minutes and pauses; remove from
+      LB first, or add a temporary sidecar/ephemeral container with enough space). Take two dumps 30-60 min apart
+      or one baseline and one near limit, and compare in Eclipse MAT: Leak Suspects, dominator tree, retained heap,
+      histogram diff, Path to GC Roots (exclude weak/soft references). Object graph queries find who holds the
+      growing collection.
+      Step 5: common leaks with fixes: unbounded static/ConcurrentHashMap cache -> Caffeine with maximumSize +
+      expireAfterWrite; ThreadLocal not removed in pooled threads -> remove in finally/filter; listeners/callbacks
+      never deregistered; static log buffers/custom appenders; metrics tags containing userId/requestId ->
+      cardinality explosion; classloader leak on redeploy; huge HTTP sessions; JDBC ResultSet/streams not closed;
+      event queues with no bound; direct ByteBuffer pools not released; substring/retained char arrays (less in
+      modern Java); thread pools created per request never shutting down. Also leak-adjacent: slow heap growth from
+      high allocation causing GC overhead before OOM (tune/allocate less, not necessarily a leak).
+      Step 6: verify: soak/load test with the same flags/limit for hours (including the traffic pattern that
+      triggered it), watch old-gen live set and RSS plateau, confirm heap dump shows bounded cache. Add alerts on
+      container working set vs limit (e.g., >80% for 10m), old-gen after GC, metaspace, direct memory, and
+      OOMKilled count. Tune heap vs limit and consider ZGC if pause overhead matters.
+    realWorld: |
+      A service with `-Xmx1g` in a 1GiB limit was OOMKilled nightly while heap dumps showed only 400MB live. GC
+      logs were clean; NMT showed direct buffers from a new Netty client growing to ~300MB and metaspace grew
+      after dynamic proxy generation. Increasing the limit to 2GiB, setting MaxRAMPercentage=65, bounding the
+      Netty pool and reducing proxy generation stopped the kills. In another case, a static Map keyed by tenantId
+      accumulated every session forever; MAT dominator tree pointed to the static field and the fix was a bounded
+      Caffeine cache.
+    practicalExample: |
+      First gather: pod describe/events, memory.current/limit, GC log tail, JVM flags, NMT summary. If WS > 80%
+      and heap live set low, inspect off-heap (direct/metaspace/threads). If old-gen climbs across full GCs,
+      capture dumps on a drained pod and compare with MAT. Example commands in codeExample.
+    codeExample: |
+      # JVM flags for diagnosability (dump/logs on persistent volume)
+      -XX:MaxRAMPercentage=65 -XX:+ExitOnOutOfMemoryError
+      -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps
+      -XX:NativeMemoryTracking=summary
+      -Xlog:gc*,gc+heap=info,gc+metaspace=info:file=/logs/gc.log:time,uptime,level,tags:filecount=10,filesize=50m
+
+      # Kubernetes / cgroup evidence
+      kubectl describe pod <pod> | grep -A5 -E 'Last State|Reason|Exit Code'
+      kubectl exec <pod> -- cat /sys/fs/cgroup/memory.events   # oom_kill counter
+      kubectl exec <pod> -- cat /sys/fs/cgroup/memory.current  # compare to memory.max
+
+      # Heap / native evidence on a drained replica
+      jcmd <pid> VM.flags; jcmd <pid> GC.heap_info; jcmd <pid> VM.native_memory summary
+      jcmd <pid> GC.heap_dump /dumps/heap-baseline.hprof
+      # ... wait 30-60 min or near limit, take second dump ...
+      jcmd <pid> GC.heap_dump /dumps/heap-later.hprof
+      jcmd <pid> GC.class_histogram | head -30    # quick top classes (causes a pause)
+
+      # Java leak pattern
+      static final Map<Long, Session> SESSIONS = new ConcurrentHashMap<>(); // never removed -> leak
+      // Fix: Caffeine.newBuilder().maximumSize(50_000).expireAfterAccess(Duration.ofMinutes(30)).build();
+    commonMistakes: |
+      Treating OOMKilled as "heap leak" and only raising -Xmx; setting -Xmx equal to the container limit;
+      forgetting metaspace/direct buffers/thread stacks/glibc/fragmentation; not mounting a volume for dumps so
+      dumps fill the container filesystem or vanish on restart; taking a dump on a live busy pod at peak without
+      draining; analyzing a single dump and missing the growth trend; only reading `GC.class_histogram` (shallow
+      size) and ignoring retained size/dominator tree; blaming a leak when it's allocation churn/GC overhead;
+      ignoring unbounded metric label cardinality; not load-testing the fix under the original traffic pattern.
+    interviewerExpectations: |
+      You separate container kill from Java OOM, account for the full memory budget, use cgroup/pod evidence, GC
+      logs and NMT to split heap vs native, capture and compare heap dumps safely, walk MAT methodology (dominator,
+      retained size, GC roots, dump diff), name concrete Java leak patterns, and verify the fix with soak tests
+      and monitoring. Mention flags and Kubernetes persistence details.
+    followUps:
+      - prompt: |
+          Why might there be no heap dump even though we set -XX:+HeapDumpOnOutOfMemoryError?
+        answer: |
+          That flag only triggers on a Java heap OutOfMemoryError. A container OOM kill (exit 137 from the kernel)
+          happens before the JVM sees an OOM, especially when RSS exceeds the limit due to native/metaspace/direct
+          memory or when the limit is too close to -Xmx. The filesystem may also be read-only/ephemeral or smaller
+          than the dump, so the dump fails to write. Use a persistent volume, NativeMemoryTracking, and trigger a
+          manual dump on a drained pod before the kill.
+      - prompt: |
+          Heap live set is flat after full GC but RSS grows steadily. What do you check next?
+        answer: |
+          Off-heap: direct ByteBuffers (Netty arenas, `-XX:MaxDirectMemorySize`, NMT "Internal"/"Other"/Class
+          areas), Metaspace (classloading/proxy generation, check `jcmd GC.metaspace`/NMT class space and loaded
+          class count), thread count/stacks (`jcmd Thread.print` count, `ps -L`), native libraries/JNI, and
+          unclosed file descriptors/memory-mapped files. Also check glibc malloc fragmentation/arenas and container
+          page cache accounting. Diff NMT summaries over time and correlate with deploy/traffic.
+      - prompt: |
+          What is the difference between -XX:MaxRAMPercentage=65 and a fixed -Xmx in Kubernetes?
+        answer: |
+          MaxRAMPercentage derives the heap cap from the container's detected memory limit (e.g., 2GiB * 65% =
+          1.3GiB), so the same image scales across pod sizes; a fixed -Xmx can exceed small limits or waste large
+          ones. Both need headroom for non-heap memory; the percentage should be chosen after measuring NMT/direct
+          buffers/metaspace/threads. Also ensure the JVM is container-aware (modern Java) and don't rely on old
+          `-Xmx` defaults.
+    references:
+      - title: "Java SE 21: Troubleshooting Guide (OutOfMemoryError and native memory)"
+        url: https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshooting-guide.html
+      - title: "Java SE 21: jcmd Command-Line Tool"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/jcmd.html
+    related:
+      - memory-leak-heap-dump-analysis
+      - jvm-runtime-memory-areas
+      - k8s-requests-limits-jvm-memory
+      - gc-pause-latency-triage
+
+  - slug: gc-pause-latency-triage
+    topic: jvm-memory-triage
+    title: "p99 latency spikes every few minutes and GC logs show long pauses. How do you triage GC-driven latency?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+ (generational ZGC in Java 21)"
+    tags: [jvm, gc, latency, g1, zgc]
+    quick: |
+      First prove the correlation: align latency spikes with GC pause timestamps in GC logs/JFR and rule out CPU
+      throttling, safepoints, DB/network stalls. Identify the pause type (young/mixed/full/remark, evacuation
+      failure, to-space exhausted, humongous allocation) and the trend: allocation rate, promotion, old-gen live
+      set, heap vs container headroom. Mitigate by reducing allocation pressure or resizing heap, then consider
+      collector choice (G1 tuning vs generational ZGC) and verify p99 with the same load.
+    detailed: |
+      Evidence: enable structured GC logging (`-Xlog:gc*,safepoint=info,gc+heap=info:file=/logs/gc.log:time,uptime,
+      level,tags:filecount=10,filesize=50m`) and JFR (`jcmd <pid> JFR.start settings=profile duration=60s`) at low
+      overhead. Correlate pause windows with trace span spikes and Prometheus p99; include safepoint time
+      (`-Xlog:safepoint`) because deoptimization, class loading, biased-lock revocation (older JVMs) or JNI can
+      pause without GC. Check container throttling too (`cpu.stat`, nr_throttled) — a 200ms CPU quota stall can
+      look like a GC pause.
+      G1 (default, soft MaxGCPauseMillis=200ms): causes of long pauses: mixed GC evacuating many old regions,
+      to-space exhausted (last-ditch full GC), humongous objects (objects >= 50% of a region, default region
+      sizing based on heap: ~1MB-32MB), explicit System.gc(), massive reference processing, RSet/remembered set
+      overhead, over-committed heap (live set near heap size), or a burst of allocation causing rapid young/mixed
+      cycles. Check `jstat -gcutil <pid> 1000`: allocation rate ≈ eden growth per second; e.g., 500MB/s with a 2GB
+      young gen means a young GC every ~4s. High promotion/full GCs imply live set pressure or premature tenuring,
+      not just a "GC flag problem". Use `jcmd <pid> GC.heap_info` and GC logs for region sizes and pause reasons.
+      ZGC/Shenandoah: concurrent collectors target sub-ms pauses independent of heap size; generational ZGC on
+      Java 21 (`-XX:+UseZGC -XX:+ZGenerational`) adds throughput and usually still needs headroom (e.g., heap
+      limit 70% of container, and ZGC can use more native memory for forwarding/barriers). Switching collectors
+      costs CPU/throughput; benchmark with your allocation profile.
+      Triage steps: (1) quantify pause frequency/duration and which pauses exceed the SLO; (2) rule out non-GC
+      safepoints/throttling; (3) find allocation sources with JFR allocation profile (hot buffers, JSON, logging,
+      boxing, huge arrays, HTTP response buffering, batch loads) and dominate queues; (4) check heap sizing: for
+      a container with 4GiB, an -Xmx of 3.5GiB plus metaspace/direct/threads may get throttled or OOMKilled; leave
+      ~20-30% headroom; ensure live set after full GC is well below heap (e.g., <60%); (5) mitigate options:
+      reduce allocation rate (reuse buffers, stream, cap batch/page size, disable DEBUG/verbose logging, avoid
+      `new String` copies), increase heap/container memory, tune G1 (careful: `-XX:MaxGCPauseMillis=100` doesn't
+      guarantee pauses and smaller region size can help humongous issues), switch to ZGC for strict p99, or move
+      batch/heavy jobs off latency-sensitive pods; (6) verify with load test and production p99 after rollout.
+      Failure modes: blindly adding GC flags from blogs; setting MaxGCPauseMillis very low (G1 does more frequent
+      smaller GCs and may still miss, raising CPU); disabling GC logs for "performance"; large caches/arrays
+      causing humongous allocations and fragmentation; using a huge heap under a container limit and dying by
+      OOMKill; ignoring old-gen live set, which no collector can fix (that's a leak/capacity problem).
+    realWorld: |
+      A pricing service with an 8GiB heap (G1) showed 300-700ms p99 spikes every 5-10 minutes. GC logs showed
+      mixed GCs with evacuation failures when a cache refresh allocated ~64MB arrays (humongous regions) and the
+      old gen was ~85% live. Splitting arrays into chunks, converting the cache to Caffeine with bounds, and
+      moving to generational ZGC on Java 21 cut pauses to single-digit milliseconds; heap headroom was also
+      increased. A second team discovered their "GC pauses" were actually CPU throttling from a 1-CPU limit on a
+      2-thread-busy pod.
+    practicalExample: |
+      Collect GC logs and JFR for 10-15 minutes during a spike, overlay pause timestamps with p99 histogram and
+      safepoint logs. Identify the worst pause reason, inspect allocation profile, then choose one mitigation and
+      measure. Show both the diagnosis and the verification plan (before/after pause percentiles, throughput, CPU).
+    codeExample: |
+      # Collector + logging setup (example G1 flags; keep changes minimal and measured)
+      -XX:+UseG1GC -XX:MaxGCPauseMillis=200
+      -Xlog:gc*,gc+heap=info,gc+metaspace=info,safepoint=info:file=/logs/gc.log:time,uptime,level,tags:filecount=10,filesize=50m
+
+      # Evidence collection
+      jstat -gcutil <pid> 1000 30
+      jcmd <pid> GC.heap_info
+      jcmd <pid> JFR.start duration=120s settings=profile filename=/tmp/gc.jfr
+      # summarize pauses: grep 'Pause' /logs/gc.log | tail -50
+      # look for: "Pause Young (Mixed)", "Pause Full", "Evacuation Failure", "to-space exhausted",
+      # "Humongous", "GC cause: G1 Humongous Allocation"
+
+      # Java 21 low-latency alternative to benchmark
+      -XX:+UseZGC -XX:+ZGenerational -XX:MaxRAMPercentage=70
+
+      # Typical allocation-churn antipatterns to find with JFR allocation profile:
+      // byte[] payload = readAllBytes();        // multi-MB response buffered per request
+      // List<Dto> allRows = repository.findAll(); // unbounded batch load
+    commonMistakes: |
+      Assuming every latency spike is GC without checking safepoints, CPU throttling or downstream latency;
+      tuning flags before knowing pause type and allocation rate; chasing GC when old-gen live set is too high
+      (leak/cache) or heap is undersized; ignoring humongous allocations and region sizing; switching to ZGC
+      without checking memory/CPU headroom; forgetting container limits; validating with averages instead of
+      p99/p999 under realistic load; no GC logging in production.
+    interviewerExpectations: |
+      You prove correlation, classify the pause type using logs/JFR, quantify allocation and live-set pressure,
+      rule out non-GC latency causes (throttling/safepoints/downstream), propose mitigations in order (fix
+      allocation/leak, size heap/container, then collector choice/tuning), and verify with p99 data. Explain G1
+      vs ZGC trade-offs and avoid cargo-cult flags.
+    followUps:
+      - prompt: |
+          How do you tell a GC pause from CPU throttling or a slow downstream call?
+        answer: |
+          Timeline alignment: GC log timestamps and JFR GC/pause events match the latency spike precisely, and the
+          pause duration equals the latency added; container throttling appears in cpu.stat nr_throttled/throttled
+          periods and may show as throttled_time without GC events; downstream slowness appears as a long client
+          span in traces while GC logs are quiet. Check all three in the same window rather than relying on one.
+      - prompt: |
+          Why would increasing heap size make GC pauses worse or not help?
+        answer: |
+          In G1, larger heap can mean larger regions and longer evacuation/mixed GCs if the live set and allocation
+          rate are high; it also raises memory pressure under a fixed container limit (risk of OOMKill/throttling).
+          In stop-the-world collectors, pause time depends on live data and objects copied, not just heap size, and
+          a huge heap delays full GCs until they're catastrophic. Fix allocation/live-set first; for latency at
+          large heaps use a concurrent collector like ZGC, trading throughput/CPU and memory headroom.
+      - prompt: |
+          What is a humongous allocation in G1 and why does it hurt latency?
+        answer: |
+          An object/array at least half a region (region size depends on heap, e.g., 1-32MB) is allocated as a
+          humongous region and spans contiguous regions. Frequent large arrays (cache rows, buffers, batch
+          payloads) cause premature/expensive GCs, fragmentation and evacuation failures. Mitigate by chunking or
+          streaming large data, capping batch/page sizes, using off-heap/compact structures where appropriate, and
+          checking JFR allocation/class histogram.
+    references:
+      - title: "Oracle: HotSpot Virtual Machine Garbage Collection Tuning Guide"
+        url: https://docs.oracle.com/en/java/javase/21/gctuning/introduction-garbage-collection-tuning.html
+      - title: "OpenJDK: ZGC (Generational ZGC)"
+        url: https://wiki.openjdk.org/display/zgc/Main
+    related:
+      - g1-vs-zgc
+      - high-cpu-thread-dump-triage
+      - latency-spike-use-triage
+      - memory-leak-oomkilled-heap-dump
+  - slug: thread-pool-exhaustion
+    topic: jvm-memory-triage
+    title: "Requests are timing out but CPU is low. How do you diagnose thread pool / executor exhaustion?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+ (virtual threads optional)"
+    tags: [thread-pool, exhaustion, executor, latency, jstack]
+    quick: |
+      Low CPU + rising latency/timeouts usually means requests are waiting, not computing. Check saturation
+      signals: Tomcat/Undertow busy threads vs max, executor active/pool/queue/rejected metrics, Hikari pending
+      connections/acquire time, HTTP client pool metrics, and thread dumps grouped by stack/state. Typical pattern:
+      all request threads BLOCKED/WAITING on a slow downstream call, DB connection checkout, or a lock held during
+      I/O. Find the shared bottleneck, add timeouts/bulkheads/rate limits, mitigate by shedding load or isolating
+      the dependency, then fix the root cause.
+    detailed: |
+      First map every bounded resource in the request path: web server thread pool (Tomcat default max-threads
+      200, accept-count 100), @Async/executor pools (core/max/queue/rejection), Hikari pool (default maximumPoolSize
+      10, connectionTimeout 30s), HTTP client connection pools (e.g., max-connections 200, per-route 50, pending
+      acquire timeout), ForkJoin common pool (parallelStream), scheduled executors, and any semaphores/locks for
+      expensive operations (report export, PDF generation). Little's Law: concurrency = arrival rate x latency. At
+      200 threads and 1s average latency you support only 200 req/s; if downstream latency jumps to 5s, the same
+      traffic saturates the pool and queues explode. Thread dumps aggregated by stack show this: e.g., 180 of 200
+      Tomcat threads in `socketRead0` under HttpClient or `HikariPool.getConnection` or `ReentrantLock.lock`.
+      Evidence collection: `jcmd <pid> Thread.print` (2-3 dumps), count states and group top frames:
+      `jstack <pid> | awk '/^"/{prefix=$0} /^[[:space:]]+at /{print $0}' | sort | uniq -c | sort -rn | head`.
+      Metrics: `tomcat_threads_busy / tomcat_threads_config_max`, `executor_active`, `executor_queued`,
+      `executor_rejected`, `hikari_connections_active`, `hikari_connections_pending`, `hikari_connections_timeout`,
+      HTTP client pending, queue age. Look at saturation curves over time, not one snapshot. Distinguish causes:
+      (a) downstream slow/timeout: many threads blocked on one dependency; (b) connection pool exhaustion: threads
+      blocked in getConnection (see connection-pool incident); (c) lock contention: threads BLOCKED on a monitor
+      (one thread holds it while doing I/O or a slow computation); (d) executor misuse: @Async on same pool,
+      blocking tasks in ForkJoinPool common pool, nested calls that acquire a second pool slot (thread starvation
+      deadlock); (e) CPU-bound work that's actually queueing behind a small pool while CPU is underused; (f)
+      unbounded queues hiding overload until memory/timeouts; (g) virtual threads pinned on synchronized or
+      native calls exhausting carriers (Java 21: `jcmd Thread.dump_to_file -format=json`).
+      Mitigation during incident: add/verify connect and read timeouts on every downstream call (e.g., connect
+      500ms, read 2-3s, overall deadline), open circuit breakers / disable non-critical feature, rate limit or
+      shed load at the edge (429/503), reduce concurrency for the bad dependency, rollback recent change, scale out
+      only if downstream can take it (otherwise scaling multiplies pressure). Use separate bulkhead pools for
+      critical vs non-critical endpoints and small queues with explicit rejection. Ensure thread pools are
+      bounded with named threads so dumps are readable. After: add timeouts/Deadline, reduce time spent holding
+      locks/transactions across I/O, make slow work async/streaming or move to a dedicated pool, set queue
+      capacity + rejection policy + metrics, and load-test the saturation point.
+    realWorld: |
+      An export endpoint generated a PDF synchronously inside a @Transactional method calling several services
+      without timeouts. When one downstream slowed to 30s, all 200 Tomcat threads filled up and health checks
+      started failing; CPU was ~15%. Thread dumps showed every worker blocked in socketRead/hikari; adding a 5s
+      timeout, moving export to an async job (202 + polling), and isolating its pool restored service. Queue
+      timeouts/rejections then surfaced overload instead of invisibly piling up.
+    practicalExample: |
+      Walk through: dashboard shows threads busy 200/200, Hikari pending >0, p99 30s; take thread dumps, group by
+      stack to find the common blocking frame; trace a slow request to the dependency; check whether all pods or
+      one (e.g., bad instance/GC/lock); mitigate with timeout/flag/circuit breaker/load shedding; verify thread
+      count drops and queue drains; then implement bulkhead + async flow.
+    codeExample: |
+      # Thread dump aggregation: what are the request threads blocked on?
+      jcmd <pid> Thread.print > /tmp/td.txt
+      grep -c '"http-nio-8080-exec' /tmp/td.txt
+      awk '/^"/{t=$0} /^[[:space:]]+at /{print t" -> "$0}' /tmp/td.txt \
+        | sed -E 's/.*(at [^(]+).*/\1/' | sort | uniq -c | sort -rn | head -20
+
+      # Saturation signals (Micrometer/Actuator metric names vary by version; examples)
+      # tomcat_threads_busy / tomcat_threads_config_max
+      # executor_active, executor_queued, executor_rejected
+      # hikari_connections_active, hikari_connections_pending, hikari_connections_timeout
+
+      // Bounded pool with explicit rejection, timeouts, and bulkhead separation
+      ThreadPoolTaskExecutor exportPool = new ThreadPoolTaskExecutor();
+      exportPool.setCorePoolSize(4);
+      exportPool.setMaxPoolSize(8);
+      exportPool.setQueueCapacity(50);
+      exportPool.setThreadNamePrefix("export-");
+      exportPool.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy()); // return 503/429
+      exportPool.initialize();
+
+      // Every remote call needs connect + read timeouts; never hold a DB tx across remote I/O
+      HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build()
+          .send(request, BodyHandlers.ofString()); // plus per-request timeout(3s)
+    commonMistakes: |
+      Raising max-threads/queue size first (more waiting threads, more memory, worse timeout cascades); no
+      timeouts on downstream calls; holding DB transactions/connections across HTTP calls; unbounded queues or
+      unbounded new Thread per task; using the common ForkJoinPool for blocking I/O; synchronous slow work inside
+      request threads; ignoring client-side HTTP connection pools; not naming threads so dumps are useless;
+      assuming low CPU means no problem; forgetting core/max/queue/rejection math when configuring an executor.
+    interviewerExpectations: |
+      You treat latency as queueing/Little's Law, inspect all pools and locks on the path, use aggregated thread
+      dumps and saturation metrics, identify the blocking dependency or deadlock, mitigate with timeouts, load
+      shedding, bulkheads and circuit breakers, and improve the design (async jobs, bounded queues, metrics,
+      timeout budgets). Mention virtual threads carefully: they fix thread-per-request cost, not downstream
+      capacity—still need semaphores/bulkheads and pinning awareness.
+    followUps:
+      - prompt: |
+          Would switching to Java 21 virtual threads solve this outage?
+        answer: |
+          Not by itself. Virtual threads make blocking cheap in heap/thread terms, so Tomcat can handle many more
+          waiting requests, but the downstream dependency, DB pool, and connection limits are still finite. Without
+          semaphores/timeouts/rate limits, you'd just queue more requests in memory and hammer the slow dependency
+          harder, possibly causing OOM or timeouts everywhere. Virtual threads help throughput for blocking I/O
+          when resources are properly bounded; they also need pinning checks (synchronized/native frames).
+      - prompt: |
+          What executor settings would you choose for a pool calling a flaky third-party API at 100 req/s with
+          200ms p99?
+        answer: |
+          Little's Law: 100 * 0.2 = 20 concurrent calls typical; provision headroom, e.g., core 20, max 40, bounded
+          queue of 100-200 with short wait, reject/fallback beyond that, and a 1-2s timeout with circuit breaker.
+          Separate this pool (bulkhead) from request threads so its slowness cannot consume all Tomcat workers.
+          Monitor active/queued/rejected/latency and alert on queue age or rejection rate.
+      - prompt: |
+          Thread dumps show threads BLOCKED on a monitor held by one thread doing a slow query. How do you find the
+          holder and prevent it?
+        answer: |
+          `jcmd Thread.print -l` prints `- waiting to lock <0x...>` and `- locked <0x...>` with owner thread info;
+          locate the thread holding that lock (RUNNABLE in query/socket read). Fix by not holding locks across I/O,
+          reducing lock scope, using optimistic concurrency or per-key locks, and adding statement/lock timeouts.
+          `jcmd Thread.print -l` also detects Java-level deadlocks, and JFR lock contention events quantify it.
+    references:
+      - title: "Apache Tomcat 10.1: HTTP Connector configuration"
+        url: https://tomcat.apache.org/tomcat-10.1-doc/config/http.html
+      - title: "HikariCP: About pool sizing"
+        url: https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing
+    related:
+      - threadpool-sizing
+      - virtual-threads-vs-platform
+      - connection-pool-exhaustion
+      - latency-spike-use-triage
+
+  - slug: latency-spike-use-triage
+    topic: latency-throughput
+    title: "p99 latency doubled after lunch with no deploy. Apply the USE method and trace the path from edge to DB."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    tags: [use-method, latency, tracing, metrics, saturation]
+    frequentlyAsked: true
+    quick: |
+      Scope the symptom (which endpoints/tenants/regions, when it started, p50 vs p99, error rate), compare with
+      baseline and recent changes (config, traffic mix, batch jobs, upstream retries). Then apply USE to every
+      resource on the path—CPU (incl. throttling), memory, disk, network, thread pools, DB connections/locks/WAL,
+      cache, Kafka—looking at utilization, saturation and errors. Follow traces to the slowest span and correlate
+      with saturation; fix or mitigate the bottleneck (scale, shed, index/kill query, fail over), then verify
+      p99 recovery and root cause.
+    detailed: |
+      Start with definitions: RED per endpoint (rate, errors, duration histogram) split by route/tenant/region;
+      compare p50, p95, p99 and max. If p50 is also up, it's broad saturation or a shared dependency; if only p99,
+      suspect tail causes: hot keys, GC pauses, lock waits, noisy tenants, retries/timeouts, cold caches, a single
+      bad replica, or queueing at a saturated pool. Averages hide incidents—use histograms/percentiles. Check for
+      recent changes: deploys, feature flags, config, schema migrations, traffic pattern (lunch-time batch jobs,
+      marketing push), upstream retry storms, DNS/TLS changes, cloud events.
+      USE method per resource (utilization %, saturation queue/wait, errors):
+      - CPU: pod CPU vs limit, throttling `nr_throttled`, run-queue/load average, per-node noisy neighbor.
+      - Memory: working set vs limit, page cache, OOMKills/evictions, GC pauses and allocation rate.
+      - Disk/IO: IOPS/throughput vs provisioned (EBS gp3 baseline 3,000 IOPS/125 MB/s), await, queue depth,
+        %util, fsync/WAL latency for DB.
+      - Network: bandwidth, retransmits/drops, connection counts, TLS handshake CPU, DNS latency, NAT/conntrack.
+      - Application pools: Tomcat busy threads, executor queues, Hikari active/pending/acquire latency, HTTP client
+        pools, semaphores.
+      - Database: CPU/connections, `pg_stat_activity` states/long queries, lock waits, wait events, replication
+        lag, WAL generation, autovacuum, buffer cache hit ratio, slow query stats (`pg_stat_statements`).
+      - Cache/Kafka: hit ratio, evictions, Redis latency/hot keys/slowlog, consumer lag and lag age.
+      Traces: pick a slow request trace and walk spans—gateway, auth, service, downstream HTTP, DB, cache. Compare
+      span duration distributions for the same operation before/after. Look for queue time/wait spans, retries,
+      missing async/parallel calls, a downstream that went from 20ms to 300ms, DB query plan change (stats
+      stale/missing index/new data distribution), or a cache hit-rate drop (deploy/expiry stampede). Make sure
+      trace sampling isn't hiding the slow path; check clock skew between hosts when aligning logs/traces.
+      Correlation: a trace shows DB span 300ms; pg_stat_activity shows many queries waiting on a lock or long
+      scans; pg_stat_statements shows a query whose mean jumped 10x after row count grew; EXPLAIN ANALYZE shows a
+      seq scan/nested loop. Or a service's downstream call has high client latency but low server latency ->
+      network/DNS/pool saturation/queueing. Queueing theory: near saturation, latency explodes nonlinearly; at
+      90% utilization expected wait is ~9x service time. If arrival rate increased 20%, capacity headroom may be
+      gone—check traffic and autoscaling (HPA lag, max replicas, pending pods, resource quota).
+      Mitigate: scale out if bottleneck is stateless app and downstream can absorb; add cache/read replicas for
+      reads; kill/limit the offending query or batch job; throttle/shed non-critical traffic or enable circuit
+      breakers; roll back a config/query change; fail over a bad zone/replica. Preserve metrics/traces/logs and a
+      timeline. After: add an alert on the symptom, load test to find the knee, capacity plan/autoscale, add
+      index or query fix, and document the runbook.
+    realWorld: |
+      p99 on product search rose from 180ms to 450ms at 13:00 with no deploy. USE showed app CPU low, DB CPU at
+      95%, and pg_stat_activity dominated by a report query; a new data segment made the planner switch from index
+      to sequential scan (stale statistics after a bulk load). ANALYZE plus a composite index restored plans;
+      the report was moved to a read replica and limited. In another case, p99 rose only for one tenant because a
+      cache key had no jitter and expired under peak load; single-flight and jitter fixed it.
+    practicalExample: |
+      Narrate: dashboards -> RED split by endpoint/tenant -> USE table -> slow trace -> DB span -> pg_stat_activity
+      and EXPLAIN -> mitigation (cancel report, scale read replica, add index) -> verification (p99 back to
+      baseline, DB CPU down) -> follow-up (alert on DB CPU + plan regression test). Show how you'd rule out GC,
+      throttling, and a downstream dependency.
+    codeExample: |
+      # Prometheus examples (names illustrative; adapt to your stack)
+      # p99 by route
+      histogram_quantile(0.99, sum by (le, uri) (rate(http_server_requests_seconds_bucket[5m])))
+      # CPU throttling ratio on pods (cadvisor)
+      rate(container_cpu_cfs_throttled_periods_total[5m]) / rate(container_cpu_cfs_periods_total[5m])
+      # DB connection saturation
+      hikari_connections_active / hikari_connections_max
+      hikari_connections_pending
+
+      -- PostgreSQL: who is running what, for how long, and who is blocking whom
+      SELECT pid, usename, state, wait_event_type, wait_event, now() - xact_start AS xact_age,
+             now() - query_start AS query_age, pg_blocking_pids(pid) AS blocked_by, left(query, 120) AS q
+      FROM pg_stat_activity
+      WHERE state <> 'idle'
+      ORDER BY query_age DESC
+      LIMIT 20;
+
+      SELECT queryid, calls, mean_exec_time, total_exec_time, rows,
+             left(query, 140) AS query
+      FROM pg_stat_statements
+      ORDER BY total_exec_time DESC
+      LIMIT 15;
+
+      EXPLAIN (ANALYZE, BUFFERS) SELECT ...;   -- look for seq scan, bad row estimates, nested loops
+    commonMistakes: |
+      Looking only at average latency or only app CPU; ignoring percentiles and per-tenant/route breakdown;
+      forgetting autoscaling lag/max replicas and pending pods; missing network/DNS/TLS and cache hit-rate changes;
+      not checking recent data volume/statistics changes (plan flips); blaming the app when the DB is saturated by
+      a batch job; optimizing a span that isn't on the critical path (parallel calls); not correlating alert time
+      with traffic/config/batch schedules; adding replicas when the bottleneck is a single writer or shared DB;
+      not verifying recovery with the same SLI after mitigation.
+    interviewerExpectations: |
+      You define the symptom precisely, split by dimensions, apply USE across the full path with concrete metrics,
+      use traces to find the critical slow span, correlate with resource saturation and recent changes, mitigate
+      first with a clear rationale, preserve evidence, and close with root-cause fix, alerting and load test.
+      Mentioning queueing/Little's Law and p50 vs p99 interpretation is a plus.
+    followUps:
+      - prompt: |
+          p99 is high but p50 is normal. What are the likely causes?
+        answer: |
+          Tail effects: a subset of requests hitting a slow path (large tenants, cache misses, cold partitions),
+          GC/safepoint pauses, lock contention, saturated connection/thread pools where only some requests wait in
+          queue, a single bad instance behind the LB, retry/timeout behavior, or hot keys. Split metrics by
+          route/tenant/instance and inspect max/trace outliers; compare slow vs fast traces. If p50 rises too, it's
+          broad capacity saturation or a shared dependency.
+      - prompt: |
+          How does the USE method differ from RED, and why use both?
+        answer: |
+          RED (rate, errors, duration) is request-centric and tells you whether users are affected and which
+          endpoints; USE (utilization, saturation, errors) is resource-centric and tells you why—CPU, memory, disk,
+          network, pools, DB. Start with RED to scope impact, then USE on the resources behind the slow spans.
+          They complement each other; USE alone can miss user-visible symptoms, RED alone can't identify the
+          bottleneck resource.
+      - prompt: |
+          Traffic grew 15% but latency grew 3x. What does that suggest?
+        answer: |
+          You crossed the knee of a saturated queue: near 100% utilization wait time grows nonlinearly, so a small
+          load increase causes a large latency increase, and retries add more load (positive feedback). Identify
+          the saturated resource (thread/DB/connection pool/CPU), reduce or shed load, add capacity if the
+          bottleneck scales (and downstream can take it), then add headroom/target utilization so autoscaling acts
+          before saturation. Check whether autoscaling metrics are lagging or capped.
+    references:
+      - title: "Brendan Gregg: The USE Method"
+        url: https://www.brendangregg.com/usemethod.html
+      - title: "Google SRE Book: Monitoring Distributed Systems"
+        url: https://sre.google/sre-book/monitoring-distributed-systems/
+    related:
+      - gc-pause-latency-triage
+      - thread-pool-exhaustion
+      - slow-query-lock-deadlock-incident
+      - connection-pool-exhaustion
+      - slo-error-budget-alerting
+
+  - slug: slow-query-lock-deadlock-incident
+    topic: database-incidents
+    title: "Orders are stuck and the DB shows deadlocks or long lock waits. Walk through the incident and the fix."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    tags: [postgresql, deadlock, locks, slow-query, incident]
+    quick: |
+      Find the blocking chain first: pg_stat_activity + pg_blocking_pids(pid), pg_locks, and current queries.
+      Identify the root blocker (long transaction, idle in transaction, missing index causing row/lock scans, DDL,
+      lock-order inversion). Mitigate: cancel (pg_cancel_backend) or terminate (pg_terminate_backend) the blocker
+      or offending job, pause the feature/endpoint, and keep the DB up. Preserve deadlock logs. Then fix lock
+      ordering, shorten transactions, add indexes/statement_timeout/idle_in_transaction_session_timeout, and
+      retry deadlock victims with backoff.
+    detailed: |
+      Detection: app p99 spikes/errors with SQLSTATE 40P01 (deadlock_detected) or timeouts; Postgres logs
+      "deadlock detected" with both statements when `log_lock_waits=on`/default deadlock logging fires after
+      `deadlock_timeout` (default 1s). Query diagnostics:
+      -- who blocks whom
+      SELECT pid, now()-xact_start AS xact_age, state, wait_event_type, wait_event,
+             pg_blocking_pids(pid) AS blockers, left(query,200)
+      FROM pg_stat_activity WHERE state <> 'idle' ORDER BY xact_age DESC;
+      -- locks, especially relation/row Exclusive locks
+      SELECT locktype, relation::regclass, mode, granted, pid FROM pg_locks WHERE NOT granted OR mode LIKE '%Exclusive%';
+      -- find root blocker recursively (application-side or CTE) by following pg_blocking_pids
+      Root causes:
+      1) Inconsistent lock ordering: txn A updates account 1 then 2; txn B updates 2 then 1. Fix: always sort
+      IDs/keys before locking; keep the critical transaction tiny.
+      2) Long transaction or `idle in transaction` holding row locks while the app calls a remote service or waits
+      on user input. Fix: never do network I/O inside @Transactional; set `idle_in_transaction_session_timeout`
+      (e.g., 30s-60s) and `statement_timeout` (e.g., 5s for OLTP); split work.
+      3) Missing index: an UPDATE/DELETE without an index scans many rows and takes locks on all rows (or
+      predicate locks); concurrent update/insert blocks on gap/row locks, long waits. Fix: index the predicate,
+      verify EXPLAIN (ANALYZE, BUFFERS), batch large updates (e.g., 1-5k rows per txn) with ordered keys.
+      4) DDL: ALTER TABLE takes ACCESS EXCLUSIVE and blocks all reads/writes, and waiting DDL queues behind long
+      transactions and blocks new queries. Fix: lock_timeout (e.g., 2-5s) + retry for DDL, CREATE INDEX
+      CONCURRENTLY, expand/contract migrations, run off-peak, monitor the lock queue (pg_locks); avoid queued queued
+      locks forming a pileup.
+      5) Hot row contention: counter row or inventory row updated by many transactions serially; throughput drops
+      and waits grow. Fix: shard counters (multiple rows summed), queue/serialize per key, optimistic updates,
+      or reduce transaction duration; consider SKIP LOCKED for job queues.
+      6) Batch jobs/reporting: long UPDATEs or VACUUM interfering; move to replicas/off-hours, throttle.
+      7) Application retry storms: clients retry timeouts immediately, adding more waiters. Fix: bounded retries
+      with jitter/backoff on deadlock/serialization failures (whole transaction retry, not just the statement).
+      Mitigation during incident: identify and cancel/terminate the root blocker (`SELECT pg_cancel_backend(pid)`
+      then `pg_terminate_backend(pid)`; killing rolls back its transaction and releases locks, may take time).
+      Do not restart Postgres. Disable/rollback the endpoint or batch job, add a temporary feature flag, shed load
+      or raise timeouts cautiously. Note deadlock victims are chosen by Postgres; retrying them is expected, but
+      retry budget must be limited and jittered. If DDL is stuck behind long transactions, cancel the DDL first,
+      then the long transaction (cancelling the DDL releases its queued lock request).
+      Prevention/verification: enable `log_lock_waits=on`, `log_min_duration_statement` for slow queries, track
+      deadlocks metric (pg_stat_database.deadlocks), indexes for update predicates, short transactions, lock
+      ordering, timeouts, connection pool discipline, migration runbook with lock_timeout, load test concurrency
+      on the same rows.
+    realWorld: |
+      Inventory updates deadlocked during a flash sale: API updated inventory rows ordered by SKU, while a batch
+      reconciliation job updated them in insertion order; deadlocks spiked, retries synchronized, and lock waits
+      cascaded. The batch job was paused, rows updated in sorted order, transactions shortened, and retries got
+      exponential backoff + jitter. Statement timeout caught another incident where a missing index update locked
+      thousands of rows for 40s.
+    practicalExample: |
+      During the incident, capture the blocking tree and the two deadlock statements from logs, cancel the root
+      blocker, verify locks released and error rate drops, preserve logs. Then explain the code fix (ordered
+      updates/short tx), migration fix (lock_timeout/retry or CONCURRENTLY), and monitoring (deadlock rate,
+      lock wait p99, long transactions).
+    codeExample: |
+      -- Blocking tree and long transactions
+      SELECT pid, usename, state, now() - xact_start AS xact_age,
+             wait_event_type, wait_event, pg_blocking_pids(pid) AS blockers,
+             left(query, 160) AS query
+      FROM pg_stat_activity
+      WHERE state <> 'idle'
+      ORDER BY xact_age DESC NULLS LAST;
+
+      -- Locks not granted: who is waiting on what
+      SELECT pid, locktype, relation::regclass AS rel, mode, granted, page, tuple
+      FROM pg_locks
+      WHERE NOT granted;
+
+      -- Emergency mitigation (after identifying the root blocker)
+      SELECT pg_cancel_backend(<blocker_pid>);      -- cancel current query, keeps session
+      SELECT pg_terminate_backend(<blocker_pid>);   -- ends session, rolls back transaction (last resort)
+
+      -- Inspection before/after index fix
+      EXPLAIN (ANALYZE, BUFFERS) UPDATE inventory SET reserved = reserved + 1 WHERE sku = 'SKU-1';
+
+      -- Timeouts / observability settings
+      ALTER SYSTEM SET statement_timeout = '5s';                    -- per-role/per-database as appropriate
+      ALTER SYSTEM SET idle_in_transaction_session_timeout = '60s';
+      ALTER SYSTEM SET log_lock_waits = on;
+      ALTER SYSTEM SET deadlock_timeout = '200ms';                  -- lower detection latency, slight CPU cost
+      SELECT pg_reload_conf();
+      SELECT deadlocks FROM pg_stat_database WHERE datname = current_database();
+    commonMistakes: |
+      Restarting the database; killing random sessions instead of following the blocking tree to the root; only
+      retrying the failed statement instead of the whole transaction on deadlock; retrying immediately without
+      backoff/jitter; leaving `@Transactional` around remote calls or user prompts; long-running transactions
+      blocking DDL/vacuum; running DDL without lock_timeout and creating a lock queue; updating rows in
+      non-deterministic order; missing indexes on update/delete predicates; mass updates without batching;
+      ignoring deadlock logs/metrics; setting timeouts globally without testing (breaking reports/batches).
+    interviewerExpectations: |
+      You use pg_stat_activity/pg_locks/pg_blocking_pids and deadlock logs to identify the root blocker and cause,
+      mitigate safely (cancel/terminate blocker, pause feature, no DB restart), preserve evidence, and fix at the
+      code and schema level: lock ordering, short transactions, indexes, batching, timeouts, retry-the-transaction
+      with backoff, migration safety. You should distinguish deadlock (detected, one victim aborted) from long
+      lock wait (blocked until timeout/cancel).
+    followUps:
+      - prompt: |
+          Why should a deadlock retry replay the entire transaction rather than just the failed statement?
+        answer: |
+          Postgres aborts the victim's whole transaction on deadlock (40P01), rolling back prior work; the session
+          is outside the failed transaction block. Re-running just the statement in the same transaction fails with
+          "current transaction is aborted". The application must catch the exception at the transaction boundary,
+          roll back, re-read state, and execute the whole unit of work again with backoff/jitter—only if it's
+          idempotent or safe to retry (no external side effects inside the transaction).
+      - prompt: |
+          A DDL migration is blocking all traffic even though it's an ALTER TABLE ADD COLUMN. Why?
+        answer: |
+          In Postgres, ALTER TABLE needs ACCESS EXCLUSIVE, conflicting with even SELECT. If a long transaction is
+          running, the DDL waits, and every later query queues behind the pending ACCESS EXCLUSIVE request (lock
+          queue unfairness), causing a full outage. Use a short `lock_timeout` on the DDL session and retry; on
+          timeout it gives up and the queue clears. Use expand/contract patterns and CREATE INDEX CONCURRENTLY to
+          avoid long exclusive locks; schedule with monitoring.
+      - prompt: |
+          How do you reduce contention on a single hot inventory row at flash-sale scale?
+        answer: |
+          Avoid serializing all updates on one row: shard the counter into N bucket rows and sum on read, use
+          optimistic version/CAS updates with retry for reservations, queue per-SKU reservations to a single
+          consumer (serialize where needed), or use a reservation table with one row per unit and conditional
+          updates/SKIP LOCKED. Cache reads, enforce per-user purchase limits idempotently, and keep DB transactions
+          sub-millisecond. If the invariant must be exact on one row, accept the throughput limit or use a
+          dedicated single-writer per SKU; measure wait/queue metrics.
+    references:
+      - title: "PostgreSQL: Explicit Locking"
+        url: https://www.postgresql.org/docs/current/explicit-locking.html
+      - title: "PostgreSQL: Monitoring Statistics (pg_stat_activity)"
+        url: https://www.postgresql.org/docs/current/monitoring-stats.html
+    related:
+      - postgres-deadlocks-locks
+      - transaction-isolation-mvcc
+      - explain-analyze-slow-query
+      - optimistic-vs-pessimistic-locking
+      - connection-pool-exhaustion
+  - slug: connection-pool-exhaustion
+    topic: database-incidents
+    title: "HikariCP throws 'Connection is not available, request timed out after 30000ms'. Diagnose and fix without blindly raising the pool."
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    tags: [hikari, connection-pool, postgresql, timeouts, troubleshooting]
+    quick: |
+      Pending threads waiting for a connection mean either connections are held too long (slow query, long
+      transaction, external call inside @Transactional, connection leak) or demand exceeds pool/DB capacity.
+      Check Hikari metrics (active/idle/pending, acquire time), DB-side connection counts and states per app
+      (pg_stat_activity), pool size per pod vs DB max_connections, and thread dumps showing getConnection.
+      Mitigate by cancelling/limiting slow queries/jobs, fixing leak/timeouts, and shedding load; then right-size
+      pools and add PgBouncer/dedicated pools cautiously.
+    detailed: |
+      Understand the default math: HikariCP `maximumPoolSize=10`, `connectionTimeout=30000ms`, `idleTimeout=600000`,
+      `maxLifetime=1800000`, `validationTimeout=5000`, `leakDetectionThreshold=0` (disabled). With 20 pods x 10
+      connections = 200 connections; Postgres `max_connections` default is 100 (reserved for superuser = 3). 40
+      pods x 20 = 800 => "too many clients" and connection exhaustion. Postgres connections are processes; high
+      counts raise context switching and memory use; throughput peaks at modest pool sizes (Hikari wiki rule of
+      thumb ~ (cores * 2) + effective_spindle_count, often 10-20 per instance; tune by measurement).
+      Diagnose with two views:
+      App side: `hikari_connections_active`, `hikari_connections_idle`, `hikari_connections_pending`,
+      `hikari_connections_timeout`, acquire time histogram; logs "Connection is not available, request timed out";
+      thread dumps where many request threads are in HikariPool.getConnection or BLOCKED on pool lock. Compare
+      active vs pool max over time. If active is pegged at max and pending > 0 steadily, connections are held too
+      long or pool too small. If active is low but pending high, suspect a leak or checkout bug (connection not
+      closed/returned) or a burst of threads all waiting while pool is momentarily empty.
+      DB side: `SELECT application_name, state, count(*) FROM pg_stat_activity GROUP BY 1,2;` — watch `active`,
+      `idle`, `idle in transaction`, `idle in transaction (aborted)`. `idle in transaction` for long durations
+      means a transaction is open while the app does something else (HTTP call, rendering, waiting on a lock,
+      streaming results outside tx). Long `active` queries point to missing indexes/locks/bad plans.
+      Common causes: (1) remote HTTP call inside `@Transactional` or method that checked out a connection (connect
+      timeout 5s/30s holds DB connection); (2) leak: manual JDBC connection/statement/result set not closed in
+      finally, `EntityManager` misuse, returning a Stream from a repository and consuming it outside transaction
+      (lazy fetch holding connection) or `@Transactional` on a method returning a lazy collection rendered later;
+      (3) long batch jobs/report queries taking minutes; (4) connection pool per pod too large for DB or too small
+      for concurrency; (5) locks/deadlocks causing wait; (6) missing timeout on queries; (7) misconfigured
+      PgBouncer (transaction pooling breaks session state/prepared statements/advisory locks if not configured);
+      (8) read traffic hitting primary due to replica misconfiguration or no replicas; (9) connection storm after
+      deploy/restart with no backoff; (10) `maximumPoolSize` set huge per pod and DB refusing new connections —
+      then errors are "too many clients" rather than pool timeout.
+      Mitigation in order: identify and cancel the slow/blocking queries or batch jobs; roll back a change that
+      introduced an external call inside tx; stop the leak (deploy fix or restart the specific leaking pods if
+      needed, preserving evidence); add `statement_timeout`, `idle_in_transaction_session_timeout`,
+      `lock_timeout`; reduce concurrency with bulkheads/rate limits; if DB capacity is the bottleneck, adding pool
+      connections makes it worse. If truly under-pooled and DB has headroom, increase modestly and measure.
+      Leak detection: set `leakDetectionThreshold=10000-20000` in staging (logs stack trace when a connection is
+      held longer than threshold); do not run too low in prod (false positives and overhead). Enable
+      `HikariConfig.setRegisterMbeans(true)`/Micrometer metrics. Fix transaction boundaries: compute/validate, then
+      short DB transaction; use `TransactionTemplate` around DB work only; carry no remote calls inside. Use
+      read-only transactions and replicas for read-heavy paths, separate pools (or PgBouncer) for reporting/batch.
+      Size using concurrency: pool ≈ concurrent DB requests; with 200 Tomcat threads, 10 connections means only 10
+      concurrent DB operations and others queue—acceptable if queries are 2ms (5,000 ops/sec), not if 200ms
+      (50 ops/sec). If every request holds a connection for 200ms, either reduce hold time or size DB/pool
+      together with the DB team.
+    realWorld: |
+      After scaling to 40 pods with Hikari pool 20, the app hit Postgres `max_connections=100`. Raising
+      max_connections to 1,000 made CPU/context switching worse until queries slowed and pools timed out. The fix
+      was reducing pool to 8 per pod, adding a small PgBouncer in transaction mode for bursty clients, moving
+      reporting to a read replica with its own pool, and moving an external HTTP call out of `@Transactional`.
+      `idle in transaction` sessions for 20-30s disappeared and acquire times dropped below 5ms.
+    practicalExample: |
+      Correlate a Hikari timeout spike with: pool metrics (active=max, pending grows, acquire p99 30s), DB
+      `pg_stat_activity` grouped by app/state/queries, thread dumps showing getConnection, and traces showing a
+      long transaction with a downstream span inside it. Mitigate (cancel job, fix tx boundary/rollback), verify
+      pending -> 0, then right-size and add timeouts/bulkheads/leak detection.
+    codeExample: |
+      # Hikari settings for observability, bounded waits, and leak detection in staging
+      spring.datasource.hikari.maximum-pool-size=10
+      spring.datasource.hikari.connection-timeout=3000        # fail fast; choose based on user timeout budget
+      spring.datasource.hikari.validation-timeout=2000
+      spring.datasource.hikari.max-lifetime=1800000            # < DB idle/network idle timeout, with jitter
+      spring.datasource.hikari.idle-timeout=600000
+      spring.datasource.hikari.leak-detection-threshold=20000  # staging/soak; logs stack of holder
+      spring.datasource.hikari.register-mbeans=true
+
+      -- PostgreSQL: sessions by app/state, then the long open transactions
+      SELECT application_name, state, count(*)
+      FROM pg_stat_activity
+      GROUP BY 1,2 ORDER BY 3 DESC;
+
+      SELECT pid, usename, application_name, state,
+             now() - xact_start AS xact_age, now() - state_change AS state_age,
+             wait_event_type, wait_event, left(query, 120)
+      FROM pg_stat_activity
+      WHERE state LIKE 'idle in transaction%' OR now() - xact_start > interval '5 seconds'
+      ORDER BY xact_age DESC;
+
+      -- Check limits vs clients
+      SHOW max_connections;
+      SELECT count(*) FROM pg_stat_activity;
+
+      // Anti-pattern: remote call inside a transaction holds the DB connection and row locks
+      @Transactional
+      public void placeOrder(Order order) {
+          orderRepository.save(order);              // connection checked out, transaction open
+          inventoryClient.reserve(order.items());   // 5s HTTP call/lock wait while holding connection
+      }
+      // Fix: validate/call remote outside the tx, then a short TransactionTemplate around repository writes,
+      // with an idempotency key and saga/outbox for cross-service consistency.
+    commonMistakes: |
+      Raising pool size to fix timeouts when connections are held too long or the DB is saturated; setting pool
+      size per pod without multiplying by replica count vs max_connections; calling HTTP services inside
+      @Transactional; lazy-loading/streaming entities outside the transaction and holding connections; no
+      connection/statement timeouts; using leakDetectionThreshold too low in prod; ignoring `idle in transaction`;
+      putting Hikari and PgBouncer in front of each other without sizing; restarting all pods at once; confusing
+      pool exhaustion (waiting for app pool) with DB refusing connections (`too many clients`).
+    interviewerExpectations: |
+      You look at both app-pool and DB-side evidence, compute per-pod x replicas vs max_connections, distinguish
+      slow/held/leaked connections from under-sized pool, inspect transaction boundaries and timeouts, explain
+      Hikari settings and leak detection, mitigate safely, and right-size using Little's Law and DB constraints
+      (possibly PgBouncer/read replicas/bulkheads). Mention that adding connections often makes contention worse.
+    followUps:
+      - prompt: |
+          What is the difference between `hikari_connections_pending` and Postgres showing `idle in transaction`?
+        answer: |
+          Pending means requests in your app are waiting to acquire a connection from Hikari because all pool
+          connections are checked out. `idle in transaction` means sessions hold a DB connection with an open
+          transaction but are doing nothing—usually the app is waiting on something else (HTTP call, user/async
+          work, GC pause) before commit/rollback. Both point to overly long connection hold time; the DB view shows
+          the sessions that are held, while pending shows the queue behind them.
+      - prompt: |
+          How do you size a connection pool for 20 pods when Postgres allows 200 connections?
+        answer: |
+          Budget must include other clients, migrations, admin, and replicas: e.g., at most ~6-8 connections per
+          pod for 20 pods, leaving headroom. Then check whether ~120 concurrent DB ops are enough: throughput =
+          pool_size / query_latency. If a query takes 5ms, 120 connections can do ~24k ops/s, likely enough; if
+          queries take 100ms and you need 5k ops/s, you need to optimize queries or scale the DB, not add
+          connections. Use PgBouncer in transaction pooling for many app instances, with session features avoided,
+          and separate pools for batch/reporting.
+      - prompt: |
+          How do you find a connection leak that only happens under rare errors?
+        answer: |
+          Enable leakDetectionThreshold in staging (e.g., 10-20s) to log the stack trace of the thread holding a
+          connection longer than the threshold; walk manual JDBC code for missing try-with-resources/finally,
+          check exception paths and async callbacks, and audit methods that return lazy JPA entities/streams outside
+          a transaction. In production, look for `idle in transaction (aborted)` sessions growing and correlate
+          with error logs; capture thread dumps/heap dump if needed. A slow leak will eventually peg the pool
+          regardless of traffic, so monitor active connections vs throughput.
+    references:
+      - title: "HikariCP: About pool sizing"
+        url: https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing
+      - title: "PostgreSQL: Connections and Authentication configuration"
+        url: https://www.postgresql.org/docs/current/runtime-config-connection.html
+    related:
+      - connection-pool-sizing-postgres
+      - thread-pool-exhaustion
+      - slow-query-lock-deadlock-incident
+      - spring-transaction-propagation
+      - latency-spike-use-triage
+
+  - slug: postgres-replication-lag-bloat-vacuum
+    topic: database-incidents
+    title: "A reporting replica is minutes behind and a hot table has bloated to 4x its size. Triage replication lag and vacuum."
+    difficulty: HARD
+    experienceLevel: LEAD
+    questionType: TROUBLESHOOTING
+    tags: [postgresql, replication-lag, autovacuum, bloat, wal]
+    quick: |
+      For lag: compare primary LSN with replica replay LSN, check pg_stat_replication (sent/write/flush/replay
+      lag, state), replica CPU/IO, long queries on the replica conflicting with replay (hot_standby_feedback,
+      max_standby_streaming_delay, recovery conflicts), WAL generation spikes, network bandwidth, and inactive
+      replication slots retaining WAL. For bloat: check dead tuples and last autovacuum per table, long
+      transactions/`idle in transaction` holding xmin (preventing vacuum), autovacuum thresholds/cost settings,
+      and replica feedback inflating xmin. Mitigate by removing blockers and letting vacuum run; tune per table
+      and use pg_repack/CONCURRENTLY rather than VACUUM FULL on hot tables.
+    detailed: |
+      Replication lag (physical streaming):
+      Primary: SELECT pg_current_wal_lsn(), pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS lag_bytes FROM
+      pg_stat_replication; also state (streaming), sync_state, sent_lsn/write_lsn/flush_lsn/replay_lsn,
+      write_lag/flush_lag/replay_lag (intervals), and client_addr pid. Replica: SELECT pg_last_wal_receive_lsn(),
+      pg_last_wal_replay_lsn(), now() - pg_last_xact_replay_timestamp() AS replay_age; plus recovery status
+      `pg_is_in_recovery()`. A common gotcha: `replay_age` can be large if primary is idle (no new transactions);
+      compare LSN/byte lag and write a probe/heartbeat row periodically to measure end-to-end lag accurately.
+      Causes:
+      - Long-running read queries on replica conflict with recovery (e.g., DROP/cleanup/ACCESS EXCLUSIVE from
+        vacuum or DDL); Postgres cancels the query after max_standby_streaming_delay (default 30s) or pauses replay
+        to let the query finish. Check replica log "canceling statement due to conflict with recovery" and
+        recovery conflict stats; set hot_standby_feedback=on (replica tells primary to keep dead tuples -> helps
+        queries but causes primary bloat and can worsen vacuum) or move reports to a replica with delay/timeouts;
+        set statement_timeout / idle_in_transaction_session_timeout on reporting connections. Also
+        max_standby_archive_delay when restoring WAL.
+      - WAL generation spike from bulk updates/deletes/loads, index rebuilds, mass DELETE, CREATE INDEX, or
+        checkpoints; bandwidth-limited replay (large WAL, long network). Throttle batch writes, use COPY in
+        batches, partition/drop instead of mass DELETE, schedule heavy jobs off-peak, monitor WAL size
+        (`pg_wal_lsn_diff` over time) and network.
+      - Replica CPU/IO saturated by reports or too-small instance; scale replica or separate reporting replica
+        from failover standby.
+      - Inactive replication slot on primary (`pg_replication_slots.active=false`, restart_lsn old) retaining WAL
+        indefinitely -> pg_wal disk fills; monitor slot lag bytes and drop/restore the slot only after confirming
+        it's stale. Logical decode slot lag similarly.
+      - Synchronous replication: if sync standby lags/fails, commits on primary can block or timeout; check
+        `synchronous_commit`, `synchronous_standby_names`, and commit latency. Consider `synchronous_commit=remote_write`
+        vs `on`, or multiple sync candidates, based on RPO.
+      Bloat & vacuum:
+      Autovacuum triggers when dead tuples exceed `autovacuum_vacuum_threshold` (50) + `autovacuum_vacuum_scale_factor`
+      (0.2) * reltuples; on a 100M-row table this means 20M dead tuples before it runs, meanwhile table/index bloat
+      grows and scans slow. Also inserts: `autovacuum_vacuum_insert_threshold`/scale_factor (PG13+). Check
+      `pg_stat_user_tables`: n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze, autovacuum_count; bloat
+      estimation via `pgstattuple_approx` (if extension installed) or queries on pg_class relpages vs expected;
+      indexes bloat via pgstattuple on index or pg_stat_io. Check for blockers: `pg_stat_activity` long transactions
+      (`xact_start` older than minutes), `idle in transaction`, prepared transactions (`pg_prepared_xacts`), and
+      replication slots / `hot_standby_feedback` raising `backend_xmin`/catalog_xmin, which prevents vacuum from
+      removing dead tuples (and can cause xmin horizon warnings); monitor `SELECT pid, backend_xmin, xact_start,
+      state, query FROM pg_stat_activity WHERE backend_xmin IS NOT NULL ORDER BY age(backend_xmin) DESC;` and
+      `SELECT txid_current_snapshot()` / `pg_control_checkpoint`? Use `age(datfrozenxid)` for wraparound risk
+      (autovacuum_freeze_max_age default 200M; anti-wraparound vacuum cannot be cancelled safely; do not ignore).
+      Budget/cost: autovacuum_vacuum_cost_limit (default 200, -1 in PG13+ uses vacuum_cost_limit 200),
+      autovacuum_vacuum_cost_delay (2ms since PG12), autovacuum_naptime 1min; on large tables defaults are too
+      gentle. Per-table overrides: ALTER TABLE big SET (autovacuum_vacuum_scale_factor=0.01,
+      autovacuum_vacuum_cost_limit=1000, autovacuum_vacuum_cost_delay=1, autovacuum_analyze_scale_factor=0.02);
+      set table fillfactor lower for update-heavy tables (e.g., 80-90) to allow HOT updates, ensure indexes
+      support HOT (no indexed column changed), and avoid long transactions. If a huge delete is planned, consider
+      partitioning and dropping old partitions instead of DELETE (no dead tuples, instant space reclaim).
+      Bloat remediation: VACUUM (does not shrink file on disk to OS except trailing pages; marks space reusable
+      via FSM); VACUUM FULL rewrites table under ACCESS EXCLUSIVE (outage on hot tables) -> avoid; use pg_repack
+      (online, needs one brief lock at start/end, extra disk and triggers) or create new table/index concurrently
+      and swap for very large cases; REINDEX CONCURRENTLY for index bloat. Replication lag after heavy vacuum can
+      spike WAL; schedule accordingly. Measure bloat before/after and monitor autovacuum duration/cost.
+      Incident order when both happen: stop/pause the heavy batch job/report causing WAL lag and long transactions,
+      cancel blocking report queries, let replica catch up, verify lag bytes/seconds drop, then address bloat
+      (remove xmin blockers, tune autovacuum, run manual VACUUM (ANALYZE) on the hot table off-peak; monitor WAL and
+      lag while vacuum runs). Preserve logs and metrics; communicate read staleness to reporting users.
+    realWorld: |
+      Nightly ETL deleted and reinserted 30M rows, generating huge WAL; the reporting replica fell 15 minutes
+      behind and its long report queries were repeatedly cancelled by recovery conflicts. Meanwhile a 200M-row
+      events table had autovacuum waiting for 20% dead tuples, and a 4-hour `idle in transaction` analytics
+      session pinned the xmin horizon, so bloat reached 4x and autovacuum kept restarting. Fixes: partition events
+      by month and DROP old partitions, cancel the idle session and add idle_in_transaction_session_timeout, set
+      per-table autovacuum scale factor 0.01/cost_limit, route reporting queries to a dedicated replica with
+      timeouts, and throttle ETL batches with monitoring of WAL/replica lag. Replica lag returned to <1s and bloat
+      dropped after pg_repack in a maintenance window.
+    practicalExample: |
+      Show the LSN lag and pg_stat_replication query, replica conflict log line, xmin horizon query, and
+      pg_stat_user_tables dead tuple/autovacuum query. Explain the order of mitigations and how you verify both
+      replication lag and bloat improvement without creating a new incident (WAL spike from VACUUM/REINDEX).
+    codeExample: |
+      -- Primary: streaming lag in bytes and time; watch write/flush/replay lag intervals
+      SELECT client_addr, application_name, state, sync_state,
+             pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn)   AS sent_bytes_behind,
+             pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) AS replay_bytes_behind,
+             write_lag, flush_lag, replay_lag
+      FROM pg_stat_replication;
+
+      -- Replica: replay position and age (use a periodic probe write on primary for meaningful age)
+      SELECT pg_is_in_recovery(), pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn(),
+             now() - pg_last_xact_replay_timestamp() AS replay_age;
+
+      -- Inactive slots retaining WAL (disk risk on primary)
+      SELECT slot_name, active, restart_lsn,
+             pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn) AS retained_bytes
+      FROM pg_replication_slots ORDER BY retained_bytes DESC;
+
+      -- Bloat indicators and vacuum blockers
+      SELECT relname, n_live_tup, n_dead_tup, last_autovacuum, last_autoanalyze,
+             autovacuum_count, n_mod_since_analyze
+      FROM pg_stat_user_tables
+      ORDER BY n_dead_tup DESC LIMIT 20;
+
+      SELECT pid, usename, state, now() - xact_start AS xact_age,
+             backend_xmin, age(backend_xmin) AS xmin_age, left(query, 100)
+      FROM pg_stat_activity
+      WHERE backend_xmin IS NOT NULL
+      ORDER BY xmin_age DESC LIMIT 20;   -- old xmin blocks vacuum; idle in transaction is a common culprit
+
+      SELECT pg_size_pretty(pg_total_relation_size('events')) AS total_size,
+             pg_size_pretty(pg_relation_size('events')) AS heap_size;
+
+      -- Tune autovacuum per hot table (example), then let it run (or manual VACUUM off-peak)
+      ALTER TABLE events SET (
+        autovacuum_vacuum_scale_factor = 0.01,
+        autovacuum_analyze_scale_factor = 0.02,
+        autovacuum_vacuum_cost_limit = 1000,
+        autovacuum_vacuum_cost_delay = 1
+      );
+      VACUUM (VERBOSE, ANALYZE) events;
+    commonMistakes: |
+      Measuring lag with pg_last_xact_replay_timestamp() on an idle primary and panicking; ignoring replica
+      recovery conflicts and long report queries; setting hot_standby_feedback=on without realizing it increases
+      primary bloat/vacuum work; forgetting inactive slots/WAL disk; running VACUUM FULL on a hot table (long
+      ACCESS EXCLUSIVE lock); mass DELETE instead of partition drop; overlooking long `idle in transaction`
+      sessions/old xmin blocking vacuum; tuning only global autovacuum instead of per-table thresholds; ignoring
+      wraparound/freeze age; letting autovacuum run with tiny cost limits on huge tables and treating "autovacuum
+      is running" as "vacuum is keeping up"; creating a WAL spike with indexes/repack during peak; no monitoring
+      of dead tuple ratio, xmin horizon, slot lag, or replica conflict counts.
+    interviewerExpectations: |
+      You measure lag correctly (LSN bytes/time, pg_stat_replication, probe heartbeat), classify causes (WAL
+      generation, replica saturation, recovery conflicts, slots, sync replication), and connect bloat to
+      autovacuum thresholds and xmin blockers (long/idle transactions, slots, feedback). You mitigate in safe
+      order, know the difference between VACUUM and VACUUM FULL/pg_repack, describe per-table tuning and
+      partition-drop alternatives, and add monitoring (lag, slot retention, dead tuple ratio, xmin age, wraparound,
+      autovacuum duration, conflicts/WAL rate).
+    followUps:
+      - prompt: |
+          Why can a long-running report on the replica cause replication lag?
+        answer: |
+          Recovery must apply WAL that conflicts with the query's snapshot (e.g., vacuum removing rows, DDL
+          changing a table, lock conflicts). Postgres either cancels the query after max_standby_streaming_delay
+          or delays WAL replay until the query finishes, so replay lags. hot_standby_feedback can prevent
+          cancellations by telling the primary not to remove dead tuples the query might need, but that increases
+          primary bloat and vacuum pressure. Better: timeouts, dedicated reporting replica, or snapshot/warehouse
+          exports off the standby.
+      - prompt: |
+          Why doesn't VACUUM shrink the table file, and when would you use pg_repack?
+        answer: |
+          VACUUM marks dead tuples' space reusable for future writes (free space map) and can truncate only empty
+          pages at the end; it doesn't compact the heap or return most space to the OS. If the table is physically
+          bloated (scans read many mostly-empty pages, disk/cache wasted), use pg_repack (online rewrite with
+          brief locks + extra disk/WAL) or a new table + concurrent index build + brief swap; VACUUM FULL rewrites
+          under ACCESS EXCLUSIVE and blocks all access, acceptable only for small tables or a maintenance outage.
+          Also reduce update churn (fillfactor/HOT updates) and avoid creating bloat in the first place.
+      - prompt: |
+          What does an old `backend_xmin` mean and how do you clear it?
+        answer: |
+          Before a transaction's snapshot, vacuum cannot remove tuples that might still be visible to it; the
+          oldest xmin across sessions, prepared transactions, replication slots, and standby feedback holds back
+          cleanup. Find sessions with old xact_start/backend_xmin (often `idle in transaction`), prepared xacts,
+          or lagging feedback; cancel/terminate or fix the app transaction timeout, release/advance slots, then let
+          autovacuum proceed. Monitor `age(backend_xmin)` and `age(datfrozenxid)`; old xmin also risks transaction
+          ID wraparound.
+    references:
+      - title: "PostgreSQL: Routine Vacuuming"
+        url: https://www.postgresql.org/docs/current/routine-vacuuming.html
+      - title: "PostgreSQL: Monitoring Statistics (replication and activity views)"
+        url: https://www.postgresql.org/docs/current/monitoring-stats.html
+    related:
+      - slow-query-lock-deadlock-incident
+      - connection-pool-exhaustion
+      - zero-downtime-db-migrations-pipeline
+  - slug: kafka-consumer-lag-poison-message
+    topic: distributed-messaging-incidents
+    title: "Kafka consumer lag is climbing and one partition is stuck. How do you tell throughput, rebalance and poison message apart?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    tags: [kafka, consumer-lag, poison-message, rebalancing, dlq]
+    quick: |
+      Look at lag per partition first. If one partition is stuck while others advance, suspect a keyed hot
+      partition or a poison message blocking that partition; if all partitions lag equally, suspect consumer
+      throughput/down/rebalance loop/producer spike. Check consumer group state/members/rebalance counts, logs for
+      deserialization or repeated handler errors, max.poll.interval/session timeouts, downstream slowness, and
+      broker health. Fix poison messages with bounded retries + DLT, scale consumers up to partition count, and
+      address hot keys or slow processing.
+    detailed: |
+      Commands: `kafka-consumer-groups.sh --bootstrap-server <broker> --describe --group orders` shows
+      TOPIC/PARTITION/CURRENT-OFFSET/LOG-END-OFFSET/LAG/CONSUMER-ID/HOST/CLIENT-ID per partition; `--state` shows
+      Stable/PreparingRebalance/Empty; `--members --verbose` shows assignments. Measure lag in messages and in time
+      (time lag matters: 100k messages is fine if 10s behind, bad if 100s behind and SLO is 30s). JMX/Micrometer:
+      records-lag-max, records-consumed-rate, commit-latency, rebalance rate. Check retention: if lag's oldest
+      unprocessed offset is below the log start offset, data was already deleted—unrecoverable from Kafka, handle
+      explicitly/alert.
+      Causes and signals:
+      - Poison message: one partition stuck at a fixed offset/lag constant while others progress; logs show
+        repeated handler exceptions/deserialization errors (wrong schema/enum/null, downstream 4xx, malformed
+        payload). Classic bug: handler catches/retries forever in place (e.g., `while(true)` retry, or Spring
+        `DefaultErrorHandler` with infinite backoff, or manual ack never committed) so the consumer never advances
+        the offset. Another pattern: commit-after-processing means a crash restarts the same message repeatedly.
+        Fix: classify errors—retryable (transient network/5xx) vs non-retryable (bad payload/business rule).
+        Non-retryable goes to a dead-letter topic after N attempts (e.g., 3-5) with original topic/partition/offset/
+        headers and exception; alert on DLT non-empty; build a replay tool/idempotent handler for corrected
+        messages. For transient errors use exponential backoff with max attempts, pause/resume or retry topics;
+        never block the partition forever. Note ordering per key: retry topics/DLT preserve original key so replay
+        can preserve ordering or be processed separately.
+      - Rebalance loop / slow consumer: logs show repeated "Revoking previously assigned partitions"/"Resetting
+        offset" or "max.poll.interval.ms exceeded". Defaults: `max.poll.interval.ms=300000` (5 min),
+        `max.poll.records=500`, `session.timeout.ms` ~45s with heartbeat 3s (Kafka 3.0+), `fetch.max.bytes` etc.
+        If per-batch processing exceeds max.poll.interval (e.g., a batch of 500 x 1s downstream calls), the
+        consumer is kicked, partitions reassigned, batch reprocessed, never catches up. Fix: reduce
+        max.poll.records/batch size (e.g., 50-100), increase max.poll.interval deliberately, process asynchronously
+        with bounded in-flight and careful offset commit, optimize downstream calls, use cooperative-sticky
+        assignor to reduce stop-the-world rebalances. Check deploying/scaling events causing rebalances.
+      - Throughput shortfall: all partitions lag; consumers are at max pods but partitions limit parallelism
+        (consumers beyond partition count idle); broker throttling/disk/network, producer traffic spike, or
+        downstream bottleneck (DB slow, external API rate limit). Scale to partition count (e.g., 12 partitions =>
+        max 12 consumers in group; adding a consumer beyond that idles). If you need more parallelism, add
+        partitions—but key-to-partition mapping changes for existing keys (ordering broken for in-flight keys) and
+        must be planned. Increase batch/fetch sizes carefully, tune `fetch.min.bytes`, `max.poll.records`,
+        compression, producer batching. Check consumer JVM GC/thread dumps and downstream metrics; backpressure
+        upstream or buffer. If a single key is hot (e.g., one tenant emits 80% of events on one partition), adding
+        consumers doesn't help; add key salting/composite partitioning (loses strict per-entity ordering or needs
+        per-entity sequence/merging), split the hot tenant to a dedicated topic, or optimize per-message work.
+      - Consumer lag/offset commit errors: commit failures due to rebalance ("CommitFailedException"), duplicate
+        processing on restart (at-least-once). Use idempotent handlers/dedupe store keyed by event ID; commit after
+        side effects complete; for DB + Kafka use outbox/idempotency rather than assuming exactly-once.
+      - Broker/ops: under-replicated partitions, disk full, leader elections, network partition, ACL/schema
+        registry outage causing deserialization failures (poison-like), broker throttling. Check
+        `kafka-topics.sh --describe`, `kafka-broker-api-versions`, broker logs.
+      Mitigation during incident: if poison message: pause/redirect with DLT or, in an emergency, reset consumer
+      group offset past the poison message only with explicit approval and preserving the event (copy to DLT
+      first; resetting skips it and affects all keys on the partition). If rebalance loop: roll back batch size/
+      code, pause deployment; if throughput: scale consumers, throttle producers, shed non-critical event types
+      into a separate topic, increase broker capacity. Keep consumer group ID stable; don't run two different
+      group IDs that duplicate side effects accidentally. Communicate processing delay to users/consumers of
+      events; monitor time lag and DLT count; add alert thresholds (e.g., time lag > 60s for 5m, DLT > 0,
+      rebalance rate > X/min).
+    realWorld: |
+      A schema change deployed a new enum value; old consumers failed JSON deserialization and, because the error
+      handler retried indefinitely, one partition sat at a constant offset for 40 minutes while others advanced.
+      The fix: deploy consumers first/schema compatibility (Avro/default unknown enum handling), a DLT with
+      original headers and alerting, and bounded retries for non-retryable errors. Separately, scaling a consumer
+      deployment coincided with 6-minute batch processing exceeding max.poll.interval.ms, creating a rebalance
+      loop; reducing max.poll.records from 500 to 100 and optimizing batched DB writes stabilized it.
+    practicalExample: |
+      Read `--describe` output: show one partition with lag stuck and others near zero -> poison or hot key; check
+      logs for repeating stack trace / offset; check group state and rebalance logs for loop. Explain step-by-step
+      mitigation (pause partition? DLT? offset reset only with approval) and verification (lag decreases, DLT
+      count, no duplicate business effects).
+    codeExample: |
+      # Consumer group lag, state, members
+      kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group orders
+      kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group orders --state
+      kafka-consumer-groups.sh --bootstrap-server broker:9092 --describe --group orders --members --verbose
+
+      # Inspect a stuck partition's messages (read-only; separate console consumer, no commit)
+      kafka-console-consumer.sh --bootstrap-server broker:9092 \
+        --topic orders --partition 3 --offset 1042 --max-messages 5 \
+        --property print.key=true --property print.headers=true
+
+      # Consumer settings to bound batch time and poll interval coherence
+      # max.poll.records=100
+      # max.poll.interval.ms=300000        (must exceed worst-case batch processing time)
+      # session.timeout.ms=45000; heartbeat.interval.ms=3000
+      # spring.kafka.listener.ack-mode=manual_immediate (commit after DB transaction)
+      # partition.assignment.strategy=org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+
+      // Bound retries, classify errors, route poison messages to a DLT with context
+      DeadLetterPublishingRecoverer recoverer = new DeadLetterPublishingRecoverer(kafkaTemplate);
+      DefaultErrorHandler handler = new DefaultErrorHandler(recoverer, new ExponentialBackOffWithMaxRetries(4));
+      handler.addNotRetryableExceptions(JsonProcessingException.class, IllegalArgumentException.class);
+      // Ensure the DLT is monitored and has a documented inspect/replay runbook.
+      // Consumer must be idempotent: dedupe by eventId/business key in the same DB transaction as the effect.
+    commonMistakes: |
+      Resetting offsets or skipping messages before preserving the poison message and understanding impact;
+      retrying malformed payloads forever; committing offsets before DB side effects complete (data loss) or after
+      with non-idempotent handlers (duplicates); assuming adding consumers beyond partition count helps; adding
+      partitions casually without considering key ordering/state; ignoring time lag vs message lag; missing DLT
+      monitoring; changing group IDs or running duplicate consumers; forgetting schema compatibility/deserialization
+      failures look like poison; not checking broker health/replication/throttling; tuning only consumer and
+      ignoring downstream bottleneck.
+    interviewerExpectations: |
+      You use per-partition lag/state/member evidence to classify the incident, distinguish poison message vs
+      rebalance loop vs throughput vs hot partition vs broker problem, know key consumer configs and their
+      failure modes, have a safe DLT/retry/skip procedure, understand partition-count scaling limits and ordering,
+      ensure idempotent handling, and describe monitoring (time lag, DLT, rebalance rate) plus communication and
+      post-incident prevention.
+    followUps:
+      - prompt: |
+          What is the safest emergency procedure when one poison message blocks a partition?
+        answer: |
+          First capture the message (key, headers, payload) and copy it to a DLT/quarantine topic with full
+          metadata. If business impact requires unblocking now, pause consumers or temporarily reset the group's
+          offset for that partition to the poison offset + 1 (kafka-consumer-groups.sh --reset-offsets
+          --to-offset ... --execute) only with incident-command approval, understanding it skips the message and
+          affects all keys on that partition. Better: deploy a consumer change that routes non-retryable errors to
+          DLT so processing continues automatically, then replay/fix the quarantined event later. Ensure the
+          skipped event is reconciled and visible, never silently lost.
+      - prompt: |
+          Why is `records-lag-max` rising on only one partition even though consumers are healthy?
+        answer: |
+          Either a hot key is overloading that partition (one key's events all map to it), a single slow message/
+          batch blocks in-order processing on that partition (poison or downstream timeout), or only one consumer
+          owns that partition and it's slower/GC-paused. Check key distribution/producer partitioning, processing
+          time per partition, consumer logs/thread dump, and whether the partition's consumer is on a degraded pod.
+          Add consumers won't help if partition count is fixed; mitigate by splitting hot key/work, optimizing
+          processing, or isolating the key/topic.
+      - prompt: |
+          How do you preserve ordering while retrying a failed message?
+        answer: |
+          Kafka guarantees order per partition. In-place bounded retries with backoff and then DLT preserves order
+          for subsequent messages only if you stop (block) or use a retry topic that preserves key ordering and
+          re-injects in sequence; naive retry topics can reorder relative to later messages. Common choices: (a)
+          pause the partition and retry with backoff (simple, blocks that partition), (b) retry topic chain per key
+          with consumers that wait for retry completion before proceeding for that key, (c) process idempotently and
+          rely on keyed sequence numbers/version checks to reject stale updates. Pick based on whether ordering is
+          required per key and acceptable delay; document the trade-off.
+    references:
+      - title: "Apache Kafka: Consumer Configs"
+        url: https://kafka.apache.org/documentation/#consumerconfigs
+      - title: "Apache Kafka: Basic operations (consumer groups)"
+        url: https://kafka.apache.org/documentation/#basic_ops_consumer_group
+    related:
+      - consumer-groups-offsets-lag
+      - kafka-partitions-ordering
+      - kafka-schema-compaction-dlq
+      - kafka-rebalancing-cooperative
+      - retry-storm-cascading-failure-incident
+
+  - slug: retry-storm-cascading-failure-incident
+    topic: observability-incident-response
+    title: "A downstream timeout triggered retries that took down the platform. Lead the incident: mitigation, communication and postmortem."
+    difficulty: EXPERT
+    experienceLevel: LEAD
+    questionType: SCENARIO
+    tags: [incident-response, retry-storm, cascading-failure, postmortem, circuit-breaker]
+    quick: |
+      Mitigate first: stop amplification (disable retries/kill switch or feature flag, open circuit breakers,
+      rate-limit/shed load), roll back the change, and protect the core path with bulkheads. Then run incident
+      command: declare severity, assign IC/ops/comms, post clear status updates with impact and next update time.
+      Preserve evidence (metrics, traces, config/timeline). After recovery, write a blameless postmortem with
+      timeline, contributing factors, and owned action items: timeouts/deadlines, retry budget with full jitter,
+      circuit breakers, bulkheads, idempotency, load shedding, and game days.
+    detailed: |
+      How retry storms cascade: a dependency slows from 50ms to 2s; each caller retries 3 times with no jitter and
+      no budget; if retries happen at 3 layers, load multiplies up to 3^4 = 81x; synchronized retries create
+      thundering herds on recovery; threads/connections pile up waiting on timeouts, exhausting pools and
+      starving unrelated traffic; health checks fail, LBs remove healthy-but-busy instances, restart storms and
+      cold caches make it worse; non-idempotent POST retries cause duplicate charges/orders. Timeouts are the
+      first line: your timeout must be less than the caller's timeout (budget decreases toward the edge, e.g.,
+      client 2s, gateway 1.5s, service 1s, dependency connect 300ms/read 800ms, or use deadline propagation so
+      work is cancelled when the caller gives up). Retries only on idempotent/retry-safe operations, with
+      exponential backoff and full jitter (`sleep = random(0, min(cap, base * 2^attempt))`), capped attempts
+      (1-2), and a retry budget (retries <= 10-20% of requests, token bucket per dependency) so retries can't
+      exceed a fraction of traffic. Use circuit breakers (Resilience4j): e.g., failureRateThreshold 50%,
+      slidingWindowSize 100, minimumNumberOfCalls 20, waitDurationInOpenState 30-60s, half-open with 5-10
+      probes; slow-call threshold to open before timeouts pile up (e.g., >2s calls). Add bulkheads (separate
+      thread/connection pools/concurrency limits per dependency) so one bad dependency can't consume all request
+      threads. Add load shedding at the edge (429/503 + Retry-After when queue/latency exceeds SLO, priority for
+      critical endpoints) and backpressure with bounded queues. Server side: idempotency keys, deduplication,
+      admission control, graceful degradation (serve cached/partial results, disable non-critical modules).
+      Incident command during the event: declare severity (SEV1/SEV2) and roles: Incident Commander (coordinates,
+      doesn't debug), Ops/Comms lead, subject-matter responders; use a shared incident channel/doc with timestamps.
+      Communication every 15-30 min or at major changes: what users experience, scope (regions/tenants/features),
+      current status, mitigation in progress, next update time; avoid speculation and internal jargon; status page
+      for customers. Mitigation options ranked: kill the retry/config via feature flag (fastest), open circuit
+      breakers/disable non-critical feature, roll back deploy/config, shed/rate-limit non-critical traffic, scale
+      if downstream can absorb it, fail over to healthy region/provider, extend timeouts only if it won't worsen
+      pileup (usually not). Preserve artifacts before restarts: metrics snapshots, trace IDs, thread/heap dumps if
+      relevant, config diff, deploy history, timestamps of mitigations. Avoid actions that destroy evidence or
+      multiply load (restarting all instances, flush caches, retry backlog all at once).
+      Recovery: verify SLIs (error rate, p99, queue depth, retry ratio, dependency latency) return to baseline and
+      stay; drain backlogs carefully (throttled/rate-limited replay, not full-speed); confirm no duplicate side
+      effects via reconciliation. Postmortem within ~48-72h, blameless: impact (users, duration, SLO/error budget
+      consumed, revenue), timeline in UTC, contributing factors (technical + process, e.g., no retry budget, no
+      load test at dependency latency, timeout misconfiguration, missing bulkhead, alert was on CPU not symptoms),
+      what went well/poorly, detection time vs mitigation time. Action items must be specific, owned, dated with
+      priority: implement retry budget+jitter, deadline propagation, circuit breakers, bulkhead isolation,
+      idempotency enforcement, load shedding, chaos/game day injecting latency, dashboard/alert for retry ratio
+      and dependency saturation, runbook updates. Track action items in the tracker and review them at a
+      follow-up; share learnings with the org.
+    realWorld: |
+      A payment provider's latency rose from 100ms to 3s. Order service had 3 retries with no jitter, API
+      gateway retried GETs twice, and 200 pods each retried aggressively: provider saw ~20x traffic, throttled
+      everyone, and internal Tomcat/Hikari pools filled with waiting requests, taking down login and catalog too.
+      IC declared SEV1, comms posted impact + updates every 15 min; responders disabled retries via feature flag,
+      enabled circuit breaker, shed non-critical traffic with 429, and isolated payments with a bulkhead. Service
+      recovered in 18 minutes. Postmortem actions: full-jitter retry budget at 10%, deadline propagation,
+      circuit breaker on the provider, separate bulkhead pools per dependency, idempotency-key enforcement, a
+      latency-injection game day, and alerts on retry ratio/saturation instead of CPU. A later provider incident
+      was contained automatically.
+    practicalExample: |
+      Answer as an incident lead: first 5 minutes (declare severity, roles, stop the bleeding: flag retries off,
+      open breakers, shed load, comms), next 30 minutes (stabilize, verify, drain carefully, preserve evidence),
+      then postmortem and action items. Show the retry math (3 retries across 3 layers = 81x), example circuit
+      breaker config, and the status update template. Emphasize mitigation before root-cause analysis.
+    codeExample: |
+      # Example Resilience4j/Spring retry + circuit breaker settings (tune with load tests)
+      resilience4j.circuitbreaker.instances.payments:
+        slidingWindowSize: 100
+        minimumNumberOfCalls: 20
+        failureRateThreshold: 50
+        slowCallDurationThreshold: 2s
+        slowCallRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 5
+      resilience4j.retry.instances.payments:
+        maxAttempts: 2
+        waitDuration: 200ms
+        enableExponentialBackoff: true
+        exponentialBackoffMultiplier: 2
+        enableRandomizedWait: true
+        randomizedWaitFactor: 1.0        # full jitter
+      resilience4j.timelimiter.instances.payments:
+        timeoutDuration: 1500ms
+        cancelRunningFuture: true
+
+      // Retry budget idea: allow retries only while retry tokens are available (<=10-20% of traffic)
+      // and only for idempotent requests (Idempotency-Key or GET); never retry a POST without one.
+      if (!retryBudget.tryAcquire() || !request.isIdempotent()) {
+          throw new DependencyUnavailableException("payments"); // fail fast, let caller degrade
+      }
+
+      # Incident update template (post every 15-30 min)
+      # [SEV1] Payments delayed in EU; order creation p99 4s, error rate 18%.
+      # Impact: ~20% of checkout attempts failing since 13:05 UTC. Mitigation: disabled client retries and
+      # opened circuit breaker to PSP; error rate falling. Next update 13:40 UTC. IC: <name>, Comms: <name>.
+      #
+      # Evidence to preserve before changes: retry ratio/rate, dependency latency, thread/connection pool
+      # saturation, trace samples, config diff, deploy/flag history, timeline of mitigations (UTC).
+    commonMistakes: |
+      Debugging root cause while the system is on fire instead of mitigating; retrying non-idempotent POSTs;
+      retries without jitter/budget at multiple layers; timeouts increasing toward the edge or no timeout at all;
+      a single shared thread/connection pool for all dependencies; restarting all pods or clearing caches and
+      multiplying load; no incident commander/comms, silent responders, vague updates; releasing throttled
+      backlog at full speed after recovery; treating postmortem as blame or writing vague action items with no
+      owner/date; ignoring near misses and not rehearing the fix with load/chaos tests; alerting only on CPU
+      instead of retry ratio/latency/error symptoms.
+    interviewerExpectations: |
+      You lead with mitigation and safety (protect core traffic, stop retry amplification, rollback), demonstrate
+      incident command and clear stakeholder communication with impact/status/next update, preserve evidence, and
+      ensure recovery without secondary spikes. You can explain the amplification math and concrete controls
+      (timeouts/deadlines, retry budget + jitter, circuit breakers, bulkheads, idempotency, load shedding),
+      then produce a blameless postmortem with specific, owned, dated actions and verification (game days/load
+      tests). Mention SLO/error-budget impact and how you'd detect it next time.
+    followUps:
+      - prompt: |
+          A caller asks why not just increase timeouts and retries so requests succeed. How do you answer?
+        answer: |
+          If a dependency is slow or overloaded, longer timeouts hold threads/connections longer and increase its
+          load; more retries multiply traffic exactly when it has the least capacity (3 retries at 3 layers = up to
+          81x). The right fix is shorter timeouts aligned with a latency budget and deadline propagation, bounded
+          retries with exponential backoff + full jitter and a retry budget, circuit breakers to fail fast, and
+          graceful degradation. Retries should handle rare transient blips, not sustained overload.
+      - prompt: |
+          What should the first 5 minutes of this incident look like?
+        answer: |
+          Declare severity and assign IC/comms/ops, open a shared incident channel. Stop amplification: disable
+          retries via feature flag/config, enable/open circuit breakers, shed or rate-limit non-critical traffic,
+          roll back the recent change if correlated. Post a first status update with user impact, scope and next
+          update time. Assign someone to preserve metrics/traces/config/timeline. Avoid restarts/cache flushes/
+          backlog flushing until load and evidence are controlled.
+      - prompt: |
+          How do you make sure the postmortem actually prevents a repeat?
+        answer: |
+          Make it blameless and specific: impact + error budget consumed, UTC timeline, contributing factors,
+          what worked/didn't. Convert findings into a small number of concrete action items with owner, due date
+          and priority (retry budget, deadlines, breaker, bulkhead, idempotency, load shedding, alert on retry
+          ratio/saturation, game day). Test the changes in a latency-injection load test/chaos game day, update
+          runbooks/dashboards, and review action-item completion at a follow-up. Track them like product work, not
+          a wiki page.
+    references:
+      - title: "AWS Builders' Library: Timeouts, retries, and backoff with jitter"
+        url: https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+      - title: "Google SRE Book: Postmortem Culture: Learning from Failure"
+        url: https://sre.google/sre-book/postmortem-culture/
+    related:
+      - resilience-timeouts-circuit-breakers
+      - latency-spike-use-triage
+      - kafka-consumer-lag-poison-message
+      - slo-error-budget-alerting
+      - api-gateway-multi-region-failover

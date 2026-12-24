@@ -9,6 +9,7 @@ questions:
     questionType: CONCEPTUAL
     javaVersion: "Java 17+"
     tags: [concurrency, jmm, volatile, synchronized]
+    frequentlyAsked: true
     quick: |
       volatile guarantees visibility and ordering for a single variable: reads see the latest write and there is a
       happens-before edge, but it does not make compound actions atomic. synchronized provides mutual exclusion plus
@@ -44,6 +45,8 @@ questions:
     followUps:
       - prompt: Why is double-checked locking broken without volatile?
         answer: Another thread can see the reference before the object's constructor writes are visible, yielding a partially initialized object; volatile prevents that reordering.
+      - prompt: How does a volatile write safely publish an object?
+        answer: Writes performed before a volatile write happen-before reads that observe that write. If a thread initializes an object's fields, then assigns the reference to a volatile field, a reader that reads a non-null reference is guaranteed to see the fully initialized state, provided the object is not mutated unsafely afterward.
     references:
       - title: "Java Language Specification - Happens-before order"
         url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.4.5
@@ -90,6 +93,17 @@ questions:
     interviewerExpectations: |
       Derive a sizing approach from workload type, explain the queue/thread creation interaction, and emphasize
       bounded queues, isolation and monitoring.
+    followUps:
+      - prompt: What does CallerRunsPolicy do, and when is it dangerous?
+        answer: When the queue and max threads are full, the submitting thread executes the task itself, applying backpressure instead of dropping work. It is dangerous if the submitting thread is an event-loop, request thread holding resources or a critical scheduler thread, because a slow task blocks that thread and can stall unrelated work; use it only where synchronous backpressure is acceptable or use an explicit bounded rejection path.
+      - prompt: What happens when a ThreadPoolExecutor has a bounded queue and corePoolSize smaller than maximumPoolSize?
+        answer: New threads beyond the core size are created only after the queue is full. With a large queue, the pool may stay at core size for a long time and queue latency grows; with a small queue it scales up quickly and then rejects under overload. Size core, max and queue together against expected concurrency and latency rather than copying defaults.
+    references:
+      - title: "Java SE 21 API - ThreadPoolExecutor"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html
+      - title: "Java SE 21 API - Executors"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/Executors.html
+    related: [virtual-threads-vs-platform, structured-concurrency-preview, threadlocal-leaks-cleanup]
 
   - slug: virtual-threads-vs-platform
     topic: executors-pools
@@ -99,6 +113,7 @@ questions:
     questionType: ARCHITECTURE
     javaVersion: "Java 21+"
     tags: [virtual-threads, concurrency, java21]
+    frequentlyAsked: true
     quick: |
       Virtual threads are cheap, JVM-managed threads ideal for high-concurrency blocking I/O code because you can
       write simple blocking style without pooling thousands of OS threads. They do not speed up CPU-bound work, can
@@ -131,6 +146,19 @@ questions:
     interviewerExpectations: |
       Explain carrier threads and unmounting, distinguish I/O vs CPU workloads, mention pinning and concurrency
       limits, and know not to pool them.
+    followUps:
+      - prompt: How do you prevent a virtual-thread service from overwhelming a slow downstream dependency?
+        answer: Virtual threads remove thread scarcity, not resource limits. Cap concurrent calls per dependency with a Semaphore, bounded pool or rate limiter, add timeouts and circuit breakers, and use bulkheads so one slow dependency cannot consume all permits or connections.
+      - prompt: What kinds of blocking still pin a carrier thread in Java 21, and how do you investigate it?
+        answer: Blocking inside synchronized blocks or methods, some native/JNI calls and class initialization can pin a virtual thread to its carrier. JFR and thread dumps show a carrier blocked with mounted virtual threads; replace long synchronized sections with ReentrantLock, move blocking out of class static initializers and verify with pinning diagnostics/JFR events in newer JDKs.
+    references:
+      - title: "JEP 444: Virtual Threads"
+        url: https://openjdk.org/jeps/444
+      - title: "Java SE 21 API - Thread"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Thread.html
+      - title: "Java SE 21 API - Executors.newVirtualThreadPerTaskExecutor"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/Executors.html#newVirtualThreadPerTaskExecutor()
+    related: [threadpool-sizing, structured-concurrency-preview, threadlocal-leaks-cleanup]
 
   - slug: concurrent-hashmap-vs-hashmap
     topic: concurrent-collections
@@ -172,6 +200,17 @@ questions:
     interviewerExpectations: |
       Explain bin-level locking/CAS, null restriction, weakly consistent iteration, and atomic methods like
       computeIfAbsent/merge.
+    followUps:
+      - prompt: Why can a long-running computeIfAbsent block other updates to the map?
+        answer: Some ConcurrentHashMap implementations lock the bin while the mapping function runs, and recursive updates to the same map can fail or deadlock. Keep mapping functions short, non-blocking and free of calls back into the same map; for slow loads use a separate loading mechanism or future placeholder.
+      - prompt: When is ConcurrentHashMap not enough for a multi-key invariant?
+        answer: Each key operation is atomic, but sequences across keys are not. For transferring a value between keys, enforcing a size limit or maintaining a relationship between two entries, use a lock, a concurrent structure designed for the invariant, or database/atomic coordination.
+    references:
+      - title: "Java SE 21 API - ConcurrentHashMap"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html
+      - title: "JEP 155: Concurrency Updates"
+        url: https://openjdk.org/jeps/155
+    related: [completablefuture-pipeline, cow-list-blockingqueue-tradeoffs, java-equals-hashcode-contract]
 
   - slug: completablefuture-pipeline
     topic: completable-future
@@ -217,6 +256,17 @@ questions:
     interviewerExpectations: |
       Know composition methods, exception propagation, explicit executors, timeouts and cancellation caveats, and
       how to bound concurrency and degrade gracefully.
+    followUps:
+      - prompt: What is the difference between thenApply and thenCompose?
+        answer: thenApply maps the successful result with a synchronous function and wraps it in a new completed stage; thenCompose is flatMap for CompletableFutures and flattens the future returned by the function instead of producing a nested CompletableFuture<CompletableFuture<T>>. Use thenCompose when the next step is itself asynchronous.
+      - prompt: Why can exceptionally() fail to catch everything or hide failures?
+        answer: exceptionally only runs for abnormal completion and must return a meaningful fallback; a fallback that returns null or swallows the cause hides outages. handle() receives both result and throwable, while whenComplete observes without transforming; unwrap CompletionException to log the real cause and ensure downstream callers can distinguish degraded results from success.
+    references:
+      - title: "Java SE 21 API - CompletableFuture"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CompletableFuture.html
+      - title: "Java SE 21 API - ExecutorService"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/ExecutorService.html
+    related: [structured-concurrency-preview, threadpool-sizing, concurrent-hashmap-vs-hashmap]
 
   - slug: deadlock-diagnose-and-prevent
     topic: thread-basics-locks
@@ -264,3 +314,377 @@ questions:
     interviewerExpectations: |
       List the four conditions, show how to read a thread dump deadlock section, describe ordering/tryLock/lock-free
       alternatives, and mention DB deadlocks and distributed lock leases.
+    followUps:
+      - prompt: What is the difference between a deadlock and a livelock, and how do you recognize each?
+        answer: In a deadlock threads are permanently blocked waiting on each other's locks or resources, visible as a wait-for cycle in thread dumps. In a livelock threads keep running and retrying in response to each other without making progress, so CPU may stay high while throughput is zero; thread dumps show active retry loops rather than blocked wait chains.
+      - prompt: How do you make a retry loop safe when using tryLock?
+        answer: Bound retries and total wait time, add randomized backoff to avoid synchronized waves, release all locks between attempts, preserve interruption and check invariants again after acquiring the lock. Do not retry inside a database transaction that has already been marked rollback-only, and surface a clear timeout/failure metric when retries are exhausted.
+    references:
+      - title: "Java SE 21 API - ThreadMXBean"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.management/java/lang/management/ThreadMXBean.html
+      - title: "Oracle Java 21 man page - jcmd"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/jcmd.html
+      - title: "Java Language Specification - Threads and Locks"
+        url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html
+    related: [cas-vs-locks-contention, threadpool-sizing, distributed-locks-redlock]
+
+  - slug: structured-concurrency-preview
+    topic: executors-pools
+    title: "How does StructuredTaskScope improve cancellation and failure handling over raw CompletableFuture fan-out, and what are its pitfalls?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 21+ (preview API; evolving across later releases)"
+    tags: [structured-concurrency, virtual-threads, cancellation, java21]
+    quick: |
+      Structured concurrency ties the lifetime of forked subtasks to a lexical scope: the parent cannot leave the
+      try-with-resources block until children finish or are cancelled. ShutdownOnFailure cancels siblings on the
+      first failure, ShutdownOnSuccess returns the first success, and joinUntil bounds waiting. It is preview API in
+      Java 21 and changed in later previews, so verify the exact API and enable preview features deliberately.
+    detailed: |
+      Raw CompletableFuture fan-out makes ownership and cancellation implicit. If a timeout fires on the parent,
+      orTimeout completes the future exceptionally but does not necessarily interrupt the underlying HTTP call, and
+      an exception in one branch may be forgotten if nobody joins it. StructuredTaskScope models subtasks as
+      children of a scope: fork starts each subtask, join waits for completion, close cancels any unfinished threads
+      and waits for them to finish, so no orphaned work outlives the request. In the Java 21 preview,
+      StructuredTaskScope.ShutdownOnFailure cancels remaining subtasks when one fails, so throwIfFailed surfaces
+      the cause after join; ShutdownOnSuccess returns the first successful result and cancels the rest. joinUntil
+      accepts a deadline and throws TimeoutException when it expires; close then cancels unfinished subtasks.
+      Subtask results are retrieved only after a successful join. The biggest caveat is that cancellation is
+      cooperative: blocking clients must respond to interruption, and libraries that swallow InterruptedException or
+      use uninterruptible native calls can keep a subtask running past close. Thread-local context and transaction
+      boundaries do not automatically propagate meaningfully into subtasks; pass explicit context or use scoped
+      values where supported. The preview API evolved between Java 21 and later JDKs (for example joiner-based
+      factories replaced some policy subclasses in later previews), and preview features require compile/runtime
+      flags, so do not build a hard production dependency without checking your target JDK's final API. Use
+      structured scopes for request-scoped parallel I/O, not CPU-bound work or unbounded nested fan-out; combine
+      with semaphores, connection pool limits and explicit timeouts on clients.
+    realWorld: |
+      A product page fetched price, stock and recommendations in parallel with CompletableFuture and orTimeout.
+      Timeouts returned a fallback quickly, but underlying client calls kept running when the downstream was slow,
+      consuming pooled connections and eventually exhausting them. Rewriting the fan-out inside a structured scope
+      with a deadline, an interruptible HTTP client and a per-dependency semaphore cancelled sibling calls when the
+      deadline hit, keeping connection usage predictable. Before rolling out, the team pinned the target JDK and
+      validated the current preview API rather than copying a Java 21 snippet from a blog.
+    practicalExample: |
+      Java 21 preview style: fork independent calls, join with a deadline and let failure cancel siblings:
+      try (var scope = new StructuredTaskScope.ShutdownOnFailure()) {
+          Subtask<Price> price = scope.fork(() -> priceClient.fetch(id));
+          Subtask<Stock> stock = scope.fork(() -> stockClient.fetch(id));
+          scope.joinUntil(Instant.now().plusMillis(400));
+          scope.throwIfFailed();
+          return new PriceView(price.get(), stock.get());
+      } catch (TimeoutException e) {
+          return PriceView.degraded(id);
+      } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new RuntimeException(e);
+      }
+    codeExample: |
+      // First-success pattern (Java 21 preview API): cancel slower replicas
+      try (var scope = new StructuredTaskScope.ShutdownOnSuccess<Quote>()) {
+          scope.fork(() -> primaryQuote(id));
+          scope.fork(() -> secondaryQuote(id));
+          scope.joinUntil(Instant.now().plusMillis(250));
+          return scope.result();
+      } catch (TimeoutException e) {
+          throw new QuoteUnavailableException(id, e);
+      }
+
+      // Subtasks are only readable after join; calling get() early throws IllegalStateException
+      // scope.fork(() -> blockingIo()); // interruption must be honored for close()/timeout to work
+    commonMistakes: |
+      Calling Subtask.get() before join; forgetting join/joinUntil or ignoring its failure result; using blocking
+      clients that ignore interruption so close cannot cancel; assuming timeout cancels a remote request without
+      client support; expecting ThreadLocal transaction/security context to propagate into subtasks; using
+      structured scopes for CPU-bound tasks or unbounded per-item fan-out; shipping Java 21 preview snippets
+      without the preview flag or checking API changes in the deployed JDK.
+    interviewerExpectations: |
+      Explain lexical ownership and structured lifetime, contrast with orphaned CompletableFuture tasks and
+      ineffective timeouts, describe ShutdownOnFailure/ShutdownOnSuccess and joinUntil, cover cooperative
+      cancellation, thread-local context and preview/version caveats, and pair scopes with resource bounds and
+      client timeouts.
+    followUps:
+      - prompt: Why does orTimeout on a CompletableFuture often fail to stop the actual work?
+        answer: orTimeout completes the future exceptionally when the time elapses; it does not interrupt the thread executing the supplier unless the operation itself observes cancellation or uses a cancellable future/API. The underlying call can keep running and holding resources after callers see a timeout.
+      - prompt: What happens when a structured scope closes while a subtask is still running?
+        answer: close cancels unfinished subtasks (interrupting their threads) and waits for them to terminate, so the parent does not return while children are alive. If a subtask ignores interruption or is stuck in an uninterruptible call, close can block; bound such calls at the client/library level or isolate them.
+    references:
+      - title: "JEP 453: Structured Concurrency (Preview)"
+        url: https://openjdk.org/jeps/453
+      - title: "JEP 505: Structured Concurrency (Fifth Preview)"
+        url: https://openjdk.org/jeps/505
+      - title: "Java SE 21 API - StructuredTaskScope"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/StructuredTaskScope.html
+    related: [virtual-threads-vs-platform, completablefuture-pipeline, threadpool-sizing]
+
+  - slug: threadlocal-leaks-cleanup
+    topic: thread-basics-locks
+    subtopic: jmm-visibility
+    title: "How do ThreadLocal and InheritableThreadLocal leak in pooled or virtual-thread workloads, and how do you prevent it?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+ (ScopedValue preview in Java 21)"
+    tags: [threadlocal, memory-leak, concurrency, virtual-threads, troubleshooting]
+    quick: |
+      Each thread owns a ThreadLocalMap whose keys are weak references to ThreadLocal objects but whose values are
+      strong references. In a long-lived pooled thread, a value set for one request stays until remove() is called,
+      leaking memory and even bleeding tenant/security context into later requests. InheritableThreadLocal copies
+      values at thread creation, which is especially misleading with pools. Always remove in finally, restore MDC
+      and security context, and prefer explicit parameters or bounded context propagation.
+    detailed: |
+      ThreadLocalMap entries hold a weak reference to the ThreadLocal key and a strong reference to the value. If
+      the ThreadLocal object itself becomes unreachable, GC can clear the key, but the stale value remains in the
+      thread's map until some later get/set/remove triggers cleanup or the thread dies. If the ThreadLocal is still
+      strongly referenced, as a static field usually is, the entry remains fully alive for the thread's lifetime.
+      With platform thread pools, worker threads live for hours or days: a request-scoped value put in a filter and
+      never removed persists across requests, retaining large objects, classloaders or user data. The same bug can
+      be a correctness/security leak, for example tenant A's context visible on a thread reused for tenant B.
+      InheritableThreadLocal copies the parent's value when a child Thread is constructed, so a pooled thread
+      created lazily under one request can inherit stale values forever; and creating child threads inside request
+      handlers can retain request objects via inherited maps. Virtual threads make the memory issue sharper:
+      millions of concurrent tasks each with ThreadLocal copies multiply retained memory, and copying context per
+      task is not free. Java 21's ScopedValue (preview, evolving) carries immutable context bound for a bounded
+      dynamic scope and is a better fit for request context than mutable ThreadLocal, but it is still preview and
+      libraries must support it. Framework MDC, security contexts, transaction synchronizations and
+      RequestContextHolder are common ThreadLocal owners. Wrap context setup in
+      try/finally { remove(); }, use filters/interceptors with async dispatch awareness, copy context explicitly
+      to worker tasks (task decorators), and clear all known keys during plugin shutdown to avoid classloader leaks.
+    realWorld: |
+      A multi-tenant gateway stored tenant id in a ThreadLocal in a servlet filter and only called remove() on the
+      happy path. When an exception occurred, error responses were generated with the tenant id from a different
+      request on the same pooled thread, causing a cross-tenant data leak in logs and error metadata. Tests using a
+      fixed single-thread executor reproduced it immediately; wrapping setup in try/finally fixed cleanup. In
+      another service, heavy per-request ThreadLocal caches plus virtual threads caused OOM from retained maps even
+      though heap analysis showed each value as small.
+    practicalExample: |
+      Centralize ThreadLocal lifecycle and always clear it, even on exceptions:
+      static final ThreadLocal<Tenant> TENANT = new ThreadLocal<>();
+      void handle(Request req) {
+          TENANT.set(req.tenant());
+          try {
+              process(req);
+          } finally {
+              TENANT.remove(); // not set(null)
+              MDC.clear();
+          }
+      }
+    codeExample: |
+      // Leaky: value stays on the pooled worker thread after the request
+      TENANT.set(tenant);
+      process(req); // exception here skips cleanup
+
+      // Safe pattern with explicit restoration
+      Tenant previous = TENANT.get();
+      TENANT.set(tenant);
+      try {
+          process(req);
+      } finally {
+          if (previous == null) TENANT.remove(); else TENANT.set(previous);
+      }
+
+      // For async work, pass context explicitly or use a TaskDecorator
+      executor.execute(() -> withTenant(tenant, () -> handle(req)));
+    commonMistakes: |
+      Calling set(null) instead of remove(); clearing only in the happy path; assuming thread pools are clean
+      between tasks; using InheritableThreadLocal with pooled workers; storing large caches or mutable request
+      objects in ThreadLocal for the thread's lifetime; forgetting MDC/security context on async executor handoff;
+      assuming virtual threads make ThreadLocal harmless; ignoring framework-owned ThreadLocals on plugin unload.
+    interviewerExpectations: |
+      Explain ThreadLocalMap weak-key/strong-value behavior, why pooled threads retain values across requests and
+      why that is both a memory and correctness/security bug, describe InheritableThreadLocal copy timing and
+      virtual-thread memory amplification, then prescribe try/finally remove, context handoff and cleanup audits for
+      framework and classloader boundaries.
+    followUps:
+      - prompt: Why doesn't a weak reference to the ThreadLocal key prevent the value from leaking?
+        answer: The weak reference lets the key be collected when the ThreadLocal object is unreachable, but the map entry still strongly references the value. Stale entries are only expunged during later map operations or when the thread dies; until then the value remains reachable from the live thread.
+      - prompt: How do you propagate request context safely to tasks running on another executor?
+        answer: Capture an immutable snapshot of the needed context on the submitting thread and explicitly set/restore it inside the worker task, typically with a TaskDecorator or wrapper that removes values in finally. Avoid relying on InheritableThreadLocal because worker creation time is unrelated to task submission time.
+    references:
+      - title: "Java SE 21 API - ThreadLocal"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ThreadLocal.html
+      - title: "JEP 444: Virtual Threads"
+        url: https://openjdk.org/jeps/444
+      - title: "JEP 446: Scoped Values (Preview)"
+        url: https://openjdk.org/jeps/446
+    related: [virtual-threads-vs-platform, classloading-parent-delegation, structured-concurrency-preview]
+
+  - slug: cas-vs-locks-contention
+    topic: thread-basics-locks
+    title: "When do CAS and atomics beat locks, and what are the traps (ABA, contention, memory ordering)?"
+    difficulty: EXPERT
+    experienceLevel: LEAD
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [concurrency, cas, atomics, locks, varhandle, performance]
+    quick: |
+      CAS is optimistic: read a value, compute a new one and atomically swap only if the value is unchanged,
+      retrying on conflict. It shines for single-variable counters and immutable-snapshot updates under low-to-moderate
+      contention, but under heavy contention retries and cache-line bouncing waste CPU, and multi-field invariants
+      still need a lock or one atomic immutable object. Watch for the ABA problem and for relying on plain reads
+      when acquire/release or volatile ordering is required.
+    detailed: |
+      AtomicInteger, AtomicLong, AtomicReference and VarHandle compareAndSet implement lock-free updates by looping:
+      read current, derive next, CAS; if CAS fails another thread changed the value, so recompute. With a
+      single-writer or low contention path this avoids blocking, while long critical sections or blocking I/O are a
+      poor fit for CAS loops entirely. Under many writers to the same variable, CAS retries multiply, the cache line
+      bounces between cores and throughput can collapse; LongAdder and DoubleAdder reduce this by striping counts
+      across cells and summing on read, at the cost of a weakly consistent snapshot and more memory. False sharing
+      can make independent atomics slower if they sit on the same cache line; padding or separating hot fields
+      helps, but measure. The ABA problem occurs when a value changes A to B and back to A between a read and CAS:
+      CAS succeeds even though the state was temporarily different. Reference identity and GC help in many
+      GC-managed structures, but logical values, reused/recycled nodes or version counters can suffer; use
+      AtomicStampedReference, AtomicMarkableReference or include a version/identity change in the checked state.
+      Atomics also define only single-variable atomicity. Updating two counters or a balance and audit field
+      independently with two atomics is not atomic; either protect the invariant with a lock or hold immutable state
+      in a single AtomicReference and CAS the whole snapshot. Memory ordering matters: volatile set/get and CAS
+      provide full visibility; VarHandle adds getAcquire/setRelease, getOpaque and lazySet-style release writes
+      for performance-sensitive publication, but using plain reads for shared coordination breaks happens-before.
+      Choose locks when invariants span multiple fields, critical sections involve blocking or complex logic,
+      fairness is needed, or contention is high enough that parking threads is cheaper than retrying. Prefer
+      java.util.concurrent data structures and immutable objects over hand-rolled lock-free algorithms.
+    realWorld: |
+      A metrics hot path incremented one AtomicLong per event across many threads. Profiling showed cache-line
+      contention and CAS retry loops dominating CPU at peak; switching to LongAdder improved throughput even though
+      reads became eventual snapshots, which monitoring tolerated. In a payment ledger, two AtomicLong fields for
+      available and held balances passed concurrency tests but produced impossible snapshots under load. Wrapping
+      both fields in an immutable record held in a single AtomicReference with CAS fixed the single-account
+      invariant, while cross-account transfers still used a lock/database transaction.
+    practicalExample: |
+      Use an immutable snapshot in one AtomicReference when multiple fields must change together:
+      record Balance(long available, long held) {}
+      AtomicReference<Balance> balance = new AtomicReference<>(new Balance(100, 0));
+      balance.updateAndGet(b -> new Balance(b.available() - 10, b.held() + 10));
+    codeExample: |
+      // CAS loop: side effects inside the lambda may run multiple times
+      AtomicInteger retries = new AtomicInteger();
+      do {
+          int current = retries.get();
+          if (current >= maxRetries) break;
+          // evaluate next carefully; no external side effects here
+      } while (!retries.compareAndSet(current, current + 1));
+
+      // ABA guard for a logical value
+      AtomicStampedReference<String> state = new AtomicStampedReference<>("A", 0);
+      int[] stamp = new int[1];
+      String value = state.get(stamp);
+      boolean updated = state.compareAndSet(value, "B", stamp[0], stamp[0] + 1);
+
+      // Explicit ordering with VarHandle
+      // released.setRelease(readyPayload); consumed = readyPayloadHandle.getAcquire();
+    commonMistakes: |
+      Assuming a CAS retry loop is always faster than a lock under contention; putting logging, metrics or other
+      non-idempotent side effects inside a retried CAS computation; updating two related atomics independently;
+      ignoring ABA with logical values or pooled nodes; using lazy/plain writes without release/acquire semantics;
+      false sharing between hot atomics; calling get() on LongAdder expecting an exact atomic snapshot during
+      updates; hand-rolling lock-free data structures without stress testing.
+    interviewerExpectations: |
+      Explain optimistic CAS retries and contention behavior, contrast with locking and LongAdder striping,
+      describe ABA and versioned references, enforce single-variable atomicity versus multi-field invariants via
+      locks or immutable snapshot CAS, and discuss memory ordering choices calibrated with profiling. Expect
+      practical preference for well-tested concurrent libraries over bespoke lock-free code.
+    followUps:
+      - prompt: Why does LongAdder scale better than AtomicLong for write-heavy counters?
+        answer: LongAdder spreads updates across multiple internal cells so writers usually contend on different cache lines; reads sum the cells. AtomicLong updates one variable, causing cache-line contention and CAS retries under heavy concurrent writes. LongAdder reads are weakly consistent and use more memory.
+      - prompt: Why is a StampedLock optimistic read tricky?
+        answer: tryOptimisticRead returns a stamp without acquiring a read lock; you must copy state and then validate(stamp), retrying if a writer interfered. It is not reentrant, cannot be held across blocking transformations, and calling write operations while holding an optimistic read is invalid, so it suits short structured read computations.
+    references:
+      - title: "Java SE 21 API - AtomicStampedReference"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/atomic/AtomicStampedReference.html
+      - title: "Java SE 21 API - LongAdder"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/atomic/LongAdder.html
+      - title: "JEP 193: Variable Handles"
+        url: https://openjdk.org/jeps/193
+    related: [volatile-vs-synchronized, deadlock-diagnose-and-prevent, concurrent-hashmap-vs-hashmap]
+
+  - slug: cow-list-blockingqueue-tradeoffs
+    topic: concurrent-collections
+    title: "How do CopyOnWriteArrayList and the main BlockingQueue implementations behave under contention, and when do they hurt?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    tags: [concurrency, collections, copyonwritearraylist, blockingqueue, backpressure]
+    quick: |
+      CopyOnWriteArrayList gives lock-free reads over immutable array snapshots and O(n) copies on every write, so
+      it fits small read-mostly listener lists, not caches or write-heavy collections. BlockingQueues provide safe
+      producer-consumer handoff but differ in boundedness, locking and ordering: ArrayBlockingQueue is bounded with
+      an array, LinkedBlockingQueue uses linked nodes and defaults to unbounded size, while SynchronousQueue has
+      no storage and requires a direct rendezvous.
+    detailed: |
+      CopyOnWriteArrayList mutates by copying the whole backing array under a lock, then replacing the volatile
+      snapshot. Readers never block and iterators walk a stable snapshot, so they never throw
+      ConcurrentModificationException and never see later modifications. That makes it ideal for listener or
+      observer registries that change rarely and iterate frequently, but every add/set/remove is O(n) memory copy
+      and churn; repeated addAll or frequent rule updates turn into GC pressure. CopyOnWriteArraySet is even more
+      expensive for membership checks because contains scans the array. For larger or changing collections, prefer
+      a volatile immutable snapshot replaced less often, a ConcurrentHashMap keyed by id, or a concurrent queue of
+      change events processed into local state. BlockingQueue adds backpressure and happens-before handoff: many
+      producers put and consumers take, with methods put (blocks when full), offer(timeout) (bounded wait and
+      boolean result), add (throws IllegalStateException when full) and poll. ArrayBlockingQueue has a fixed
+      array and a bounded capacity, predictable memory and cache behavior but a single lock guarding operations;
+      LinkedBlockingQueue allocates linked nodes, uses narrower locking for put/take in the JDK implementation and
+      gives higher throughput for some producer-consumer patterns at higher allocation cost, but its default
+      capacity is Integer.MAX_VALUE, so it can grow until OOM if producers outrun consumers.
+      PriorityBlockingQueue is unbounded (bounded only by memory) and reorders by comparator, not FIFO, with O(log
+      n) operations; a broken comparator or growth can cause unpredictable ordering. DelayQueue holds delayed
+      elements and is unbounded; SynchronousQueue is a zero-capacity handoff where put waits for a matching take,
+      used by cached thread pools to create threads on demand and risky if producers outnumber consumers.
+      Composite check-then-act sequences on a queue are not atomic, and size()/remainingCapacity() are hints for
+      metrics, not coordination; always use queue operations for blocking/backpressure. Graceful shutdown needs a
+      drain strategy (stop producers, poison pills or interruption, drainTo, join consumers) so queued work is not
+      silently lost.
+    realWorld: |
+      An audit event bus stored listeners in a CopyOnWriteArrayList; it was excellent until a dynamic rules feature
+      registered thousands of listeners per minute, causing array-copy GC storms and latency spikes. Replacing it
+      with an immutable snapshot swapped atomically and batched rule updates removed the copy amplification. In
+      another service, a thread pool backed by a default LinkedBlockingQueue accumulated millions of tasks when a
+      downstream slowed; the queue grew until the container was OOM-killed. A bounded ArrayBlockingQueue with
+      explicit rejection and queue-depth metrics exposed overload early and kept memory predictable.
+    practicalExample: |
+      Use a bounded queue and blocking offer to apply backpressure instead of unbounded enqueue:
+      BlockingQueue<Job> queue = new ArrayBlockingQueue<>(500);
+      boolean accepted = queue.offer(job, 100, TimeUnit.MILLISECONDS);
+      if (!accepted) {
+          metrics.increment("queue.rejected");
+          throw new ServiceBusyException();
+      }
+    codeExample: |
+      // Read-mostly registry: fine while writes are rare
+      CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+      listeners.add(listener);
+      for (Listener l : listeners) l.onEvent(event); // snapshot iterator, no CME
+
+      // Do not remove inside the for-each expecting immediate visibility to that iterator;
+      // listener still receives current snapshot. Replacing entries: listeners.remove(listener) copies array.
+
+      // Queue capacity is not a suggestion: default LinkedBlockingQueue is effectively unbounded
+      BlockingQueue<Task> good = new LinkedBlockingQueue<>(10_000);
+      // graceful drain after shutdown:
+      List<Task> remaining = new ArrayList<>();
+      queue.drainTo(remaining);
+    commonMistakes: |
+      Using CopyOnWriteArrayList for frequently mutated or large collections; assuming its iterator reflects
+      removes performed in the same loop; using CopyOnWriteArraySet.contains in a hot path; creating a
+      LinkedBlockingQueue without an explicit capacity; relying on size() for flow control; catching add() failure
+      and ignoring it; using PriorityBlockingQueue when FIFO ordering is required; forgetting that
+      SynchronousQueue requires a concurrent consumer; losing queued tasks during shutdown.
+    interviewerExpectations: |
+      Contrast COW snapshot reads with O(n) copy-on-write costs and name suitable workloads, then compare
+      ArrayBlockingQueue, LinkedBlockingQueue, PriorityBlockingQueue, DelayQueue and SynchronousQueue on
+      boundedness, blocking/offer semantics, ordering and contention. Expect explicit backpressure, queue metrics,
+      rejection handling and shutdown draining in the answer.
+    followUps:
+      - prompt: Why does CopyOnWriteArrayList never throw ConcurrentModificationException?
+        answer: Its iterator traverses a fixed array snapshot captured when the iterator was created. Writes create a new array and publish it to the list, leaving existing snapshots immutable, so the iterator is isolated from later structural changes.
+      - prompt: Why does Executors.newCachedThreadPool use SynchronousQueue, and what is the risk?
+        answer: SynchronousQueue has no storage; a task is handed directly to an idle thread or a new thread is created if none is waiting. That gives fast scaling for bursty short tasks but removes queue-based backpressure, so a burst of blocking or slow tasks can create a very large number of threads and exhaust resources.
+    references:
+      - title: "Java SE 21 API - CopyOnWriteArrayList"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/CopyOnWriteArrayList.html
+      - title: "Java SE 21 API - BlockingQueue"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/BlockingQueue.html
+      - title: "Java SE 21 API - LinkedBlockingQueue"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/concurrent/LinkedBlockingQueue.html
+    related: [concurrent-hashmap-vs-hashmap, threadpool-sizing, threadlocal-leaks-cleanup, collections-fail-fast-and-immutable-views]

@@ -1,8 +1,12 @@
 package com.academy.resource;
 
+import com.academy.resource.ResourceIngestionService.AdminResourceView;
 import com.academy.resource.ResourceIngestionService.IngestResult;
-import com.academy.resource.ResourceIngestionService.ResourceView;
+import com.academy.resource.ResourceIngestionService.JobDetail;
 import com.academy.resource.ResourceIngestionService.JobView;
+import com.academy.resource.ResourceIngestionService.PublishResult;
+import com.academy.resource.ResourceIngestionService.ResourceView;
+import com.academy.resource.ResourceIngestionService.UpdateResourceRequest;
 import com.academy.user.User;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -56,6 +60,65 @@ public class ResourceController {
     @Operation(summary = "Recent resource ingestion jobs")
     public List<JobView> jobs() {
         return service.recentJobs();
+    }
+
+    @GetMapping("/api/admin/resources/jobs/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Get an ingestion job with extracted content and generated draft questions")
+    public JobDetail jobDetail(@PathVariable Long id) {
+        return service.jobDetail(id);
+    }
+
+    @PostMapping("/api/admin/resources/jobs/{id}/retry")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Retry a failed fetch or retry question generation from saved content")
+    public IngestResult retry(@AuthenticationPrincipal User admin, @PathVariable Long id) {
+        return service.retryJob(admin.getId(), id);
+    }
+
+    @PostMapping("/api/admin/resources/jobs/{id}/publish")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Approve the extracted resource and publish generated draft questions")
+    public PublishResult publishJob(@AuthenticationPrincipal User admin, @PathVariable Long id) {
+        return service.publishJob(admin.getId(), id);
+    }
+
+    @DeleteMapping("/api/admin/resources/jobs/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Delete an ingestion job together with its imported resource and generated questions")
+    public void deleteJob(@AuthenticationPrincipal User admin, @PathVariable Long id) {
+        service.deleteJob(admin.getId(), id);
+    }
+
+    @PutMapping("/api/admin/resources/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Edit imported resource metadata or extracted content before publishing")
+    public AdminResourceView updateResource(@AuthenticationPrincipal User admin, @PathVariable Long id,
+                                            @RequestBody UpdateResourceRequest request) {
+        return service.updateResource(admin.getId(), id, request);
+    }
+
+    @PostMapping("/api/admin/resources/{id}/publish")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Approve and publish an imported resource and its draft questions")
+    public PublishResult publishResource(@AuthenticationPrincipal User admin, @PathVariable Long id) {
+        return service.publishResource(admin.getId(), id);
+    }
+
+    @DeleteMapping("/api/admin/resources/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Tag(name = "Admin - Resource Ingestion")
+    @Operation(summary = "Delete an imported resource and its generated draft questions")
+    public void deleteResource(@AuthenticationPrincipal User admin, @PathVariable Long id) {
+        service.deleteResource(admin.getId(), id);
     }
 
     @PostMapping("/api/admin/resources")

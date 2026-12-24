@@ -83,8 +83,8 @@ export default function LoginPage() {
     <AuthShell title="Welcome back" subtitle="Sign in to continue your interview preparation.">
       <form onSubmit={submit} className="space-y-4">
         <div>
-          <label className="label" htmlFor="email">Email</label>
-          <input id="email" type="email" required autoComplete="email" className="input" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <label className="label" htmlFor="email">Email or username</label>
+          <input id="email" type="text" required autoComplete="username" className="input" placeholder="Username or you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
         <div>
           <label className="label" htmlFor="password">Password</label>
@@ -100,9 +100,9 @@ export default function LoginPage() {
       </p>
       <div className="mt-8 rounded-xl border border-slate-200 bg-white p-4 text-xs leading-5 text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-slate-400">
         <p className="mb-1 flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
-          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> Accounts are created via registration
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> Email or admin-created username accounts
         </p>
-        No credentials are bundled in the app. Register with your own email to start from scratch — your progress is saved to PostgreSQL.
+        Sign in with a username and password created by an administrator, or register with your own email. No credentials are bundled in the app; your progress is saved to PostgreSQL.
       </div>
     </AuthShell>
   );

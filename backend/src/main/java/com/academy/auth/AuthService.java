@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.Locale;
+import java.util.Optional;
 
 @Service
 public class AuthService {
@@ -54,6 +55,7 @@ public class AuthService {
         boolean isAdmin = properties.getAdminEmail() != null && !properties.getAdminEmail().isBlank()
                 && properties.getAdminEmail().trim().equalsIgnoreCase(email);
         user.setRole(isAdmin ? "ADMIN" : "USER");
+        user.setActive(true);
         User saved = userRepository.save(user);
         auditService.record(saved.getId(), "USER_REGISTERED", "USER", saved.getId(), saved.getEmail());
         return response(saved);
@@ -61,11 +63,18 @@ public class AuthService {
 
     @Transactional
     public AuthResponse login(LoginRequest request) {
-        String email = normalizeEmail(request.email());
-        User user = userRepository.findByEmailIgnoreCase(email)
-                .orElseThrow(this::invalidCredentials);
+        String identifier = normalizeIdentifier(request.email());
+        Optional<User> found = userRepository.findByEmailIgnoreCase(identifier);
+        if (found.isEmpty()) {
+            found = userRepository.findByUsernameIgnoreCase(identifier);
+        }
+        User user = found.orElseThrow(this::invalidCredentials);
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw invalidCredentials();
+        }
+        if (!user.isActive()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_DISABLED",
+                    "This account has been deactivated. Contact an administrator.");
         }
         auditService.record(user.getId(), "USER_LOGIN", "USER", user.getId(), null);
         return response(user);
@@ -97,11 +106,15 @@ public class AuthService {
     }
 
     private ApiException invalidCredentials() {
-        return new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid email or password");
+        return new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials");
     }
 
     private String normalizeEmail(String email) {
         return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private String normalizeIdentifier(String identifier) {
+        return identifier == null ? "" : identifier.trim().toLowerCase(Locale.ROOT);
     }
 
     private void validatePasswordStrength(String password) {

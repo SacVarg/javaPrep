@@ -204,16 +204,25 @@ public class ContentSeeder implements ApplicationRunner {
                 q.setJavaVersion(text(qn, "javaVersion"));
                 q.setSpringVersion(text(qn, "springVersion"));
                 List<String> tags = listOrEmpty(qn, "tags");
-                q.setTags(tags.isEmpty() ? null : String.join(",", tags));
-                q.setPracticalExample(text(qn, "practicalExample"));
+                if (tags.isEmpty()) {
+                    throw new IllegalStateException("Missing required seed field 'tags' in question " + slug);
+                }
+                q.setTags(String.join(",", tags));
+                q.setPracticalExample(required(qn, "practicalExample"));
                 q.setCodeExample(text(qn, "codeExample"));
-                q.setCommonMistakes(text(qn, "commonMistakes"));
-                q.setInterviewerExpectations(text(qn, "interviewerExpectations"));
+                q.setCommonMistakes(required(qn, "commonMistakes"));
+                q.setInterviewerExpectations(required(qn, "interviewerExpectations"));
+                q.setFrequentlyAsked(qn.path("frequentlyAsked").asBoolean(false));
                 q.setReferencesJson(qn.path("references").isArray() && !qn.path("references").isEmpty()
                         ? json.write(references(qn.path("references"))) : "[]");
+                if (isNew) {
+                    q.setPublicationStatus("PUBLISHED");
+                    q.setCreatedAt(Instant.now());
+                } else if (q.getPublicationStatus() == null) {
+                    q.setPublicationStatus("PUBLISHED");
+                }
                 q.setSortOrder(order++);
                 q.setUpdatedAt(Instant.now());
-                if (isNew) q.setCreatedAt(Instant.now());
                 q = questionRepository.save(q);
 
                 upsertAnswer(q.getId(), AnswerFormat.QUICK, required(qn, "quick"));

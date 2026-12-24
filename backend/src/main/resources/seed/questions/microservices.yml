@@ -1,5 +1,6 @@
 subject: microservices
 questions:
+
   - slug: monolith-vs-microservices-tradeoffs
     topic: decomposition-communication
     title: When should a team choose microservices over a modular monolith, and how do you define service boundaries?
@@ -42,6 +43,18 @@ questions:
     interviewerExpectations: |
       Weigh both architectures honestly, explain boundaries via bounded contexts and data ownership, and discuss
       distributed complexity, consistency and team ownership.
+    followUps:
+      - prompt: "What is a distributed monolith, and what symptoms reveal one?"
+        answer: "A distributed monolith is split into services that still must be changed, tested and deployed together: shared databases or tightly coupled synchronous chains, lock-step releases, chatty calls for one user action and cascading failures. Symptoms include features touching many services and no independent deployability; fix by re-drawing boundaries around data ownership or consolidating services."
+      - prompt: "How do team ownership and Conway's Law influence service boundaries?"
+        answer: "Architecture tends to mirror communication paths, so a service owned by one team with a clear domain and independent deploy pipeline is easier to evolve. Split boundaries where ownership and release cadence differ; avoid services shared by many teams without a clear owner, and use domain ownership explicitly rather than splitting by technical layer."
+    references:
+      - title: "Martin Fowler - Microservices"
+        url: https://martinfowler.com/articles/microservices.html
+      - title: "microservices.io patterns"
+        url: https://microservices.io/patterns/index.html
+    related: [sync-vs-async-service-communication, api-versioning-consumer-contracts, outbox-relay-idempotent-consumers]
+    frequentlyAsked: true
 
   - slug: sync-vs-async-service-communication
     topic: decomposition-communication
@@ -88,7 +101,18 @@ questions:
     interviewerExpectations: |
       Compare coupling, latency, failure modes and consistency; propose hybrid designs; mention outbox,
       idempotency, timeouts and schema evolution.
-    related: [saga-pattern-outbox, kafka-partitions-ordering]
+    related: [monolith-vs-microservices-tradeoffs, saga-pattern-outbox, kafka-partitions-ordering, outbox-relay-idempotent-consumers]
+    followUps:
+      - prompt: "When would you choose gRPC over REST for internal service calls?"
+        answer: "gRPC is attractive for typed, versioned internal contracts over Protobuf, HTTP/2 multiplexing, lower payload overhead and streaming. It needs schema/protobuf tooling and load balancer awareness; public browser-facing APIs usually stay REST/JSON, while internal high-throughput or streaming calls can use gRPC."
+      - prompt: "What operational commitments does returning HTTP 202 Accepted create?"
+        answer: "The client needs a durable way to observe progress (status resource, polling with backoff or webhook), idempotency keys to safely retry submission, persisted workflow state/outbox so accepted work is not lost, timeouts and dead-letter handling, and a clear UX for eventual consistency and failure. Returning 202 without a status/recovery contract just hides a broken synchronous flow."
+    references:
+      - title: "Microservices.io - Messaging"
+        url: https://microservices.io/patterns/communication-style/messaging.html
+      - title: "gRPC core concepts"
+        url: https://grpc.io/docs/what-is-grpc/core-concepts/
+    frequentlyAsked: false
 
   - slug: resilience-timeouts-circuit-breakers
     topic: resilience-patterns
@@ -135,6 +159,18 @@ questions:
     interviewerExpectations: |
       Explain each pattern's purpose and interaction, retry/idempotency rules, fallback design, bulkhead
       isolation and how to test and observe resilience.
+    followUps:
+      - prompt: "How do you set retry budgets and timeout budgets across a multi-hop call chain?"
+        answer: "Derive each hop's timeout from the caller's remaining deadline minus local work, propagate the deadline downward, and fail fast when too little budget remains. Cap retries as a small fraction of traffic (for example 10-20%) with exponential backoff and jitter, retry only transient/idempotent failures, and decide retry ownership once instead of at every layer."
+      - prompt: "What is the difference between a circuit breaker and a bulkhead, and what happens in half-open state?"
+        answer: "A circuit breaker stops calls to a failing dependency to fail fast and allow recovery; a bulkhead limits how many threads/connections a dependency can consume so one slow integration cannot starve others. When a breaker's cool-down expires it enters half-open and permits a few probe calls, closing if they succeed or reopening if they fail."
+    references:
+      - title: "Resilience4j docs"
+        url: https://resilience4j.readme.io/docs/getting-started
+      - title: "AWS Builders Library - Timeouts, retries and backoff"
+        url: https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+    related: [service-mesh-timeouts-retry-budgets, distributed-tracing-context-propagation, api-gateway-service-discovery]
+    frequentlyAsked: false
 
   - slug: saga-pattern-outbox
     topic: distributed-data
@@ -181,6 +217,18 @@ questions:
     interviewerExpectations: |
       Explain choreography vs orchestration, outbox, idempotency, compensations, states and observability, and why
       2PC is usually avoided.
+    followUps:
+      - prompt: "What do you do when a compensating action itself fails?"
+        answer: "Treat compensation as a durable, retryable step: persist saga state, retry with bounded exponential backoff and idempotent compensation endpoints, and after the limit move the saga to NEEDS_ATTENTION with an alert and operator tooling. Do not silently roll back or lose the record; some flows also need forward recovery or manual reconciliation."
+      - prompt: "Why is the transactional outbox safer than publishing to Kafka inside a database transaction?"
+        answer: "The database commit and broker publish are separate systems, so a crash between them can lose or ghost an event. The outbox inserts the event row in the same local transaction as the state change; a relay (or CDC) publishes it at least once and retries, and deterministic event IDs let consumers deduplicate."
+    references:
+      - title: "microservices.io - Saga"
+        url: https://microservices.io/patterns/data/saga.html
+      - title: "microservices.io - Transactional outbox"
+        url: https://microservices.io/patterns/data/transactional-outbox.html
+    related: [outbox-relay-idempotent-consumers, sync-vs-async-service-communication, kafka-delivery-semantics-exactly-once, kafka-schema-compaction-dlq]
+    frequentlyAsked: true
 
   - slug: api-gateway-service-discovery
     topic: discovery-gateway
@@ -231,3 +279,396 @@ questions:
     interviewerExpectations: |
       Separate edge concerns from domain responsibilities, explain Kubernetes/registry discovery, zero-trust
       service checks, stateless scaling and common gateway pitfalls.
+    followUps:
+      - prompt: "Why should downstream services still validate JWTs and authorization when the gateway already did?"
+        answer: "Defense in depth and zero trust: internal callers or misconfigured routes may bypass the gateway, and the gateway may not know domain-level permissions. Services should validate token signature/issuer/audience and enforce resource ownership or scopes for their own operations rather than trusting an upstream header blindly."
+      - prompt: "What are the trade-offs between Kubernetes DNS discovery and a client-side registry such as Eureka or Consul?"
+        answer: "Kubernetes Services/DNS plus readiness probes are built in and scale well, with kube-proxy or a mesh handling load balancing and health. A client-side registry (Eureka/Consul/Spring Cloud LoadBalancer) offers richer client load balancing and cross-platform discovery but adds another moving part, stale registry caches and health-check tuning; pick one primary mechanism and avoid conflicting retry layers."
+    references:
+      - title: "Spring Cloud Gateway"
+        url: https://docs.spring.io/spring-cloud-gateway/reference/
+      - title: "Kubernetes Service"
+        url: https://kubernetes.io/docs/concepts/services-networking/service/
+    related: [resilience-timeouts-circuit-breakers, service-mesh-timeouts-retry-budgets, distributed-tracing-context-propagation]
+    frequentlyAsked: false
+
+  - slug: outbox-relay-idempotent-consumers
+    topic: distributed-data
+    title: How do you build a reliable outbox relay and idempotent Kafka consumers in a Spring Boot service?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x / Spring Kafka"
+    tags: [microservices, outbox, idempotency, kafka, spring]
+    quick: |
+      Commit the business change and an outbox row in one local DB transaction. A relay polls unpublished rows (or CDC
+      reads the WAL), publishes them to Kafka with acks=all and marks them published only after broker acknowledgment.
+      Because publishing is at-least-once, consumers must deduplicate by event ID in the same local transaction as
+      their side effect (unique constraint/processed-events or inbox table) and handle retries, ordering and poison
+      rows without blocking partitions forever.
+    detailed: |
+      The dual-write problem is that writing the DB and publishing to Kafka are two systems; a crash between them loses
+      or invents events. The transactional outbox inserts an outbox row (id, aggregate_id, event_type, partition_key,
+      payload, created_at, attempts, next_attempt_at, published_at) in the same DB transaction. Relay options:
+      polling with SELECT ... FOR UPDATE SKIP LOCKED batches, claiming rows and publishing with acks=all; or Debezium
+      CDC streaming inserts from the WAL via a logical replication slot (lower latency, no poll load, but another
+      connector pipeline and slot retention to monitor). Mark rows sent after the broker ack; on failure increment
+      attempts with exponential backoff and alert on age/lag of oldest unpublished row. A naive SKIP LOCKED relay can
+      reorder events for the same aggregate if several workers claim rows for the same key; partition claiming by
+      hash(aggregate_id), use a sequence/ordering key, or let one partition owner process a key range. Outbox tables
+      grow, so archive or partition/delete published rows after retention. Consumers should write an inbox row with a
+      unique key (consumer_group, event_id) in the same DB transaction as the business update; if the constraint
+      conflicts, skip and commit the offset. Keep dedupe rows at least as long as the replay/retention window, design
+      handlers idempotent where possible, and route permanent failures to a retry topic/DLQ with observability.
+    realWorld: |
+      During a rolling deploy, two outbox relay pods used SKIP LOCKED and published an OrderCreated and OrderCancelled
+      out of order for the same order, while a retry duplicated a payment event. They switched to per-aggregate claim
+      ownership, added a unique processed_events constraint in the payment consumer, and published a dashboard for
+      oldest unpublished outbox age; duplicates stopped affecting balances and relay lag became an SLO.
+    practicalExample: |
+      Relay query claims a small batch with SKIP LOCKED, publishes each record with the aggregate ID as Kafka key,
+      marks published only on success, and schedules retries. Consumer inserts into processed_events and applies the
+      business change in one @Transactional method.
+    codeExample: |
+      -- Claim a batch of unpublished outbox rows without blocking other relays
+      SELECT id, aggregate_id, event_type, payload
+      FROM outbox
+      WHERE published_at IS NULL AND next_attempt_at <= now()
+      ORDER BY id
+      LIMIT 100
+      FOR UPDATE SKIP LOCKED;
+
+      @Transactional
+      public void onOrderCreated(OrderCreated event) {
+          if (!processedEventRepo.insertIfAbsent("payment-consumer", event.eventId())) {
+              return; // duplicate delivery, skip side effect
+          }
+          accountRepository.credit(event.accountId(), event.amount()); // same local tx
+      }
+    commonMistakes: |
+      Publishing directly to Kafka inside or after the DB transaction without an outbox; marking outbox rows sent
+      before broker acknowledgment; using SKIP LOCKED without preserving per-aggregate order; deduplicating only in
+      memory or with a short TTL; letting the outbox table grow without cleanup; retrying poison rows forever in the
+      main consumer; ignoring consumer inbox growth and retention versus replay.
+    interviewerExpectations: |
+      Explain the dual-write failure, outbox write/relay lifecycle, polling vs CDC trade-offs, ordering and batching
+      concerns, at-least-once delivery plus transactional inbox dedupe, retention/cleanup and operational metrics.
+    followUps:
+      - prompt: How do you preserve per-aggregate ordering with a polled outbox and multiple relay instances?
+        answer: >
+          Co-locate ordering with ownership: hash partition outbox rows by aggregate_id and have each relay own a
+          stable partition/key range, or claim rows per aggregate with advisory/row locks so only one worker handles a
+          given aggregate at a time. Order by a monotonic sequence per aggregate and publish with the aggregate ID as
+          Kafka key. A global SKIP LOCKED batch that multiple relays process concurrently can publish later rows first;
+          CDC via Debezium also preserves WAL commit order per database stream, though downstream partitioning still
+          matters.
+      - prompt: When would you use CDC with Debezium instead of polling the outbox table?
+        answer: >
+          CDC is attractive for lower publish latency and less polling load because Debezium tails the WAL through a
+          logical replication slot and routes outbox rows with the outbox event router SMT. Costs include running Kafka
+          Connect/Debezium, schema/DDL changes, monitoring connector lag and replication slot retention (an unconsumed
+          slot can fill the primary disk), and snapshot/restart procedures. Polling is simpler to operate for modest
+          throughput and easier to reason about in a single Spring Boot codebase.
+      - prompt: When would you add CQRS or event sourcing to this flow, and what are the costs?
+        answer: >
+          Use CQRS when read models need different shapes/scales than the write model and can be rebuilt from events;
+          event sourcing fits audit-heavy domains where the event log is the source of truth and temporal queries
+          matter. Costs are eventual consistency in reads, projection rebuilds, event schema evolution, snapshotting,
+          idempotent consumers and much higher operational/debugging complexity. Most CRUD services should keep a normal
+          relational write model plus outbox events rather than adopting event sourcing wholesale.
+    references:
+      - title: "microservices.io - Transactional outbox"
+        url: https://microservices.io/patterns/data/transactional-outbox.html
+      - title: "Debezium - Outbox event router"
+        url: https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html
+      - title: "Spring Kafka reference"
+        url: https://docs.spring.io/spring-kafka/reference/
+    related: [saga-pattern-outbox, kafka-delivery-semantics-exactly-once, kafka-idempotent-producer-transactions, monolith-vs-microservices-tradeoffs]
+    frequentlyAsked: false
+
+  - slug: distributed-tracing-context-propagation
+    topic: resilience-patterns
+    title: How do you propagate trace context across HTTP and Kafka calls, and how do you make distributed tracing useful in production?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CODING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x (Micrometer Tracing)"
+    tags: [microservices, tracing, opentelemetry, observability, micrometer]
+    quick: |
+      Generate a trace ID at the edge and propagate W3C Trace Context (traceparent/tracestate) on every HTTP request,
+      Kafka record header and async handoff. Micrometer Tracing with OpenTelemetry/Brave auto-instruments Spring MVC,
+      WebClient and Kafka, but thread pools, @Async, Reactor and custom clients can drop context unless you wrap them.
+      Put traceId/spanId in logs, sample smartly (head and tail), and keep tags low-cardinality and free of PII.
+    detailed: |
+      W3C Trace Context defines traceparent with version, 128-bit trace ID, 64-bit parent span ID and trace flags
+      (sampled), plus optional vendor tracestate; services create child spans using the incoming parent. Micrometer
+      Tracing bridges to OpenTelemetry or Brave and integrates with Spring Boot observability; HTTP clients and servers
+      propagate headers automatically, and Kafka instrumentation injects trace headers into ProducerRecord and extracts
+      them on the consumer side. Context is stored in ThreadLocal/MDC, so work handed to executors, @Async,
+      CompletableFuture or Reactor needs context capture/propagation (TaskDecorator, ContextSnapshot, Hooks.enableAutomaticContextPropagation).
+      Log correlation via MDC traceId/spanId makes logs joinable with traces and metrics exemplars. Sampling: head-based
+      sampling is cheap but may miss rare error traces; tail-based sampling buffers spans at a collector and keeps
+      errors/slow traces while dropping routine ones. Keep span names stable and low-cardinality; do not put raw user
+      IDs, tokens or unbounded query text in tags/baggage because it causes cardinality cost, leaks and header bloat.
+      Async flows like Kafka connect producer/consumer via trace links or propagated headers rather than one wall-clock
+      parent span, and instrument DB/cache calls to see where time actually goes.
+    realWorld: |
+      Checkout p99 spiked but logs only showed per-service times. After adopting W3C propagation across gateway, HTTP
+      clients and Kafka, one trace showed three retries and a 2-second untraced wait inside an @Async executor; wrapping
+      the executor with a context-propagating TaskDecorator and adding Kafka header instrumentation exposed the real
+      bottleneck. Tail sampling kept 100 percent of error traces without storing every healthy request.
+    practicalExample: |
+      Enable Micrometer Tracing with the OpenTelemetry bridge, log traceId/spanId via MDC, propagate headers
+      automatically through WebClient/RestTemplate and Kafka, wrap custom executors, and tune head/tail sampling at the
+      collector.
+    codeExample: |
+      # W3C traceparent header propagated on HTTP calls and Kafka headers
+      traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+
+      # application.yml (Micrometer Tracing + OTLP export)
+      management:
+        tracing:
+          sampling:
+            probability: 0.1
+        otlp:
+          tracing:
+            endpoint: http://otel-collector:4318/v1/traces
+      logging:
+        pattern:
+          level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
+
+      // Wrap executor tasks so MDC/trace context survives async handoff
+      executor.setTaskDecorator(runnable ->
+          ContextSnapshot.captureAll().wrap(runnable));
+    commonMistakes: |
+      Losing context at @Async/executor/Reactor boundaries; not propagating trace headers through Kafka or custom
+      HTTP clients; recording 100 percent of traces in high volume without tail sampling; putting PII, tokens or
+      unbounded IDs in span tags/baggage; using high-cardinality span names; relying only on logs or only on traces
+      without correlating metrics and logs; ignoring clock skew across hosts when interpreting span durations.
+    interviewerExpectations: |
+      Explain W3C traceparent/span model, framework propagation across HTTP and Kafka, async/context pitfalls,
+      trace-log-metric correlation, sampling trade-offs, tag/baggage hygiene and how to diagnose a slow distributed
+      request with a trace.
+    followUps:
+      - prompt: Why can a trace still be incomplete even with tracing agents enabled?
+        answer: >
+          Context is commonly lost at async boundaries (custom thread pools, @Async, Reactor, scheduled jobs), in
+          non-instrumented clients or Kafka producers/consumers, or when services manually create requests without
+          headers. Head sampling may drop the trace, collectors may sample/drop spans under load, and unsupported
+          protocols or proxies may strip headers. Check span links/headers at each hop, verify sampler and collector
+          limits, and wrap executors explicitly.
+      - prompt: What is the difference between head-based and tail-based sampling, and when do you choose each?
+        answer: >
+          Head-based sampling decides at trace start (for example 10 percent), is cheap and consistent across services,
+          but can miss rare failures because the outcome is unknown. Tail-based sampling collects spans at a collector
+          and keeps traces based on latency/error/attribute policies, improving debugging of rare incidents at the cost
+          of buffering and collector capacity. Many systems combine probabilistic head sampling with tail policies and
+          always sample errors where volume allows.
+      - prompt: What should you avoid putting in trace tags or baggage?
+        answer: >
+          Avoid PII, credentials/tokens, secrets, raw request bodies and unbounded/high-cardinality values in indexed
+          tags or span names; they increase storage cost, can leak data and exceed collector limits. Baggage is
+          propagated to every downstream service and header, so keep it tiny and non-sensitive. Prefer low-cardinality
+          attributes (route template, status code, tenant tier) and put detailed context in logs linked by trace ID.
+    references:
+      - title: "W3C Trace Context"
+        url: https://www.w3.org/TR/trace-context/
+      - title: "Micrometer Tracing reference"
+        url: https://docs.micrometer.io/tracing/reference/index.html
+      - title: "OpenTelemetry - Context propagation"
+        url: https://opentelemetry.io/docs/concepts/context-propagation/
+    related: [resilience-timeouts-circuit-breakers, service-mesh-timeouts-retry-budgets, sync-vs-async-service-communication]
+    frequentlyAsked: false
+
+  - slug: service-mesh-timeouts-retry-budgets
+    topic: resilience-patterns
+    title: How do sidecars, service mesh retries and deadline propagation interact with application-level resilience?
+    difficulty: HARD
+    experienceLevel: LEAD
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x / Istio or Linkerd"
+    tags: [microservices, service-mesh, istio, timeouts, retries, resilience]
+    quick: |
+      A service mesh moves uniform network concerns into sidecars or eBPF proxies: mTLS, traffic shifting, outlier
+      ejection, per-try timeouts and retries. It does not replace application semantics such as idempotency, fallbacks
+      and deadline budgeting. Configure retries in one layer with a retry budget, propagate remaining deadlines, and
+      avoid gateway + mesh + client retries multiplying load during an outage; keep business-aware circuit breakers and
+      fallbacks in code when needed.
+    detailed: |
+      Envoy/Istio/Linkerd sidecars intercept traffic and can apply mutual TLS identities, authorization, retries with
+      perTryTimeout, connection-pool limits, outlier detection and telemetry without changing application code. Benefits
+      are consistent policy across languages and teams, better security defaults and traffic shifting for canaries.
+      Costs are an extra network hop and proxy resource overhead, a second control plane to operate, harder debugging
+      when timeouts/retries are split between app and mesh, and risk of retry amplification. A fixed number of retries
+      is dangerous when a dependency is saturated: each failed request spawns more work. Envoy's retry budget caps
+      retries as a fraction of active/request volume, and retries must only apply to safe/idempotent operations
+      (idempotency keys for POSTs). Timeouts should be per-try and bounded by the overall deadline. Propagate a request
+      deadline header or gRPC deadline so downstream calls see the remaining budget, not a fresh full timeout at every
+      hop; cancel work when the deadline expires. Decide retry ownership explicitly: usually one edge or mesh layer
+      with a small retry budget, plus client-side retries only for idempotent reads where justified. Use the mesh for
+      network-level circuit breaking/outlier ejection and mTLS, while Resilience4j/application code handles
+      business-aware fallbacks, bulkheads around expensive dependencies and validation.
+    realWorld: |
+      During a payments slowdown, the gateway, sidecar mesh and Java client each retried twice, multiplying traffic by
+      roughly nine and turning a degraded dependency into an outage. They removed gateway and client retries, kept one
+      mesh retry policy with a retry budget and per-try timeout, propagated a 2-second overall deadline, and added
+      outlier ejection and mTLS. p99 recovered quickly, and alerts on retry budget exhaustion now fire before saturation.
+    practicalExample: |
+      Set one retry policy at the mesh with a small attempt count/per-try timeout and retry budget, propagate the
+      remaining request deadline as a header, and keep idempotency keys on non-idempotent endpoints. Observe retries,
+      ejections and timeouts as first-class metrics.
+    codeExample: |
+      apiVersion: networking.istio.io/v1beta1
+      kind: VirtualService
+      metadata:
+        name: payments
+      spec:
+        hosts: [payments]
+        http:
+          - timeout: 2s
+            retries:
+              attempts: 2
+              perTryTimeout: 500ms
+              retryOn: connect-failure,refused-stream,unavailable,reset
+            route:
+              - destination:
+                  host: payments
+
+      // Application still owns idempotency, deadline awareness and fallback:
+      // propagate X-Request-Deadline / gRPC deadline, cancel when remaining budget is low,
+      // and use Resilience4j for business-aware fallbacks rather than duplicating retries.
+    commonMistakes: |
+      Retries enabled at every layer causing multiplicative load; retrying non-idempotent POSTs; per-hop timeouts that
+      reset to the full value at each service instead of propagating remaining deadlines; assuming a mesh gives
+      exactly-once or business fallbacks; ignoring sidecar resource/latency overhead; putting all traffic through a
+      single mesh retry layer without monitoring retry budgets; relying on mTLS alone for authorization.
+    interviewerExpectations: |
+      Explain what a sidecar mesh provides versus application resilience, retry amplification and retry budgets, per-try
+      versus overall deadlines and propagation, idempotency constraints, and how to divide responsibility between mesh
+      and code.
+    followUps:
+      - prompt: Why is a retry budget safer than only setting a max retry count?
+        answer: >
+          A fixed max retry count multiplies traffic precisely when a dependency is already struggling: every failing
+          request adds more attempts and delays recovery. A retry budget limits retries to a small ratio of active or
+          recent requests (for example 10-20 percent), so retries shed automatically during widespread failure while
+          still helping with isolated transient errors. Pair it with jitter, per-try timeouts and circuit breaking, and
+          alert when the budget is exhausted.
+      - prompt: How do you propagate a request deadline across services, and why is a per-hop timeout alone insufficient?
+        answer: >
+          Pass the absolute deadline or remaining budget in a header/context (gRPC deadlines, a custom
+          X-Request-Deadline, or context cancellation) and compute each downstream timeout from what remains minus local
+          work. Without propagation, each hop can wait a full timeout, so total latency exceeds the caller's SLA and work
+          continues after the client gave up. If remaining budget is too small, fail fast with 504/DEADLINE_EXCEEDED and
+          cancel background work.
+      - prompt: When would you prefer Resilience4j in the application over sidecar mesh policies?
+        answer: >
+          Use application-level resilience when policies need business context: fallbacks to cached or degraded data,
+          per-method granularity, non-HTTP calls or in-process work, custom bulkheads around thread pools, and tests
+          that run without a cluster. Mesh policies shine for uniform network security (mTLS), traffic shifting,
+          outlier ejection and consistent retry/timeout defaults across languages. Many production systems combine
+          both, with retry ownership assigned to exactly one layer.
+    references:
+      - title: "Istio - Traffic management"
+        url: https://istio.io/latest/docs/concepts/traffic-management/
+      - title: "Envoy - Retry architecture"
+        url: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/retry
+      - title: "Resilience4j docs"
+        url: https://resilience4j.readme.io/docs/getting-started
+    related: [resilience-timeouts-circuit-breakers, distributed-tracing-context-propagation, api-gateway-service-discovery]
+    frequentlyAsked: false
+
+  - slug: api-versioning-consumer-contracts
+    topic: decomposition-communication
+    title: How do you evolve and version service APIs safely, and what role do BFFs and consumer-driven contract tests play?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: SCENARIO
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x / Spring Cloud Contract / Pact"
+    tags: [microservices, api-versioning, bff, contract-testing, rest]
+    quick: |
+      Prefer additive backward-compatible changes and tolerant readers; reserve new versions for truly breaking
+      changes, introduce them alongside the old API (expand and contract), measure usage and deprecate with Sunset
+      headers. Consumer-driven contract tests encode each consumer's expectations and run in the provider's CI so
+      independent deploys cannot silently break clients. A BFF gives a client team a tailored aggregation layer instead
+      of bloating a shared gateway or exposing domain internals.
+    detailed: |
+      Breaking changes include removing/renaming fields, changing types or semantics, adding required request fields,
+      changing status codes or default behavior. Safe evolution favors additive optional fields, defaults, tolerant
+      readers that ignore unknown fields, explicit enums/versioning and deprecation windows. Versioning options: URI
+      path (/v2/orders) is visible and easy to route but spreads versions; media-type or header versioning
+      (Accept: application/vnd.acme.v2+json) keeps URLs stable but is less obvious; query-param versions are easy to
+      forget and cache badly. OpenAPI diffs and lint/breaking-change checks in CI catch accidental breakage; contract
+      tests (Pact broker with can-i-deploy or Spring Cloud Contract producer verification) test consumer expectations
+      against real provider behavior without brittle end-to-end environments. Versioned APIs still need rollout order:
+      expand provider to support both, migrate consumers, watch per-client telemetry, then remove old fields/endpoints
+      after the agreed Sunset date with Deprecation/Sunset headers. A backend-for-frontend (BFF) is a per-client
+      aggregation/adapter service (web, mobile, partner) owned close to the client team; it reduces chatty calls,
+      trims payloads and isolates client-specific evolution from domain services. Risks are duplicated logic across
+      BFFs, extra network hop and deployments, and turning into domain/business logic; keep domain rules and
+      authorization in services, use BFFs for composition and presentation concerns, and avoid making the generic API
+      gateway a god service.
+    realWorld: |
+      A mobile app released months after a backend field rename broke older installs still in the wild. The team
+      restored the old field as deprecated in v1, introduced a v2 representation, added per-client usage metrics and
+      Deprecation/Sunset headers, and added Pact contracts between mobile and provider in CI. Later they introduced a
+      mobile BFF to trim payload and aggregate order details, letting the mobile team evolve its response without
+      forcing changes on the web API.
+    practicalExample: |
+      Version only breaking contracts, use OpenAPI diff/contract verification in CI, deprecate with telemetry and
+      Sunset headers, and introduce a BFF when a client's aggregation/payload needs diverge significantly from core
+      APIs.
+    codeExample: |
+      @GetMapping(value = "/orders/{id}", produces = "application/vnd.acme.v2+json")
+      public OrderV2 getV2(@PathVariable long id) {
+          return orderMapper.toV2(orderService.find(id));
+      }
+
+      // Deprecation response headers for an older version
+      response.setHeader("Deprecation", "true");
+      response.setHeader("Sunset", "Wed, 31 Dec 2026 23:59:59 GMT");
+
+      // Spring Cloud Contract / Pact: verify provider behavior against consumer expectations in CI
+    commonMistakes: |
+      Removing or renaming fields without a version or migration window; exposing JPA entities as API DTOs; breaking
+      tolerant readers by rejecting unknown fields; adding required request fields in place; creating a new version for
+      every additive change; skipping usage telemetry before deprecation; making the gateway/BFF hold domain logic or
+      shared database access; contract tests that assume too much implementation detail and become brittle.
+    interviewerExpectations: |
+      Distinguish additive vs breaking changes, compare versioning styles, explain expand/contract migration and
+      deprecation telemetry/headers, describe consumer-driven contract tests in CI, and justify BFF ownership,
+      benefits and risks.
+    followUps:
+      - prompt: What is a BFF and when should you introduce one instead of adding endpoints to a shared gateway?
+        answer: >
+          A BFF is a client-specific backend that aggregates and adapts domain APIs for one client experience (mobile,
+          web, partner), typically owned by the client team. Introduce it when clients need different payload shapes,
+          aggregation of many calls, or independent release cadence, and when a shared gateway is becoming a god
+          service. It adds a hop, deployment and possible duplicated logic; keep business rules and authorization in
+          domain services and avoid cross-client data coupling.
+      - prompt: How does consumer-driven contract testing prevent breaking changes that schema validation or integration tests miss?
+        answer: >
+          Schema validation checks shape and provider integration tests check the provider against itself, but neither
+          knows what each consumer actually relies on. Contract tests record consumer expectations (fields, statuses,
+          defaults) and verify them against the provider in CI, often with a broker that tracks which versions are
+          compatible (can-i-deploy). This catches semantic/default/status changes before deploy and runs fast with
+          stubs, without assuming every consumer shares the same assumptions.
+      - prompt: How do you deprecate an API version without breaking existing clients?
+        answer: >
+          Instrument usage per client/API key/version, announce a timeline, keep both versions working via
+          expand/contract translation, send Deprecation and Sunset headers and docs/changelog updates, offer migration
+          guides and brownout/test windows, and monitor error/usage metrics. Remove the old version only after traffic
+          is zero or the contractual cutoff passed, with a rollback plan for missed clients.
+    references:
+      - title: "Pact documentation"
+        url: https://docs.pact.io/
+      - title: "Spring Cloud Contract reference"
+        url: https://docs.spring.io/spring-cloud-contract/reference/
+      - title: "RFC 8594 - Sunset HTTP Header"
+        url: https://www.rfc-editor.org/rfc/rfc8594
+    related: [monolith-vs-microservices-tradeoffs, api-gateway-service-discovery, sync-vs-async-service-communication]
+    frequentlyAsked: false

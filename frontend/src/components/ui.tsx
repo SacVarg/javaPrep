@@ -8,6 +8,13 @@ export const DIFFICULTY_STYLES: Record<string, string> = {
   EXPERT: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 ring-1 ring-purple-500/20',
 };
 
+export const DIFFICULTY_LABELS: Record<string, string> = {
+  EASY: 'Basic',
+  MEDIUM: 'Intermediate',
+  HARD: 'Advanced',
+  EXPERT: 'Expert',
+};
+
 export const STATUS_STYLES: Record<string, string> = {
   NOT_STARTED: 'bg-slate-500/10 text-slate-500 dark:text-slate-400',
   LEARNING: 'bg-sky-500/10 text-sky-600 dark:text-sky-400',
@@ -24,7 +31,7 @@ export const STATUS_LABELS: Record<string, string> = {
 
 export function DifficultyBadge({ value }: { value?: string }) {
   if (!value) return null;
-  return <span className={`badge ${DIFFICULTY_STYLES[value] ?? DIFFICULTY_STYLES.MEDIUM}`}>{value}</span>;
+  return <span className={`badge ${DIFFICULTY_STYLES[value] ?? DIFFICULTY_STYLES.MEDIUM}`}>{DIFFICULTY_LABELS[value] ?? value}</span>;
 }
 
 export function StatusBadge({ value }: { value?: string }) {

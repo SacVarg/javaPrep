@@ -33,7 +33,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             String token = header.substring(7).trim();
             try {
                 Long userId = jwtService.parseUserId(token);
-                userRepository.findById(userId).ifPresent(user -> authenticate(user, request));
+                userRepository.findById(userId).filter(User::isActive).ifPresent(user -> authenticate(user, request));
             } catch (JwtException | IllegalArgumentException ex) {
                 SecurityContextHolder.clearContext();
             }

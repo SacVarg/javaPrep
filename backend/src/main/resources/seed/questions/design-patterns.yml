@@ -41,6 +41,13 @@ questions:
     references:
       - title: "Effective Java - Creating and destroying objects"
         url: https://www.oracle.com/java/technologies/effective-java-third-edition.html
+    followUps:
+      - prompt: "Why is double-checked locking broken without volatile?"
+        answer: "The JVM can reorder publishing the reference with constructor completion; another thread may see a non-null partially constructed object. volatile adds the happens-before edge. Prefer enum or holder idiom."
+      - prompt: "When is a Spring singleton not actually unique?"
+        answer: "Singleton scope means one instance per ApplicationContext, not per JVM or cluster. Multiple contexts or service instances each have their own; use database constraints or distributed coordination for cluster-wide uniqueness."
+    related: [factory-vs-abstract-factory, spring-bean-lifecycle-scopes, volatile-vs-synchronized, builder-pattern-immutable-objects]
+    frequentlyAsked: true
 
   - slug: factory-vs-abstract-factory
     topic: creational
@@ -86,6 +93,13 @@ questions:
     interviewerExpectations: |
       Contrast single-product creation vs product families, show a modern DI/registry alternative, and discuss
       trade-offs of indirection.
+    followUps:
+      - prompt: "How do you avoid a registry map failing silently for unknown or duplicate beans?"
+        answer: "Build the map from injected implementations, detect duplicate keys at startup and throw; fail fast for duplicate registrations. For lookups return Optional or throw a domain exception instead of null."
+      - prompt: "How does a domain factory differ from the Spring ApplicationContext?"
+        answer: "The context is a container of configured beans; a domain factory selects among implementations by runtime business key. Do not expose ApplicationContext as a service locator; inject only the needed registry/factory."
+    related: [singleton-best-way-java, strategy-pattern-replace-ifs, adapter-vs-facade-legacy-integration, spring-bean-lifecycle-scopes]
+    frequentlyAsked: false
 
   - slug: decorator-vs-proxy-pattern
     topic: structural
@@ -130,6 +144,13 @@ questions:
     interviewerExpectations: |
       Explain same-interface wrapping, intent difference, composition vs control, and mention Java dynamic proxies
       for cross-cutting concerns.
+    followUps:
+      - prompt: "How can decorator ordering create subtle production bugs?"
+        answer: "Each decorator wraps the previous one; caching outside retry/security can cache failures or skip audits. Define explicit composition order and test exceptions, identity/equality and metrics cardinality."
+      - prompt: "Why do Spring AOP proxies break assumptions in this pattern?"
+        answer: "JDK proxies implement interfaces, CGLIB subclasses the class; self-invocation bypasses the proxy and final/private methods cannot be advised. Depend on interfaces, inject the proxy and watch equals/field access."
+    related: [jdk-proxy-vs-cglib, adapter-vs-facade-legacy-integration, strategy-pattern-replace-ifs, transactional-proxy-self-invocation]
+    frequentlyAsked: false
 
   - slug: strategy-pattern-replace-ifs
     topic: behavioral
@@ -172,6 +193,13 @@ questions:
     interviewerExpectations: |
       Show refactoring from branching to polymorphism, discuss registry/DI selection, and weigh against sealed
       switch exhaustiveness.
+    followUps:
+      - prompt: "When should you keep an if/else or switch instead of Strategy?"
+        answer: "For a small, stable closed set with trivial branches, especially sealed types with exhaustive pattern matching. Introduce Strategy when variants are injected/configured, change often or hold substantial logic."
+      - prompt: "How do you avoid null/default strategy surprises?"
+        answer: "Validate keys at startup or return a clear 4xx/domain error for unknown strategies. Use an explicit no-op/null-object strategy only when intentional and cover it with tests."
+    related: [factory-vs-abstract-factory, open-closed-pragmatic, template-method-vs-chain-of-responsibility, spring-bean-lifecycle-scopes]
+    frequentlyAsked: true
 
   - slug: open-closed-pragmatic
     topic: architecture-principles
@@ -215,3 +243,277 @@ questions:
     interviewerExpectations: |
       Explain extension via abstractions and dependency direction, give a concrete Java/Spring example, and discuss
       the trade-off with speculative abstraction and YAGNI.
+    followUps:
+      - prompt: "How does dependency inversion relate to OCP in a Spring service?"
+        answer: "High-level policy defines the interface it needs and Spring injects implementations, so new providers extend behavior without editing the service. Keep abstractions only at boundaries where variation exists."
+      - prompt: "What signs show OCP is being over-applied?"
+        answer: "Single-implementation interfaces everywhere, factories with no variants, excessive indirection and abstractions created before a real second variation. Prefer concrete code until change demands extension points."
+    related: [strategy-pattern-replace-ifs, factory-vs-abstract-factory, adapter-vs-facade-legacy-integration, interface-default-methods-diamond]
+    frequentlyAsked: false
+
+  - slug: builder-pattern-immutable-objects
+    topic: creational
+    title: "How does the Builder pattern solve telescoping constructors and validation, and what are Lombok @Builder pitfalls?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [design-patterns, builder, immutability, creational]
+    quick: |
+      Builder separates construction from representation, replaces telescoping constructors and optional-parameter
+      confusion, validates invariants in build(), and supports immutable objects. Use it for many optional fields or
+      complex construction; use constructors/factories for few required fields and plain records for simple data.
+    detailed: |
+      A staged or fluent builder exposes only valid next steps, accepts required fields through a static factory or
+      constructor, and validates cross-field invariants before returning an immutable object. Records already give
+      concise immutable carriers and compact-constructor validation; a builder is worthwhile when there are many
+      optional fields or construction steps. Lombok @Builder pitfalls: it generates an all-args constructor that can
+      bypass validation, defaults do not apply unless @Builder.Default is used, required vs optional fields are not
+      enforced, and frameworks like Jackson need extra annotations or constructor binding. Explicit small builders or
+      static factories keep invariants visible and testable; keep builders short-lived and return immutable snapshots.
+    realWorld: |
+      A payment request had fourteen optional fields and several overloaded constructors, so callers mixed up
+      arguments. A builder requiring merchantId and amount with validation in build() removed ambiguity. When Lombok
+      @Builder let callers omit the idempotency key and caused duplicate charges, the team introduced a static
+      builder(merchantId, amount) factory that enforced required fields and validated currency.
+    practicalExample: |
+      Use a static builder(merchantId, amount) factory for required fields, fluent methods for optional fields, and
+      validate positive amounts and currency in build() before returning an immutable record.
+    codeExample: |
+      record PaymentRequest(String merchantId, BigDecimal amount, Currency currency, Optional<String> idempotencyKey) {
+          static Builder builder(String merchantId, BigDecimal amount) { return new Builder(merchantId, amount); }
+          static final class Builder {
+              private final String merchantId; private final BigDecimal amount;
+              private Currency currency = Currency.USD; private String idempotencyKey;
+              private Builder(String merchantId, BigDecimal amount) { this.merchantId = merchantId; this.amount = amount; }
+              Builder currency(Currency c) { this.currency = Objects.requireNonNull(c); return this; }
+              Builder idempotencyKey(String k) { this.idempotencyKey = k; return this; }
+              PaymentRequest build() {
+                  if (amount.signum() <= 0) throw new IllegalArgumentException("amount must be positive");
+                  return new PaymentRequest(merchantId, amount, currency, Optional.ofNullable(idempotencyKey));
+              }
+          }
+      }
+    commonMistakes: |
+      Letting Lombok @Builder allow missing required fields or bypass validation; sharing a mutable builder across
+      requests; mutating built objects or exposing mutable collections; using a builder for a two-field value object;
+      forgetting @Builder.Default or Jackson/serialization compatibility.
+    interviewerExpectations: |
+      Explain construction vs representation, validation and immutability, when a record or factory is simpler, and
+      Lombok/Jackson pitfalls around required fields and defaults.
+    followUps:
+      - prompt: "How do you enforce required fields with Lombok @Builder while keeping validation?"
+        answer: "Use a static builder(required...) factory or explicit builder methods, and validate cross-field invariants in the constructor/build method. Lombok's generated all-args constructor does not distinguish required from optional, so encoding that in an explicit builder is clearer."
+      - prompt: "Why can a shared mutable builder cause concurrency bugs in a singleton service?"
+        answer: "Reusing one builder across requests lets fields overwrite each other and built objects may share mutable collections. Builders are normally short-lived and not thread-safe; create a fresh builder per construction and return immutable snapshots."
+    references:
+      - title: "Effective Java - Creating and Destroying Objects"
+        url: https://www.oracle.com/java/technologies/effective-java-third-edition.html
+      - title: "Project Lombok - @Builder"
+        url: https://projectlombok.org/features/Builder
+    related: [singleton-best-way-java, factory-vs-abstract-factory, open-closed-pragmatic, java-equals-hashcode-contract]
+    frequentlyAsked: false
+  - slug: adapter-vs-facade-legacy-integration
+    topic: structural
+    title: "Adapter vs Facade: how do you integrate a legacy SDK or messy subsystem safely?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: SCENARIO
+    javaVersion: "Java 17+"
+    tags: [design-patterns, adapter, facade, structural, integration]
+    quick: |
+      Adapter converts one interface into another expected by clients, typically wrapping one legacy/vendor API;
+      Facade provides a simpler unified interface over a complex subsystem. In integration an adapter acts as an
+      anti-corruption layer isolating vendor types and errors, while a facade exposes coarse use-case operations
+      coordinating several components. Use both deliberately and keep vendor details out of the domain.
+    detailed: |
+      An adapter implements a domain port and delegates to a vendor/legacy client, translating types, exceptions,
+      pagination, auth and timeouts; this keeps SDK classes and annotations out of the domain and makes providers
+      swappable. A facade simplifies a workflow or subsystem behind cohesive use-case methods such as checkout,
+      hiding ordering and transaction boundaries without turning into a god class. Anti-corruption layers protect
+      the domain from legacy models and prevent leaky abstractions. Trade-offs: mapping code and an extra layer can
+      become boilerplate or hide important semantics; define clear error taxonomy, idempotency and retry ownership.
+      In Spring, adapters are usually @Component beans injecting the vendor client, while facades orchestrate
+      transactional use cases. Test the translation and contract, not only delegation.
+    realWorld: |
+      A legacy SOAP billing SDK leaked XML types and soap faults into controllers. A BillingPort plus
+      LegacyBillingAdapter translated responses and faults into domain errors, while a thin BillingFacade coordinated
+      invoice and payment creation transactionally. When a second provider arrived, swapping the adapter was
+      configuration-level and the domain stayed unchanged.
+    practicalExample: |
+      Define BillingPort in the domain, implement LegacyBillingAdapter around the SOAP client, and expose a small
+      BillingFacade for controllers that orchestrates invoice and payment use cases.
+    codeExample: |
+      public interface BillingPort {
+          PaymentReceipt charge(String customerId, Money amount);
+      }
+      @Component
+      class LegacyBillingAdapter implements BillingPort {
+          private final LegacyBillingSoapClient client;
+          @Override public PaymentReceipt charge(String customerId, Money amount) {
+              try {
+                  var r = client.charge(customerId, amount.amount(), amount.currency().name());
+                  return new PaymentReceipt(r.transactionId(), Instant.parse(r.timestamp()));
+              } catch (LegacySoapFault fault) {
+                  if (fault.code() == 51) throw new InsufficientFundsException(customerId);
+                  throw new PaymentProviderException("legacy billing failed", fault);
+              }
+          }
+      }
+    commonMistakes: |
+      Exposing vendor SDK types or exceptions to controllers/domain; putting business rules inside an adapter;
+      creating a facade that merely wraps one class; swallowing retryable errors; untested mapping; confusing the
+      intent of adapter (interface translation) with facade (subsystem simplification).
+    interviewerExpectations: |
+      Distinguish intent and scope, describe anti-corruption/ports-adapters isolation and mapping, discuss
+      retry/idempotency ownership, and explain trade-offs of extra indirection and god-facade risk.
+    followUps:
+      - prompt: "How do you prevent vendor SDK retries and adapter retries from multiplying?"
+        answer: "Decide retry ownership in one layer, use idempotency keys, and disable or bound the other layer's retries. Add timeouts, backoff with jitter and circuit breaking, and ensure duplicate attempts are safe at the provider."
+      - prompt: "When does a facade become an anti-pattern?"
+        answer: "When it grows into a god class mixing unrelated use cases, hides transaction boundaries, duplicates domain logic or becomes the only class that knows everything. Keep facades small and cohesive, delegating domain rules to domain services."
+    references:
+      - title: "Refactoring Guru - Adapter Pattern"
+        url: https://refactoring.guru/design-patterns/adapter
+      - title: "Refactoring Guru - Facade Pattern"
+        url: https://refactoring.guru/design-patterns/facade
+    related: [decorator-vs-proxy-pattern, strategy-pattern-replace-ifs, open-closed-pragmatic, resilience-timeouts-circuit-breakers]
+    frequentlyAsked: false
+  - slug: observer-pattern-spring-application-events
+    topic: behavioral
+    title: "How do Observer and Spring application events work, and what breaks with async or transactional listeners?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [design-patterns, observer, spring-events, transactions, async]
+    quick: |
+      Observer publishes state changes to decoupled subscribers. Spring's ApplicationEventPublisher delivers to
+      @EventListener methods synchronously by default; @TransactionalEventListener binds to transaction phases and
+      @Async offloads to another thread. In-process events are not durable: crashes lose them, async failures do not
+      roll back the publisher, and ordering is not guaranteed, so critical side effects need an outbox/broker.
+    detailed: |
+      Spring events decouple modules: publishEvent runs listeners in the caller thread unless @Async is used.
+      @TransactionalEventListener runs at BEFORE_COMMIT, AFTER_COMMIT, AFTER_ROLLBACK or AFTER_COMPLETION and
+      requires an active transaction unless fallbackExecution=true. Publish inside the transaction so the event
+      participates in commit semantics, but remember AFTER_COMMIT listeners run after commit and cannot roll back the
+      business transaction. Async listeners lose transaction and persistence-context context: pass IDs/DTOs, not lazy
+      entities, and configure a bounded executor with rejection and error handling. Synchronous listener exceptions
+      propagate through publishEvent and can mark the transaction rollback-only. Listener ordering via @Order is not
+      a durability guarantee, and duplicate deliveries from retries require idempotency. For reliable external
+      integration or cross-service side effects use a transactional outbox table plus a relay/publisher to Kafka or
+      another broker, rather than relying on in-process event delivery.
+    realWorld: |
+      An order service sent confirmation emails from an AFTER_COMMIT listener on the request thread; slow SMTP made
+      checkout time out. Moving to an async listener with a bounded executor helped latency, but crashes still lost
+      emails. The team added an outbox row written in the same transaction and an idempotent relay, which survived
+      restarts and retries.
+    practicalExample: |
+      Publish a domain event inside @Transactional, handle fast in-process side effects with
+      @TransactionalEventListener(AFTER_COMMIT), and write an outbox row for external delivery so retries are safe.
+    codeExample: |
+      record OrderPlaced(long orderId) {}
+      @Service
+      class OrderService {
+          private final OrderRepository repo; private final ApplicationEventPublisher events;
+          @Transactional
+          public void place(Order order) {
+              repo.save(order);
+              events.publishEvent(new OrderPlaced(order.getId()));
+          }
+      }
+      @Component
+      class OrderPlacedListener {
+          @Async
+          @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+          void on(OrderPlaced event) { receiptMailer.send(event.orderId()); }
+      }
+    commonMistakes: |
+      Assuming in-process events are durable across restarts or services; sharing a lazy entity with an async
+      listener; ignoring listener exceptions/executor rejections; sending external messages before commit; relying
+      on listener ordering; logging sensitive event payloads; publishing events outside a transaction with
+      @TransactionalEventListener and no fallback.
+    interviewerExpectations: |
+      Explain observer decoupling, Spring event publication and listener phases, transaction/async context loss,
+      failure modes, and when an outbox/message broker is required instead of local events.
+    followUps:
+      - prompt: "Why can a synchronous @EventListener roll back the publisher's transaction, and how do you avoid it?"
+        answer: "A runtime exception thrown by the listener propagates out of publishEvent inside the publisher's transaction and marks it rollback-only. Use @TransactionalEventListener(AFTER_COMMIT) for side effects and isolate failures through the outbox/broker pattern."
+      - prompt: "What changes when @Async is combined with @TransactionalEventListener?"
+        answer: "The listener runs on another thread after the transaction callback triggers, so it no longer shares the transaction or persistence context. Pass IDs/DTOs, configure executor rejection and error handling, and expect no rollback on listener failure."
+    references:
+      - title: "Spring Framework - Event Listeners"
+        url: https://docs.spring.io/spring-framework/reference/context/event-listener.html
+      - title: "Spring Framework - Transaction-bound Events"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html
+    related: [strategy-pattern-replace-ifs, template-method-vs-chain-of-responsibility, saga-pattern-outbox, spring-transaction-propagation]
+    frequentlyAsked: false
+  - slug: template-method-vs-chain-of-responsibility
+    topic: behavioral
+    title: "Template Method vs Chain of Responsibility: how do you choose, and how do Spring filters embody chains?"
+    difficulty: EXPERT
+    experienceLevel: LEAD
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [design-patterns, template-method, chain-of-responsibility, spring]
+    quick: |
+      Template Method defines a fixed algorithm skeleton with overridable steps; Chain of Responsibility passes a
+      request through ordered handlers until one handles, aborts or all pass. Use Template Method for invariant
+      workflows with variable steps, and Chain for composable middleware such as servlet filters, security filter
+      chains and interceptors. Prefer composition/callbacks over deep inheritance for template logic, and make chain
+      ordering and short-circuit rules explicit.
+    detailed: |
+      Template Method centralizes ordering and invariants in a base class (validate -> transform -> persist) while
+      subclasses override hooks. It is simple but couples variants through inheritance and can become fragile when
+      hooks multiply; modern Java often replaces it with functional callbacks or explicit pipeline stages. Chain of
+      Responsibility can use linked successors or an ordered List<Handler>; handlers independently decide to handle,
+      enrich, short-circuit or delegate. Spring Security's FilterChainProxy iterates filters, servlet Filter chains
+      wrap requests, and HandlerInterceptors form an ordered execution chain. Key concerns: explicit ordering via
+      @Order/Ordered, short-circuit semantics, error propagation, mutable context/request state, observability per
+      stage and avoiding a god pipeline where thirty handlers hide business flow. Compare with Decorator (all
+      wrappers contribute to same contract) and Strategy (one algorithm selected). Test stage ordering and
+      short-circuit cases; prefer small cohesive handlers and explicit pipeline composition.
+    realWorld: |
+      A document import grew into six abstract base classes with fragile template-method overrides. The team
+      refactored to an ordered ImportStage chain with a typed context, visible stage metrics and early-abort rules,
+      making individual stages unit-testable and reordering safe. Spring Security filters showed the same chain
+      model in production, including why CORS must run before authentication.
+    practicalExample: |
+      Model an import pipeline as ordered ImportStage beans injected as List<ImportStage>, stop on ctx.isFailed(),
+      and instrument each stage instead of deep inheritance.
+    codeExample: |
+      interface ImportStage { void execute(ImportContext ctx); }
+      @Component
+      class ImportPipeline {
+          private final List<ImportStage> stages; // injected in @Order order
+          ImportPipeline(List<ImportStage> stages) { this.stages = List.copyOf(stages); }
+          void run(ImportContext ctx) {
+              for (var stage : stages) {
+                  if (ctx.isFailed()) return;
+                  stage.execute(ctx);
+              }
+          }
+      }
+    commonMistakes: |
+      Deep inheritance template methods with fragile hooks; chains with hidden ordering or shared mutable state;
+      using a chain when one strategy suffices; swallowing abort/error conditions; untested short-circuit/order;
+      turning a pipeline into an unreadable god chain.
+    interviewerExpectations: |
+      Contrast control flow and intent, cite Spring filter/interceptor chains and template examples, discuss
+      inheritance vs composition, and address ordering, short-circuit, observability and anti-pattern risks.
+    followUps:
+      - prompt: "How is Chain of Responsibility different from Decorator when both wrap calls?"
+        answer: "A chain forwards a request until a handler processes or aborts it, and handlers may not call the next one; decorators each contribute behavior around the same contract and normally delegate. Chain focuses on handling/routing, decorator on composing behavior."
+      - prompt: "How do you make handler order explicit and testable in Spring?"
+        answer: "Register order with @Order/Ordered or explicit list configuration, validate uniqueness at startup, inject the ordered List and test short-circuit/order behavior. Avoid relying on classpath scan discovery order or shared mutable context."
+    references:
+      - title: "Refactoring Guru - Chain of Responsibility"
+        url: https://refactoring.guru/design-patterns/chain-of-responsibility
+      - title: "Refactoring Guru - Template Method"
+        url: https://refactoring.guru/design-patterns/template-method
+      - title: "Spring Framework - Filters"
+        url: https://docs.spring.io/spring-framework/reference/web/webmvc/filters.html
+    related: [strategy-pattern-replace-ifs, decorator-vs-proxy-pattern, observer-pattern-spring-application-events, dispatcherservlet-request-flow]
+    frequentlyAsked: false

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Bookmark, BookOpen, Filter, Search, X } from 'lucide-react';
+import { Bookmark, BookOpen, Filter, Flame, Search, Star, X } from 'lucide-react';
 import { api } from '../services/api';
-import type { PageResponse, QuestionSummary, SubjectSummary } from '../types/api';
-import { DifficultyBadge, EmptyState, ErrorState, Loading, PageHeader, StatusBadge, Tag, Tabs } from '../components/ui';
+import type { PageResponse, QuestionSummary, SubjectDetail, SubjectSummary } from '../types/api';
+import { DifficultyBadge, EmptyState, ErrorState, Loading, PageHeader, StatusBadge, Tag } from '../components/ui';
 
-const DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD', 'EXPERT'];
+const DIFFICULTY_OPTIONS = [
+  { value: 'EASY', label: 'Basic' },
+  { value: 'MEDIUM', label: 'Intermediate' },
+  { value: 'HARD', label: 'Advanced' },
+  { value: 'EXPERT', label: 'Expert' },
+];
 const LEVELS = ['JUNIOR', 'MID', 'SENIOR', 'LEAD', 'ARCHITECT'];
 const TYPES = ['CONCEPTUAL', 'SCENARIO', 'CODING', 'ARCHITECTURE', 'TROUBLESHOOTING'];
 const STATUSES = ['NOT_STARTED', 'LEARNING', 'NEEDS_REVISION', 'MASTERED'];
@@ -18,10 +23,11 @@ export function QuestionRow({ q, onBookmark }: { q: QuestionSummary; onBookmark?
         <div className="mb-1.5 flex flex-wrap items-center gap-2">
           <DifficultyBadge value={q.difficulty} />
           <StatusBadge value={q.status} />
+          {q.frequentlyAsked && <span className="badge bg-rose-500/10 text-rose-600"><Flame className="h-3 w-3" /> Frequently asked</span>}
           <span className="text-[11px] font-medium text-slate-400">{q.questionType}</span>
           <span className="text-[11px] font-medium text-slate-400">· {q.experienceLevel}</span>
         </div>
-        <Link to={`/questions/${q.id}`} className="block text-sm font-semibold leading-6 hover:text-indigo-600 dark:hover:text-indigo-300 sm:text-[15px]">
+        <Link to={`/questions/${q.slug}`} className="block text-sm font-semibold leading-6 hover:text-indigo-600 dark:hover:text-indigo-300 sm:text-[15px]">
           {q.title}
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -62,6 +68,8 @@ export default function QuestionsPage() {
   const type = params.get('type') ?? '';
   const status = params.get('status') ?? '';
   const bookmarked = params.get('bookmarked') ?? '';
+  const frequentlyAsked = params.get('frequentlyAsked') ?? '';
+  const scenario = params.get('scenario') ?? '';
   const sort = params.get('sort') ?? 'order';
   const topicId = params.get('topicId') ?? '';
   const subtopicId = params.get('subtopicId') ?? '';
@@ -76,11 +84,20 @@ export default function QuestionsPage() {
     queryFn: () => api<SubjectSummary[]>('/api/subjects'),
   });
 
+  const { data: subjectDetail } = useQuery({
+    queryKey: ['subject', subject],
+    queryFn: () => api<SubjectDetail>(`/api/subjects/${subject}`),
+    enabled: !!subject,
+  });
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['questions', params.toString()],
     queryFn: () =>
       api<PageResponse<QuestionSummary>>('/api/questions', {
-        params: { page, size: 20, subject, difficulty, experienceLevel, type, status, bookmarked, search, sort, topicId, subtopicId },
+        params: {
+          page, size: 20, subject, difficulty, experienceLevel, type, status, bookmarked,
+          frequentlyAsked, scenario, search, sort, topicId, subtopicId,
+        },
       }),
   });
 
@@ -100,14 +117,15 @@ export default function QuestionsPage() {
     setSearchInput('');
   };
 
-  const activeFilterCount = [difficulty, experienceLevel, type, status, bookmarked, topicId, search].filter(Boolean).length;
+  const activeFilterCount = [difficulty, experienceLevel, type, status, bookmarked, frequentlyAsked, scenario, topicId, subtopicId, search].filter(Boolean).length;
+  const selectedTopic = subjectDetail?.topics.find((t) => String(t.id) === topicId);
 
   return (
     <div>
       <PageHeader
-        eyebrow="Practice"
+        eyebrow="Read & Practice"
         title="Question Bank"
-        subtitle="Interview questions with quick, detailed and real-world answers, follow-ups and references."
+        subtitle="Read interview-ready answers with detailed explanations, real-world examples, code, pitfalls and follow-ups. Filter by difficulty, frequently asked or scenario-based questions."
         actions={
           <button onClick={() => setShowFilters((v) => !v)} className="btn-secondary lg:hidden">
             <Filter className="h-4 w-4" /> Filters {activeFilterCount > 0 && `(${activeFilterCount})`}
@@ -134,10 +152,32 @@ export default function QuestionsPage() {
         </form>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select value={subject} onChange={(e) => { const n = new URLSearchParams(params); if (e.target.value) n.set('subject', e.target.value); else n.delete('subject'); n.delete('topicId'); n.delete('subtopicId'); n.delete('page'); setParams(n); }} className="input w-auto min-w-[180px] py-2 text-xs">
+          <select value={subject} onChange={(e) => {
+            const n = new URLSearchParams(params);
+            if (e.target.value) n.set('subject', e.target.value); else n.delete('subject');
+            n.delete('topicId'); n.delete('subtopicId'); n.delete('page');
+            setParams(n);
+          }} className="input w-auto min-w-[180px] py-2 text-xs">
             <option value="">All subjects</option>
             {subjects.map((s) => <option key={s.slug} value={s.slug}>{s.title}</option>)}
           </select>
+          {subjectDetail && (
+            <select value={topicId} onChange={(e) => {
+              const n = new URLSearchParams(params);
+              if (e.target.value) n.set('topicId', e.target.value); else n.delete('topicId');
+              n.delete('subtopicId'); n.delete('page');
+              setParams(n);
+            }} className="input w-auto py-2 text-xs">
+              <option value="">All topics</option>
+              {subjectDetail.topics.map((t) => <option key={t.id} value={t.id}>{t.title} ({t.questionCount})</option>)}
+            </select>
+          )}
+          {selectedTopic && selectedTopic.subtopics.length > 0 && (
+            <select value={subtopicId} onChange={(e) => update('subtopicId', e.target.value)} className="input w-auto py-2 text-xs">
+              <option value="">All subtopics</option>
+              {selectedTopic.subtopics.map((s) => <option key={s.id} value={s.id}>{s.title} ({s.questionCount ?? 0})</option>)}
+            </select>
+          )}
           <select value={sort} onChange={(e) => update('sort', e.target.value)} className="input w-auto py-2 text-xs">
             <option value="order">Curriculum order</option>
             <option value="difficulty">Difficulty</option>
@@ -151,28 +191,59 @@ export default function QuestionsPage() {
           <span className="ml-auto text-xs text-slate-500">{data ? `${data.totalElements} questions` : ''}</span>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          {DIFFICULTY_OPTIONS.map((d) => (
+            <button
+              key={d.value}
+              onClick={() => update('difficulty', difficulty === d.value ? '' : d.value)}
+              className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                difficulty === d.value
+                  ? 'border-indigo-400 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
+                  : 'border-slate-200 text-slate-500 hover:border-indigo-300 dark:border-white/10 dark:text-slate-300'
+              }`}
+            >
+              {d.label}
+            </button>
+          ))}
+          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-white/10" />
+          <button
+            onClick={() => update('frequentlyAsked', frequentlyAsked ? '' : 'true')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              frequentlyAsked ? 'border-rose-400 bg-rose-500/10 text-rose-600' : 'border-slate-200 text-slate-500 hover:border-rose-300 dark:border-white/10 dark:text-slate-300'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" /> Frequently asked
+          </button>
+          <button
+            onClick={() => update('scenario', scenario ? '' : 'true')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              scenario ? 'border-violet-400 bg-violet-500/10 text-violet-600' : 'border-slate-200 text-slate-500 hover:border-violet-300 dark:border-white/10 dark:text-slate-300'
+            }`}
+          >
+            <Star className="h-3.5 w-3.5" /> Scenario-based
+          </button>
+          <button
+            onClick={() => update('bookmarked', bookmarked ? '' : 'true')}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              bookmarked ? 'border-amber-400 bg-amber-500/10 text-amber-600' : 'border-slate-200 text-slate-500 hover:border-amber-300 dark:border-white/10 dark:text-slate-300'
+            }`}
+          >
+            <Bookmark className="h-3.5 w-3.5" fill={bookmarked ? 'currentColor' : 'none'} /> Bookmarked
+          </button>
+        </div>
+
         {showFilters && (
           <div className="card grid gap-3 p-4 sm:grid-cols-2 lg:hidden">
-            <FilterSelect label="Difficulty" value={difficulty} onChange={(v) => update('difficulty', v)} options={DIFFICULTIES} />
             <FilterSelect label="Experience" value={experienceLevel} onChange={(v) => update('experienceLevel', v)} options={LEVELS} />
             <FilterSelect label="Type" value={type} onChange={(v) => update('type', v)} options={TYPES} />
             <FilterSelect label="Status" value={status} onChange={(v) => update('status', v)} options={STATUSES} />
           </div>
         )}
 
-        <div className="hidden flex-wrap gap-2 lg:flex">
-          <FilterSelect label="Difficulty" value={difficulty} onChange={(v) => update('difficulty', v)} options={DIFFICULTIES} compact />
+        <div className="hidden flex-wrap gap-4 lg:flex">
           <FilterSelect label="Experience" value={experienceLevel} onChange={(v) => update('experienceLevel', v)} options={LEVELS} compact />
           <FilterSelect label="Type" value={type} onChange={(v) => update('type', v)} options={TYPES} compact />
           <FilterSelect label="Status" value={status} onChange={(v) => update('status', v)} options={STATUSES} compact />
-          <button
-            onClick={() => update('bookmarked', bookmarked ? '' : 'true')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-              bookmarked ? 'border-amber-400 bg-amber-500/10 text-amber-600' : 'border-slate-200 text-slate-500 hover:border-amber-300 dark:border-white/10 dark:text-slate-300'
-            }`}
-          >
-            <Bookmark className="h-3.5 w-3.5" fill={bookmarked ? 'currentColor' : 'none'} /> Bookmarked
-          </button>
         </div>
       </div>
 

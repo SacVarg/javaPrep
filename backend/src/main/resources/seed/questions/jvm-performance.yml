@@ -42,9 +42,12 @@ questions:
     followUps:
       - prompt: "What is the difference between StackOverflowError and OutOfMemoryError: unable to create native thread?"
         answer: StackOverflowError means one thread's stack ran out of frames, usually deep recursion. Native thread OOM means the OS/process cannot reserve another thread stack, often too many threads or RLIMIT_NPROC/container memory limits.
+      - prompt: Why can Metaspace grow while heap usage stays flat?
+        answer: Metaspace stores class metadata off-heap. Dynamic proxy generation, scripting engines, repeated classloader creation or plugin reloads can load classes that never unload because a live thread, static cache or ThreadLocal still references their loader, growing Metaspace until it hits MaxMetaspaceSize or native memory limits.
     references:
       - title: "HotSpot JVM memory management basics"
         url: https://docs.oracle.com/en/java/javase/21/gctuning/introduction-garbage-collection-tuning.html
+    related: [memory-leak-heap-dump-analysis, g1-vs-zgc, memory-mapped-files-direct-buffers]
 
   - slug: g1-vs-zgc
     topic: memory-gc
@@ -55,6 +58,7 @@ questions:
     questionType: ARCHITECTURE
     javaVersion: "Java 17+ (ZGC generational in Java 21)"
     tags: [jvm, gc, g1, zgc, latency]
+    frequentlyAsked: true
     quick: |
       G1 is region-based, generational and concurrent, balancing throughput with a soft pause target (default 200ms).
       ZGC uses colored pointers and load barriers to perform almost all work concurrently, targeting sub-millisecond
@@ -85,6 +89,19 @@ questions:
     interviewerExpectations: |
       Explain G1 regions and evacuation, ZGC concurrent relocation and barriers, generational ZGC in Java 21, and a
       clear decision framework around latency, throughput and memory.
+    followUps:
+      - prompt: Why can ZGC have lower throughput than G1 even when pauses are shorter?
+        answer: ZGC performs marking and relocation concurrently with application threads using barriers and extra memory, which consumes CPU bandwidth and can reduce throughput. You trade some throughput and memory headroom for pause times that do not scale with heap size.
+      - prompt: What metrics should drive a collector choice before touching flags?
+        answer: Allocation rate, live set and promotion rate, pause duration percentiles (p99/p999), GC CPU overhead, throughput, container memory limit and request latency under realistic load. Compare collector runs using the same traffic profile rather than synthetic microbenchmarks.
+    references:
+      - title: "Oracle Java 21 GC tuning guide - Garbage First (G1)"
+        url: https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-garbage-collector.html
+      - title: "JEP 439: Generational ZGC"
+        url: https://openjdk.org/jeps/439
+      - title: "JEP 333: ZGC: A Scalable Low-Latency Garbage Collector"
+        url: https://openjdk.org/jeps/333
+    related: [g1-humongous-allocation-tuning, jvm-runtime-memory-areas, memory-leak-heap-dump-analysis]
 
   - slug: classloading-parent-delegation
     topic: classloading
@@ -125,6 +142,17 @@ questions:
     interviewerExpectations: |
       Cover parent-first delegation, class identity, the role of the three built-in loaders, and concrete leak
       scenarios with cleanup steps.
+    followUps:
+      - prompt: What is the thread context classloader used for, and how can it break?
+        answer: Frameworks use Thread.currentThread().getContextClassLoader() to load SPI implementations or resources on behalf of application code, especially when a parent-loaded library needs classes visible to a child loader. Setting the wrong TCCL or failing to restore it in finally, for example across pooled threads or plugin unload, causes ServiceLoader misses or keeps plugin loaders alive.
+      - prompt: How do you confirm that a classloader leak is filling Metaspace?
+        answer: Watch Metaspace growth after full GCs, list loaded classes with jcmd GC.class_stats or VM.class_hierarchy, and inspect heap dumps for a disposable classloader kept reachable from a GC root such as a ThreadLocal, JDBC driver, static cache or live thread. Fix the root reference and verify repeated redeploys stabilize Metaspace.
+    references:
+      - title: "Java SE 21 API - ClassLoader"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html
+      - title: "Java SE 21 API - ServiceLoader"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/ServiceLoader.html
+    related: [classloader-conflicts-linkage-errors, jvm-runtime-memory-areas, threadlocal-leaks-cleanup]
 
   - slug: diagnose-high-cpu-production
     topic: profiling-tuning
@@ -166,6 +194,17 @@ questions:
     interviewerExpectations: |
       Show a structured incident approach: metrics, logs, thread dumps/JFR, mitigation (drain/rollback), root cause
       evidence and preventive tests/alerts.
+    followUps:
+      - prompt: How do you distinguish application CPU from GC CPU in a container?
+        answer: Correlate container CPU usage with GC logs and JVM metrics such as process CPU versus GC CPU time. If GC pauses and GC threads dominate, investigate allocation rate, heap sizing and collector choice; if application threads dominate in profiles, inspect hot stacks and compiled code.
+      - prompt: What would you check first if CPU spikes only on some instances?
+        answer: Compare traffic routing and instance health, recent deploy or config rollout, retry/circuit-breaker state, cache hit rates and dependency latency. An instance receiving retries, processing unusually large payloads or stuck in a thundering-herd reconnection can burn CPU alone, so check logs and thread dumps from an affected instance before rolling back everywhere.
+    references:
+      - title: "Oracle Java 21 Troubleshooting Guide - Diagnostics tools"
+        url: https://docs.oracle.com/en/java/javase/21/troubleshoot/diagnostic-tools.html
+      - title: "JEP 328: Flight Recorder"
+        url: https://openjdk.org/jeps/328
+    related: [jfr-continuous-profiling-production, memory-leak-heap-dump-analysis, g1-humongous-allocation-tuning]
 
   - slug: memory-leak-heap-dump-analysis
     topic: profiling-tuning
@@ -175,6 +214,7 @@ questions:
     questionType: TROUBLESHOOTING
     javaVersion: "Java 17+"
     tags: [jvm, memory-leak, heap-dump, profiling]
+    frequentlyAsked: true
     quick: |
       A leak shows as old-gen usage growing after full GCs and eventually OOM or container kills. Capture heap dumps
       at intervals with -XX:+HeapDumpOnOutOfMemoryError or jcmd GC.heap_dump, compare dominators and retained sizes
@@ -206,3 +246,333 @@ questions:
     interviewerExpectations: |
       Distinguish leak from churn, describe dump capture safely, explain MAT retained size and GC root paths, list
       common leak patterns and how to verify the fix.
+    followUps:
+      - prompt: Why can an OutOfMemoryError heap dump be useless or even fatal in production?
+        answer: On a large heap the dump can be huge and pause the JVM for a long time, while disk pressure or a full filesystem causes the dump to fail. In containers it risks filling the volume or exceeding ephemeral storage; drain the instance, ensure enough space and consider a live jcmd dump on a smaller instance or JFR allocation events when a full dump is unsafe.
+      - prompt: How do you tell a leak from a large but legitimate cache?
+        answer: Compare live-set growth against expected working set and eviction behavior. A bounded cache should plateau after reaching its maximum size; a leak keeps growing with request or user cardinality even after full GCs and cache eviction. Check configuration limits and whether cache entries are actually removed, then verify the fix by prolonged load and repeated full GCs.
+    references:
+      - title: "Oracle Java 21 Troubleshooting Guide - Troubleshoot memory leaks"
+        url: https://docs.oracle.com/en/java/javase/21/troubleshoot/troubleshoot-memory-leaks.html
+      - title: "Java SE 21 API - HotSpotDiagnosticMXBean"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/jdk.management/com/sun/management/HotSpotDiagnosticMXBean.html
+    related: [jvm-runtime-memory-areas, memory-mapped-files-direct-buffers, diagnose-high-cpu-production]
+
+  - slug: g1-humongous-allocation-tuning
+    topic: memory-gc
+    subtopic: g1-zgc
+    title: "How do you tune G1 for pause-time targets, and why do humongous allocations break them?"
+    difficulty: EXPERT
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [jvm, gc, g1, humongous, tuning, latency]
+    quick: |
+      G1 divides the heap into equal regions and uses -XX:MaxGCPauseMillis as a soft goal, not a hard guarantee.
+      Objects at least half a region in size are humongous: they are allocated in contiguous old-gen regions, are
+      expensive to reclaim and can force premature marking or a full GC. Diagnose with region-level GC logs and
+      allocation profiling, then remove large temporary byte[]/String buffers and only tune region size or G1
+      ratios after measuring; if the SLA is truly sub-millisecond, ZGC is usually a better fit than extreme G1 tuning.
+    detailed: |
+      Region size is chosen at startup as a power of two between 1MB and 32MB (target about 2048 regions), so a 2GB
+      heap often uses 1MB regions and anything 512KB or larger is humongous. Such objects skip young-gen allocation,
+      occupy one or more entire regions in old gen, and are only reclaimed during cleanup/remark or a full collection;
+      they can fragment the heap and trigger to-space exhaustion or old-gen marking earlier than desired. Common
+      sources are JSON response byte arrays, base64 conversions, image or PDF processing, large int[]/long[]
+      arrays, ArrayList backing arrays growing past the threshold and frameworks buffering whole payloads. Prefer
+      streaming parsers/serializers, bounded chunking, reusable direct buffers or avoiding full-payload conversions;
+      increasing -XX:G1HeapRegionSize lowers the chance of humongous classification but reduces region count and
+      changes remembered-set and pause behavior, so treat it as a measured trade-off rather than the first fix.
+      For pause tuning, keep MaxGCPauseMillis realistic (often 50-200ms for services) and rely on G1's adaptive young
+      sizing and IHOP; avoid pinning young gen with -Xmn/NewRatio because that removes G1's ability to adapt to the
+      pause goal. GC logs with region and heap details (`-Xlog:gc*,gc+heap=debug,gc+region=trace`) show mixed GC
+      composition, evacuation failures and humongous regions. Watch allocation rate and live set; if old-gen live
+      data is high, G1 cannot reclaim much and no flag will create space, so fix the leak or add memory. Tune
+      concurrent threads or heap waste only with evidence, and validate against p99/p999 latency under load.
+      Frequent evacuation failures or full GCs mean the collector is not meeting the goal and ZGC or a heap/live-set
+      redesign should be evaluated instead of piling on flags.
+    realWorld: |
+      A document API built a full byte[] for each PDF response and copied it into a base64 string. On a 2GB heap with
+      1MB G1 regions, multi-megabyte arrays were humongous allocations in old gen, producing mixed-GC spikes and
+      occasional evacuation failures under load. Switching to streaming output eliminated the giant temporary
+      arrays and cut p99 GC pauses dramatically; increasing region size alone had hidden the symptom while leaving
+      the allocation rate unchanged.
+    practicalExample: |
+      Enable region-aware GC logging and inspect humongous/mixed collections before changing flags:
+      -Xlog:gc*,gc+heap=debug,gc+region=trace:file=/var/log/gc-%p.log:time,uptime,level,tags:filecount=5,filesize=50m
+      jcmd <pid> GC.heap_info
+    codeExample: |
+      // Humongous-prone: materialize the whole payload and convert again
+      byte[] pdf = pdfService.render(order);          // e.g. 8MB
+      String body = Base64.getEncoder().encodeToString(pdf); // another huge allocation
+
+      // Streaming alternative: bounded buffers, no giant intermediate arrays
+      response.setContentType("application/pdf");
+      try (OutputStream out = response.getOutputStream()) {
+          pdfService.write(order, out); // chunked internally
+      }
+    commonMistakes: |
+      Treating MaxGCPauseMillis as a hard guarantee; fixing every pause with -Xmn or NewRatio; ignoring humongous
+      allocations of temporary arrays and base64/JSON buffers; lowering heap size to force more frequent collections;
+      changing G1HeapRegionSize without measuring region count and remembered sets; tuning flags without GC logs or
+      allocation profiling; staying on G1 for a strict sub-millisecond pause SLA instead of evaluating ZGC.
+    interviewerExpectations: |
+      Explain G1 regions, the humongous threshold and old-gen allocation consequence, the soft nature of pause goals,
+      which flags are safe versus counterproductive, and how GC logs reveal mixed GCs, evacuation failures and
+      humongous churn. Expect a measured, allocation-first diagnosis with a ZGC fallback for strict SLAs.
+    followUps:
+      - prompt: Why can a large ArrayList or StringBuilder be a humongous allocation even if each element is tiny?
+        answer: Their backing arrays grow by copying to larger contiguous arrays. Once a backing array reaches half the G1 region size, the array object itself is humongous regardless of the small element type; pre-size or stream to avoid repeated large arrays.
+      - prompt: What does a 'to-space exhausted' pause tell you in G1?
+        answer: G1 could not evacuate all live objects within the pause or available survivor/old regions, usually because live set or allocation pressure is high or objects survived longer than expected. It may trigger a full GC or extend pause time; investigate allocation rate, live set, humongous regions and heap sizing rather than just raising a single flag.
+    references:
+      - title: "Oracle Java 21 GC tuning guide - Garbage First (G1)"
+        url: https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-garbage-collector.html
+      - title: "Oracle Java 21 man page - java"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html
+      - title: "JEP 248: Make G1 the Default Garbage Collector"
+        url: https://openjdk.org/jeps/248
+    related: [g1-vs-zgc, jvm-runtime-memory-areas, jfr-continuous-profiling-production]
+
+  - slug: jit-tiered-compilation-escape-analysis
+    topic: profiling-tuning
+    title: "How do HotSpot tiered compilation, escape analysis and deoptimization affect real application performance?"
+    difficulty: EXPERT
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [jvm, jit, c2, escape-analysis, deoptimization, performance]
+    quick: |
+      HotSpot interprets bytecode, compiles hot methods with C1 for quick profiling, then C2 optimizes them
+      speculatively and deoptimizes if assumptions fail. C2 inlines small and monomorphic call sites and uses escape
+      analysis to eliminate some allocations and locks, but these are best-effort optimizations based on profiles,
+      not language guarantees. Warmup, polymorphic call sites, huge methods and class loading can all change the
+      generated code or trigger deoptimization and recompilation.
+    detailed: |
+      Tiered compilation collects invocation and loop-backedge profiles in a MethodData object. Tier 1-3 use C1 for
+      fast compilation and profiling; tier 4 uses C2 with global and profile-driven optimizations. C2 inlines callees
+      based on size and hotness, uses class-hierarchy analysis and call-site profiles to devirtualize monomorphic or
+      bimorphic calls, and treats a megamorphic call site more conservatively. Escape analysis determines whether an
+      object's lifetime is confined to a method/thread; if it does not escape, the JIT may scalar-replace fields in
+      registers, eliminate the allocation and elide locks on that object. This fails when the object is stored in a
+      field, passed to an unknown/overridden method, returned, captured by a lambda that escapes, or kept across a
+      safepoint; allocation profilers still show such objects. Deoptimization happens when a speculative assumption is
+      invalidated, such as a new subclass loading for a previously monomorphic site, an uncommon branch being taken
+      or a dependency on a constant changing. The frame is reconstructed from the interpreter state and recompilation
+      may follow; occasional deopts are normal, but repeated deopt/recompile cycles (deopt storms), class unloading
+      invalidating nmethods or an undersized code cache can cause CPU spikes and latency outliers. Huge generated
+      methods, deeply nested streams or reflection-heavy paths can exceed inlining limits, while many small
+      interface implementations can make hot call sites megamorphic. Use JFR/async-profiler to find hot methods,
+      PrintCompilation/PrintInlining for focused diagnosis, and always measure with a warmed-up JMH benchmark; never
+      micro-tune JIT flags based on a single cold run.
+    realWorld: |
+      A pricing hot loop created a Builder and an Optional per item; a microbenchmark suggested the allocations were
+      free, but in production JFR allocation samples showed them escaping because the builder was passed to a
+      polymorphic logger. Replacing it with primitive locals and a direct constructor removed the churn. Separately,
+      a plugin system loaded many CGLIB proxy classes at runtime, invalidating inlining assumptions and causing
+      repeated deoptimization and code-cache pressure until proxy generation was cached and bounded.
+    practicalExample: |
+      Diagnose compilation behavior on a running JVM without flooding logs in normal production:
+      -XX:+PrintCompilation -XX:+UnlockDiagnosticVMOptions -XX:+PrintInlining
+      -Xlog:jit+compilation=info:file=/tmp/jit.log:time,uptime
+      jcmd <pid> Compiler.codecache
+    codeExample: |
+      // Often scalar-replaced when fully inlined and non-escaping:
+      Point p = new Point(x, y);
+      return p.x + p.y;
+
+      // Escapes: stored in shared state, so allocation cannot be elided
+      static final List<Point> POINTS = new ArrayList<>();
+      POINTS.add(new Point(x, y));
+
+      // Warm benchmarks before judging JIT behavior (JMH-style)
+      // @Benchmark @Fork(2) @Warmup(iterations = 5) @Measurement(iterations = 5)
+    commonMistakes: |
+      Benchmarking cold code once and blaming the JIT; assuming escape analysis eliminates every short-lived
+      object; writing huge methods that defeat inlining; creating megamorphic interface call sites in hot paths;
+      enabling experimental JIT flags copied from blogs; ignoring code cache full events; treating deoptimization as
+      always a bug or ignoring repeated deopt storms; comparing timings across different warmup or GC states.
+    interviewerExpectations: |
+      Explain C1/C2 tiering and profile-driven speculation, inlining/devirtualization constraints, what escape
+      analysis can and cannot eliminate, why deoptimization happens and how it affects latency, and how to diagnose
+      with JFR, compilation logs and JMH rather than guessing flags.
+    followUps:
+      - prompt: Why can a final method still be faster or more optimizable than an overridable one?
+        answer: Final methods and classes make inlining and devirtualization easier because the compiler knows no override can appear. Hot monomorphic overridable calls can still be devirtualized from profiles, but a new implementation loading later can invalidate that assumption and cause deoptimization.
+      - prompt: What is scalar replacement, and how do you prove an allocation was eliminated?
+        answer: Scalar replacement breaks a non-escaping object into its fields and keeps them in registers, removing the heap allocation. Prove it with warmed JIT disassembly or allocation profiling under realistic conditions; a source-level benchmark alone can mislead if the object escapes through logging, fields or un-inlined calls.
+    references:
+      - title: "OpenJDK HotSpot - Tiered Compilation"
+        url: https://wiki.openjdk.org/display/HotSpot/TieredCompilation
+      - title: "JEP 165: Compiler Control"
+        url: https://openjdk.org/jeps/165
+      - title: "Oracle Java 21 man page - java"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html
+    related: [jfr-continuous-profiling-production, diagnose-high-cpu-production, method-handles-vs-reflection]
+
+  - slug: classloader-conflicts-linkage-errors
+    topic: classloading
+    title: "How do you diagnose NoClassDefFoundError, LinkageError and classloader conflicts in a plugin or app-server deployment?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [jvm, classloading, linkageerror, troubleshooting, modules]
+    quick: |
+      NoClassDefFoundError usually means a class that was present at compile time failed initialization or is absent
+      at runtime, while ClassNotFoundException comes from explicit loading by name. LinkageError subclasses such as
+      NoSuchMethodError reveal dependency version skew, and 'cannot be cast to the same class name' means the same
+      FQN was loaded by two different classloaders. Trace the class source and defining loader with
+      -Xlog:class+load, inspect the dependency tree, and align versions rather than catching linkage errors.
+    detailed: |
+      A class is identified by name plus defining loader, so two loaders loading com.acme.Order produce two
+      incompatible Class objects; instanceof and casts fail with a message showing the same class name on both sides.
+      Common sources are application servers isolating WAR/EAR libraries, Spring Boot nested jars, plugin systems,
+      OSGi-style bundles, test runners with different classpaths, shaded/relocated jars and duplicate transitive
+      dependencies. NoSuchMethodError or IncompatibleClassChangeError after an upgrade usually means an older
+      transitive jar wins on the classpath (Maven's nearest-wins resolution) or a library API changed between major
+      versions; AbstractMethodError can appear when an interface method was added and an old implementation jar is
+      on the runtime path. NoClassDefFoundError can also wrap a failure from a previous class initialization:
+      ExceptionInInitializerError or a missing dependency during static initialization makes later uses throw
+      NoClassDefFoundError with a cached initialization error. Start diagnosis with the first failure, not the last
+      stack trace: `-Xlog:class+load=info:file=classes.log` (or -verbose:class) records the source jar/module and
+      loader for each loaded class, which exposes duplicates and wrong versions. Use the build's dependency tree
+      with conflict/verbose resolution, dependency convergence or a BOM to align versions, then jdeps for Java
+      module and package issues. On the module path, split packages across named modules fail resolution; opens and
+      exports control deep reflection, so use explicit module descriptors or --add-opens only as a last resort.
+      For plugins, define an API/implementation split, load shared API classes from the parent and isolate
+      implementation jars in child loaders, avoiding parent-last hacks that break singletons and SPI. Never catch
+      LinkageError as normal business error handling: it indicates the runtime class graph is inconsistent and
+      retrying will not fix it.
+    realWorld: |
+      A service upgraded Jackson databind but a transitive dependency pulled an older jackson-core, producing
+      NoSuchMethodError at first JSON call only after a new code path ran. Dependency tree with verbose conflicts
+      identified the older jar; adding a Jackson BOM and excluding the transitive artifact fixed the runtime class
+      graph. In a plugin host, a bundle exported its own guava classes while the parent also had guava; callers saw
+      'ImmutableList cannot be cast to ImmutableList' and event listeners registered in one loader were invisible to
+      the other. Consolidating API packages in the parent loader and isolating only plugin internals removed the
+      duplicate types.
+    practicalExample: |
+      Capture class loading with source and loader before reproducing the failure:
+      java -Xlog:class+load=info:file=/tmp/classes.log -jar app.jar
+      mvn dependency:tree -Dverbose -Dincludes=com.fasterxml.jackson.core
+      jdeps --multi-release 21 --ignore-missing-deps -s target/app.jar
+    codeExample: |
+      // Defensive boundary check: fail with a useful message when loaders diverge
+      Class<?> c = Class.forName("com.acme.shared.PluginApi", false, PluginApi.class.getClassLoader());
+      if (c != PluginApi.class) {
+          throw new IllegalStateException("PluginApi loaded by " + c.getClassLoader()
+              + " but expected " + PluginApi.class.getClassLoader());
+      }
+      // In plugin hosts, share the API package through the parent loader and isolate implementation jars.
+    commonMistakes: |
+      Catching LinkageError or NoClassDefFoundError and retrying; debugging only the deepest stack trace instead of
+      the first initialization failure; assuming identical FQNs mean identical runtime types; using parent-last
+      classloading for everything; relying on -Xbootclasspath hacks or --add-opens in production; ignoring
+      transitive dependency skew; testing only in an IDE with a different classpath than the packaged jar.
+    interviewerExpectations: |
+      Distinguish ClassNotFoundException, NoClassDefFoundError and LinkageError causes, explain class identity per
+      loader, show how class+load logging and dependency trees locate duplicate or mismatched jars, and describe
+      module/package and plugin-isolation design plus why not to catch linkage errors.
+    followUps:
+      - prompt: What is the difference between ClassNotFoundException and NoClassDefFoundError?
+        answer: ClassNotFoundException is a checked exception thrown by explicit loading APIs such as Class.forName when a class cannot be found. NoClassDefFoundError is a LinkageError thrown when the JVM needs a class referenced by running code but the definition is missing or a previous initialization attempt failed, often with a NoClassDefFoundError caused by an earlier ExceptionInInitializerError.
+      - prompt: How do modules change classpath troubleshooting?
+        answer: Named modules declare requires/exports/opens and are resolved before the application starts, so missing modules or split packages fail early with resolution errors rather than mid-request. Add --show-module-resolution and inspect module descriptors; fix dependencies or package ownership instead of relying on classpath ordering.
+    references:
+      - title: "Java SE 21 API - ClassLoader"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html
+      - title: "Java SE 21 API - LinkageError"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/LinkageError.html
+      - title: "Oracle Java 21 man page - java"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/java.html
+    related: [classloading-parent-delegation, jvm-runtime-memory-areas, reflection-performance-risks]
+
+  - slug: jfr-continuous-profiling-production
+    topic: profiling-tuning
+    title: "How do you run JFR continuously in production and turn recordings into actionable latency and allocation findings?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [jfr, profiling, production, allocation, latency]
+    quick: |
+      JDK Flight Recorder records JVM and JDK events with low overhead into an in-memory ring buffer and can stream
+      chunks to disk. Start a continuous recording with bounded max age and size (default.jfc for always-on,
+      profile.jfc for a short incident window), dump on demand with jcmd, and analyze execution samples, allocation
+      samples, monitor/park events, GC pauses and old-object retention in JDK Mission Control or the jfr CLI.
+    detailed: |
+      A continuous recording is configured with settings, disk=true, maxage, maxsize and a repository path. The
+      ring buffer retains recent history; when an incident occurs you dump the last window without waiting to
+      reproduce, and an on-demand recording with profile.jfc can capture more detailed events for a bounded period.
+      JFR's overhead is low but not zero: profile settings lower thresholds and enable more events, so do not blindly
+      run the most detailed configuration forever on large fleets. Key built-in events include ExecutionSample for
+      Java stack samples, ObjectAllocationInNewTLAB and ObjectAllocationOutsideTLAB, OldObjectSample for a sampled
+      path to retained objects, GarbageCollection/GCPhasePause, JavaMonitorEnter/ThreadPark, SocketRead/Write and
+      FileRead/Write. Allocation samples are statistical and weighted by TLAB size, not an exact byte count, and
+      large arrays outside TLAB appear separately; use them to find hot classes/sites, then confirm bytes with
+      allocation profiling or heap dumps. Execution samples show CPU-heavy Java stacks; combine with GC pause events
+      and container throttling metrics to avoid blaming the JIT for a GC or CPU-quota problem. For latency, look for
+      long monitor/park or socket-read events and compare stack traces across samples; for memory, inspect
+      OldObjectSample to see both the allocation stack and the retained path, then validate with a heap dump.
+      Continuous JFR can be enabled at startup with -XX:StartFlightRecording or remotely via jcmd, and the
+      jdk.jfr.consumer.EventStream API can stream selected events to an observability pipeline. Custom JFR events
+      annotated with @Name, @Label and @Category can mark business operations, but use thresholds and avoid flooding
+      events per request. Store recordings on a bounded, monitored volume or outside the container filesystem so
+      chunk writes cannot fill the disk; verify permissions and PID 1 jcmd access in containers.
+    realWorld: |
+      A checkout service had rare 2-second p99 spikes. A continuous default.jfc recording with a 1GB/1-hour ring
+      buffer was always on; when alerts fired, the team dumped the last window and saw ExecutionSample stacks stuck
+      in a contended synchronized block plus JavaMonitorEnter events. The fix removed I/O from the lock. Allocation
+      samples also exposed a large byte[] allocation on one path, which was moved to streaming. For deeper analysis
+      on a canary, profile.jfc ran for 10 minutes and was automatically deleted.
+    practicalExample: |
+      Always-on bounded recording plus a short detailed incident capture:
+      -XX:StartFlightRecording=name=continuous,settings=default,disk=true,repository=/var/jfr,maxage=1h,maxsize=512m
+      jcmd <pid> JFR.start name=incident settings=profile duration=120s filename=/var/jfr/incident.jfr
+      jfr summary /var/jfr/incident.jfr
+      jfr print --events jdk.ExecutionSample,jdk.JavaMonitorEnter /var/jfr/incident.jfr
+    codeExample: |
+      // Programmatic bounded recording (JDK 17+)
+      try (Recording r = new Recording()) {
+          r.enable("jdk.ExecutionSample").withPeriod(Duration.ofMillis(20));
+          r.enable("jdk.ObjectAllocationInNewTLAB").withStackTrace();
+          r.setToDisk(true);
+          r.setMaxAge(Duration.ofMinutes(30));
+          r.setMaxSize(256 * 1024 * 1024L);
+          r.start();
+          runService();
+          r.stop();
+          r.dump(Path.of("/var/jfr/service.jfr"));
+      }
+
+      // Custom event for a business span (use sparingly)
+      @Name("com.acme.Checkout")
+      @Label("Checkout")
+      static class CheckoutEvent extends Event {
+          @Label("Tenant") String tenant;
+      }
+    commonMistakes: |
+      Running profile settings with no maxage/maxsize until disk fills; enabling every event and flooding the
+      recording; treating allocation sample counts as exact bytes; reading only one stack sample as proof; ignoring
+      container CPU throttling, GC logs and network latency; starting a dump only after restarting the JVM and losing
+      evidence; capturing JFR at the wrong time without correlating timestamps to metrics/traces; expecting JFR to
+      profile native malloc allocation or replace service-level observability.
+    interviewerExpectations: |
+      Describe continuous ring-buffer configuration and bounded resource use, name the main event types for CPU,
+      allocation, locking, I/O and GC, explain sampling limitations and how to correlate with metrics/traces, and
+      outline a workflow from alert to incident recording to concrete root cause and validation. Mention safe
+      container storage and on-demand profile captures.
+    followUps:
+      - prompt: How is JFR allocation sampling different from an allocation profiler's exact byte counts?
+        answer: JFR samples allocations probabilistically and weights samples by TLAB size, so it approximates relative allocation pressure and hot sites without recording every allocation. For exact per-site byte counts use a profiler with allocation instrumentation or a heap dump comparison; use JFR to locate candidates first.
+      - prompt: When would you keep a continuous JFR recording running permanently, and what limits do you set?
+        answer: For latency-sensitive services where reproducing rare incidents is otherwise hard, run default.jfc with disk=true and strict maxage/maxsize on a monitored volume. Keep event settings modest, avoid profile.jfc permanently on high-traffic fleets, and use short profile captures on canaries or on demand; rotate and delete old recordings.
+    references:
+      - title: "JEP 328: Flight Recorder"
+        url: https://openjdk.org/jeps/328
+      - title: "Java SE 21 API - jdk.jfr.Recording"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/jdk.jfr/jdk/jfr/Recording.html
+      - title: "Oracle Java 21 man page - jfr"
+        url: https://docs.oracle.com/en/java/javase/21/docs/specs/man/jfr.html
+    related: [memory-leak-heap-dump-analysis, diagnose-high-cpu-production, g1-humongous-allocation-tuning]

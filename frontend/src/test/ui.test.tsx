@@ -6,11 +6,15 @@ describe('UI primitives', () => {
   it('renders difficulty and status badges with readable labels', () => {
     render(
       <div>
+        <DifficultyBadge value="EASY" />
         <DifficultyBadge value="HARD" />
+        <DifficultyBadge value="EXPERT" />
         <StatusBadge value="NEEDS_REVISION" />
       </div>,
     );
-    expect(screen.getByText('HARD')).toBeInTheDocument();
+    expect(screen.getByText('Basic')).toBeInTheDocument();
+    expect(screen.getByText('Advanced')).toBeInTheDocument();
+    expect(screen.getByText('Expert')).toBeInTheDocument();
     expect(screen.getByText('Needs revision')).toBeInTheDocument();
   });
 

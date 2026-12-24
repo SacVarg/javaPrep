@@ -33,6 +33,8 @@ import java.util.stream.Collectors;
 @Service
 public class QuestionService {
 
+    public static final String PUBLISHED = "PUBLISHED";
+
     private final SubjectRepository subjectRepository;
     private final TopicRepository topicRepository;
     private final SubtopicRepository subtopicRepository;
@@ -70,12 +72,9 @@ public class QuestionService {
     public List<SubjectSummary> getSubjects(Long userId) {
         List<Subject> subjects = subjectRepository.findAllByOrderBySortOrderAsc();
         List<Topic> topics = topicRepository.findAllByOrderBySubjectIdAscSortOrderAsc();
-        List<Question> questions = questionRepository.findAll();
+        List<Question> questions = questionRepository.findByPublicationStatus(PUBLISHED);
         Map<Long, ProgressStatus> progress = progressStatusByEntity(userId);
 
-        for (Question q : questions) {
-            progress.computeIfAbsent(q.getId(), k -> ProgressStatus.NOT_STARTED);
-        }
         Map<Long, List<Question>> questionsBySubject = questions.stream()
                 .collect(Collectors.groupingBy(Question::getSubjectId));
         Map<Long, Long> topicCounts = topics.stream().collect(Collectors.groupingBy(Topic::getSubjectId, Collectors.counting()));
@@ -83,10 +82,16 @@ public class QuestionService {
         List<SubjectSummary> result = new ArrayList<>();
         for (Subject s : subjects) {
             List<Question> subjectQuestions = questionsBySubject.getOrDefault(s.getId(), List.of());
-            long attempted = subjectQuestions.stream().filter(q -> progress.get(q.getId()) != ProgressStatus.NOT_STARTED).count();
-            long mastered = subjectQuestions.stream().filter(q -> progress.get(q.getId()) == ProgressStatus.MASTERED).count();
+            long attempted = subjectQuestions.stream()
+                    .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) != ProgressStatus.NOT_STARTED)
+                    .count();
+            long mastered = subjectQuestions.stream()
+                    .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) == ProgressStatus.MASTERED)
+                    .count();
+            long frequentlyAsked = subjectQuestions.stream().filter(Question::isFrequentlyAsked).count();
             result.add(new SubjectSummary(s.getId(), s.getSlug(), s.getTitle(), s.getDescription(), s.getCategory(),
-                    s.getIcon(), s.getColor(), topicCounts.getOrDefault(s.getId(), 0L), subjectQuestions.size(), attempted, mastered));
+                    s.getIcon(), s.getColor(), topicCounts.getOrDefault(s.getId(), 0L), subjectQuestions.size(),
+                    attempted, mastered, frequentlyAsked, difficultyCounts(subjectQuestions)));
         }
         return result;
     }
@@ -100,53 +105,82 @@ public class QuestionService {
         List<Subtopic> subtopics = topicIds.isEmpty() ? List.of() : subtopicRepository.findByTopicIdInOrderBySortOrderAsc(topicIds);
         Map<Long, List<Subtopic>> subtopicsByTopic = subtopics.stream().collect(Collectors.groupingBy(Subtopic::getTopicId));
 
-        List<Question> questions = questionRepository.findBySubjectIdOrderBySortOrderAscIdAsc(subject.getId());
+        List<Question> questions = questionRepository
+                .findBySubjectIdAndPublicationStatusOrderBySortOrderAscIdAsc(subject.getId(), PUBLISHED);
         Map<Long, ProgressStatus> progress = progressStatusByEntity(userId);
         Map<Long, List<Question>> questionsByTopic = questions.stream().collect(Collectors.groupingBy(Question::getTopicId));
+        Map<Long, List<Question>> questionsBySubtopic = questions.stream()
+                .filter(q -> q.getSubtopicId() != null)
+                .collect(Collectors.groupingBy(Question::getSubtopicId));
 
         List<TopicDto> topicDtos = new ArrayList<>();
         long attemptedSubject = 0;
         long masteredSubject = 0;
         for (Topic t : topics) {
             List<Question> tq = questionsByTopic.getOrDefault(t.getId(), List.of());
-            long attempted = tq.stream().filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) != ProgressStatus.NOT_STARTED).count();
-            long mastered = tq.stream().filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) == ProgressStatus.MASTERED).count();
+            long attempted = tq.stream()
+                    .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) != ProgressStatus.NOT_STARTED)
+                    .count();
+            long mastered = tq.stream()
+                    .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) == ProgressStatus.MASTERED)
+                    .count();
             attemptedSubject += attempted;
             masteredSubject += mastered;
             List<SubtopicDto> subs = subtopicsByTopic.getOrDefault(t.getId(), List.of()).stream()
-                    .map(s -> new SubtopicDto(s.getId(), s.getSlug(), s.getTitle(), s.getDescription())).toList();
+                    .map(s -> {
+                        List<Question> sq = questionsBySubtopic.getOrDefault(s.getId(), List.of());
+                        long sAttempted = sq.stream()
+                                .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) != ProgressStatus.NOT_STARTED)
+                                .count();
+                        long sMastered = sq.stream()
+                                .filter(q -> progress.getOrDefault(q.getId(), ProgressStatus.NOT_STARTED) == ProgressStatus.MASTERED)
+                                .count();
+                        return new SubtopicDto(s.getId(), s.getSlug(), s.getTitle(), s.getDescription(),
+                                sq.size(), sAttempted, sMastered);
+                    }).toList();
+            long frequentlyAsked = tq.stream().filter(Question::isFrequentlyAsked).count();
             topicDtos.add(new TopicDto(t.getId(), t.getSlug(), t.getTitle(), t.getDescription(), t.getLevel(),
-                    tq.size(), attempted, mastered, subs));
+                    tq.size(), attempted, mastered, frequentlyAsked, difficultyCounts(tq), subs));
         }
         SubjectSummary summary = new SubjectSummary(subject.getId(), subject.getSlug(), subject.getTitle(),
                 subject.getDescription(), subject.getCategory(), subject.getIcon(), subject.getColor(),
-                topics.size(), questions.size(), attemptedSubject, masteredSubject);
+                topics.size(), questions.size(), attemptedSubject, masteredSubject,
+                questions.stream().filter(Question::isFrequentlyAsked).count(), difficultyCounts(questions));
         return new SubjectDetail(summary, topicDtos);
     }
 
     @Transactional(readOnly = true)
-    public com.academy.common.PageResponse<QuestionSummary> search(Long userId, String subjectSlug, Long topicId, Long subtopicId, Difficulty difficulty,
-                                        ExperienceLevel experienceLevel, QuestionType type, String statusFilter,
-                                        Boolean bookmarked, String search, int page, int size, String sort) {
+    public com.academy.common.PageResponse<QuestionSummary> search(Long userId, String subjectSlug, Long topicId, Long subtopicId,
+                                        Difficulty difficulty, ExperienceLevel experienceLevel, QuestionType type,
+                                        String statusFilter, Boolean bookmarked, Boolean frequentlyAsked, Boolean scenario,
+                                        String search, int page, int size, String sort) {
         Long subjectId = null;
-        Subject subject = null;
         if (subjectSlug != null && !subjectSlug.isBlank()) {
-            subject = subjectRepository.findBySlug(subjectSlug).orElseThrow(() -> ApiException.notFound("Subject"));
+            Subject subject = subjectRepository.findBySlug(subjectSlug).orElseThrow(() -> ApiException.notFound("Subject"));
             subjectId = subject.getId();
         }
         Map<Long, ProgressStatus> progress = progressStatusByEntity(userId);
         Set<Long> bookmarkedIds = bookmarkRepository.findByUserIdAndEntityTypeOrderByCreatedAtDesc(userId, EntityType.QUESTION)
                 .stream().map(b -> b.getEntityId()).collect(Collectors.toSet());
 
+        String sortMode = sort == null ? "order" : sort.toLowerCase(Locale.ROOT);
+        boolean difficultySort = "difficulty".equals(sortMode);
         Long finalSubjectId = subjectId;
         Specification<Question> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("publicationStatus"), PUBLISHED));
             if (finalSubjectId != null) predicates.add(cb.equal(root.get("subjectId"), finalSubjectId));
             if (topicId != null) predicates.add(cb.equal(root.get("topicId"), topicId));
             if (subtopicId != null) predicates.add(cb.equal(root.get("subtopicId"), subtopicId));
             if (difficulty != null) predicates.add(cb.equal(root.get("difficulty"), difficulty));
             if (experienceLevel != null) predicates.add(cb.equal(root.get("experienceLevel"), experienceLevel));
             if (type != null) predicates.add(cb.equal(root.get("questionType"), type));
+            if (frequentlyAsked != null) predicates.add(cb.equal(root.get("frequentlyAsked"), frequentlyAsked));
+            if (scenario != null) {
+                predicates.add(Boolean.TRUE.equals(scenario)
+                        ? cb.equal(root.get("questionType"), QuestionType.SCENARIO)
+                        : cb.notEqual(root.get("questionType"), QuestionType.SCENARIO));
+            }
             if (search != null && !search.isBlank()) {
                 String like = "%" + search.trim().toLowerCase(Locale.ROOT) + "%";
                 predicates.add(cb.or(cb.like(cb.lower(root.get("title")), like),
@@ -176,16 +210,25 @@ public class QuestionService {
                     else predicates.add(root.get("id").in(matching));
                 }
             }
+            if (difficultySort && query.getResultType() != Long.class && query.getResultType() != long.class) {
+                var difficultyOrder = cb.selectCase(root.get("difficulty"))
+                        .when(Difficulty.EASY, 1)
+                        .when(Difficulty.MEDIUM, 2)
+                        .when(Difficulty.HARD, 3)
+                        .when(Difficulty.EXPERT, 4)
+                        .otherwise(5);
+                query.orderBy(cb.asc(difficultyOrder), cb.asc(root.get("sortOrder")), cb.asc(root.get("id")));
+            }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
 
-        Sort sorting = switch (sort == null ? "order" : sort.toLowerCase(Locale.ROOT)) {
+        Sort sorting = switch (sortMode) {
             case "newest" -> Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.DESC, "id"));
             case "title" -> Sort.by(Sort.Direction.ASC, "title");
             default -> Sort.by(Sort.Direction.ASC, "sortOrder").and(Sort.by(Sort.Direction.ASC, "id"));
         };
         int safeSize = Math.min(Math.max(size, 1), 100);
-        Pageable pageable = PageRequest.of(Math.max(page, 0), safeSize, sorting);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), safeSize, difficultySort ? Sort.unsorted() : sorting);
         Page<Question> result = questionRepository.findAll(spec, pageable);
 
         Map<Long, Subject> subjects = subjectRepository.findAll().stream().collect(Collectors.toMap(Subject::getId, Function.identity()));
@@ -203,7 +246,7 @@ public class QuestionService {
                     s == null ? null : s.getTitle(), q.getTopicId(), t == null ? null : t.getTitle(),
                     sub == null ? null : sub.getTitle(), q.getDifficulty(), q.getExperienceLevel(), q.getQuestionType(),
                     json.stringList(q.getTags()), q.getJavaVersion(), q.getSpringVersion(), ps,
-                    bookmarkedIds.contains(q.getId()), noteIds.contains(q.getId()));
+                    bookmarkedIds.contains(q.getId()), noteIds.contains(q.getId()), q.isFrequentlyAsked());
         });
         return com.academy.common.PageResponse.from(mapped);
     }
@@ -235,7 +278,7 @@ public class QuestionService {
                 q.getDifficulty(), q.getExperienceLevel(), q.getQuestionType(), q.getJavaVersion(), q.getSpringVersion(),
                 json.stringList(q.getTags()), answerDto, q.getPracticalExample(), q.getCodeExample(),
                 q.getCommonMistakes(), q.getInterviewerExpectations(), followUps, related, references,
-                progress, bookmarked, note);
+                progress, bookmarked, note, q.isFrequentlyAsked());
     }
 
     @Transactional(readOnly = true)
@@ -266,9 +309,11 @@ public class QuestionService {
     public Question resolveQuestion(String idOrSlug) {
         try {
             Long id = Long.valueOf(idOrSlug);
-            return questionRepository.findById(id).orElseThrow(() -> ApiException.notFound("Question"));
+            return questionRepository.findByIdAndPublicationStatus(id, PUBLISHED)
+                    .orElseThrow(() -> ApiException.notFound("Question"));
         } catch (NumberFormatException ex) {
-            return questionRepository.findBySlug(idOrSlug).orElseThrow(() -> ApiException.notFound("Question"));
+            return questionRepository.findBySlugAndPublicationStatus(idOrSlug, PUBLISHED)
+                    .orElseThrow(() -> ApiException.notFound("Question"));
         }
     }
 
@@ -281,6 +326,7 @@ public class QuestionService {
         }
         if (ids.isEmpty()) return List.of();
         return questionRepository.findByIdIn(ids).stream()
+                .filter(q -> PUBLISHED.equals(q.getPublicationStatus()))
                 .sorted(Comparator.comparing(Question::getSortOrder).thenComparing(Question::getId))
                 .map(q -> new RelatedQuestionDto(q.getId(), q.getSlug(), q.getTitle(), q.getDifficulty()))
                 .toList();
@@ -292,5 +338,14 @@ public class QuestionService {
             map.put(p.getEntityId(), p.getStatus());
         }
         return map;
+    }
+
+    private Map<String, Long> difficultyCounts(List<Question> questions) {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (Difficulty d : Difficulty.values()) counts.put(d.name(), 0L);
+        for (Question q : questions) {
+            if (q.getDifficulty() != null) counts.merge(q.getDifficulty().name(), 1L, Long::sum);
+        }
+        return counts;
     }
 }

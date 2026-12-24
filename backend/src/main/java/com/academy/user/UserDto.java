@@ -6,8 +6,10 @@ import java.time.LocalDate;
 public record UserDto(
         Long id,
         String email,
+        String username,
         String displayName,
         String role,
+        boolean active,
         String targetRole,
         Integer experienceYears,
         Integer dailyGoalMinutes,
@@ -15,8 +17,8 @@ public record UserDto(
         Instant createdAt
 ) {
     public static UserDto from(User user) {
-        return new UserDto(user.getId(), user.getEmail(), user.getDisplayName(), user.getRole(),
-                user.getTargetRole(), user.getExperienceYears(), user.getDailyGoalMinutes(),
+        return new UserDto(user.getId(), user.getEmail(), user.getUsername(), user.getDisplayName(), user.getRole(),
+                user.isActive(), user.getTargetRole(), user.getExperienceYears(), user.getDailyGoalMinutes(),
                 user.getTargetInterviewDate(), user.getCreatedAt());
     }
 }

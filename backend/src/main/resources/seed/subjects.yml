@@ -436,3 +436,77 @@
       title: Verification & Guardrails
       level: ADVANCED
       description: Sandboxed execution, tests as feedback, diff review and preventing unsafe actions.
+
+- slug: system-design
+  title: HLD, LLD & System Design
+  category: Architecture & Data
+  icon: layers
+  color: "#7c3aed"
+  description: End-to-end system design interviews covering requirements, capacity estimation, APIs, data modelling, scaling, consistency, failure modes and low-level class design.
+  topics:
+    - slug: hld-fundamentals
+      title: HLD Fundamentals & Trade-offs
+      level: ADVANCED
+      description: Requirement clarification, back-of-envelope estimation, CAP/PACELC and documented trade-offs.
+      subtopics:
+        - slug: capacity-estimation
+          title: Capacity estimation
+          description: QPS, storage, bandwidth and cache sizing with explicit assumptions.
+        - slug: consistency-tradeoffs
+          title: Consistency & availability
+          description: CAP, PACELC, read-your-writes and idempotency in distributed designs.
+    - slug: lld-oop-design
+      title: LLD & Object Modelling
+      level: INTERMEDIATE
+      description: Translating requirements into clean classes, interfaces, state machines and concurrency-safe components.
+      subtopics:
+        - slug: solid-extensibility
+          title: SOLID & extensibility
+          description: Applying SOLID where change is expected without over-engineering.
+        - slug: lld-concurrency
+          title: Concurrency & state machines
+          description: Thread-safe booking, locking, state transitions and invariant enforcement.
+    - slug: data-storage-design
+      title: Data & Storage Design
+      level: ADVANCED
+      description: Choosing SQL, NoSQL, search and caches, then partitioning and indexing for access patterns.
+      subtopics:
+        - slug: sharding-partitioning
+          title: Sharding & partitioning
+          description: Hot keys, resharding, partitioning strategies and query routing.
+    - slug: messaging-resilience-design
+      title: Messaging & Resilience Design
+      level: ADVANCED
+      description: Async workflows, queues, outbox, deduplication, backpressure and failure recovery.
+    - slug: design-case-studies
+      title: Design Case Studies
+      level: ADVANCED
+      description: Applying fundamentals to rate limiters, feeds, chat, notifications, payments and URL shorteners.
+
+- slug: production-troubleshooting
+  title: Production Troubleshooting
+  category: Architecture & Data
+  icon: siren
+  color: "#be123c"
+  description: Structured triage for latency spikes, CPU and memory incidents, database bottlenecks, Kafka lag and distributed failures under production pressure.
+  topics:
+    - slug: jvm-memory-triage
+      title: JVM & Memory Triage
+      level: ADVANCED
+      description: Diagnosing GC pauses, heap leaks, metaspace growth, thread exhaustion and container memory kills.
+    - slug: latency-throughput
+      title: Latency, Throughput & Load
+      level: ADVANCED
+      description: Finding saturation, queueing, noisy neighbours and downstream timeouts from metrics and traces.
+    - slug: database-incidents
+      title: Database & Query Incidents
+      level: ADVANCED
+      description: Slow queries, lock contention, deadlocks, connection exhaustion, replication lag and bloat.
+    - slug: distributed-messaging-incidents
+      title: Distributed & Messaging Incidents
+      level: ADVANCED
+      description: Retry storms, poison messages, consumer lag, partial failures and idempotency gaps.
+    - slug: observability-incident-response
+      title: Observability & Incident Response
+      level: ADVANCED
+      description: Using logs, metrics, traces and runbooks to mitigate first, communicate clearly and run postmortems.

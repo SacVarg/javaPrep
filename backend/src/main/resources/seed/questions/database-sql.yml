@@ -1,5 +1,6 @@
 subject: database-sql
 questions:
+
   - slug: composite-index-column-order
     topic: indexing-query-tuning
     title: How does column order affect a composite B-tree index, and when does an index not get used?
@@ -45,9 +46,13 @@ questions:
     followUps:
       - prompt: What is a partial index and when is it useful?
         answer: An index with a WHERE clause over the indexed table, e.g. ON orders(tenant_id, created_at) WHERE status = 'OPEN'. It is smaller and faster when queries consistently target that subset.
+      - prompt: "When would you choose a covering index with INCLUDE instead of adding columns to the key?"
+        answer: "Put only predicate/sort columns in the key and non-key output columns in INCLUDE (for example ON orders(customer_id, created_at DESC) INCLUDE (total, status)). This keeps the B-tree smaller and ordered for range scans while still enabling index-only scans when the heap pages are all-visible; columns used in predicates or ordering still belong in the key."
     references:
       - title: "PostgreSQL docs - Indexes"
         url: https://www.postgresql.org/docs/current/indexes.html
+    related: [explain-analyze-slow-query, partial-expression-covering-indexes, keyset-pagination-vs-offset]
+    frequentlyAsked: true
 
   - slug: explain-analyze-slow-query
     topic: indexing-query-tuning
@@ -88,6 +93,16 @@ questions:
       adding indexes without understanding selectivity; measuring on nearly empty test tables.
     interviewerExpectations: |
       Explain cost/actual rows, common nodes and warning signs, stats and correlation, and a systematic tuning loop.
+    followUps:
+      - prompt: "What does a large gap between estimated and actual rows indicate, and how do you fix it?"
+        answer: "It usually means stale or insufficient statistics, correlated predicates, or a non-sargable expression. Run ANALYZE, add extended statistics (CREATE STATISTICS) for correlated columns, simplify expressions, or reshape indexes so the planner estimates better; verify with EXPLAIN (ANALYZE, BUFFERS)."
+      - prompt: "Why can a sequential scan be the correct plan on a large table?"
+        answer: "When the predicate matches a large fraction of rows or pages are naturally clustered, seq scan plus a cheap filter can beat random heap access through an index. The planner weighs selectivity, correlation and I/O; adding an index that is never chosen only adds write cost."
+    references:
+      - title: "PostgreSQL docs - Using EXPLAIN"
+        url: https://www.postgresql.org/docs/current/using-explain.html
+    related: [composite-index-column-order, partial-expression-covering-indexes, keyset-pagination-vs-offset]
+    frequentlyAsked: false
 
   - slug: transaction-isolation-mvcc
     topic: transactions-isolation
@@ -132,6 +147,16 @@ questions:
     interviewerExpectations: |
       Explain MVCC snapshots, each isolation level's anomalies in PostgreSQL, write skew, serialization failures
       and retry strategy, and long transaction effects on vacuum.
+    followUps:
+      - prompt: "What is write skew, and how do you prevent it under READ COMMITTED?"
+        answer: "Write skew is when two transactions read overlapping rows, write disjoint rows and together violate an invariant (for example both doctors go off-call). READ COMMITTED cannot detect it; use SERIALIZABLE with retry on SQLSTATE 40001, explicit locking (FOR UPDATE or a conflict row), or a database constraint that encodes the invariant."
+      - prompt: "Why do long-running transactions cause bloat and wraparound risk in PostgreSQL?"
+        answer: "VACUUM cannot remove tuple versions still visible to an old snapshot, so dead tuples accumulate and tables/indexes bloat. Very old transaction IDs also hold back the xmin horizon and can force aggressive vacuuming or shutdown near wraparound; keep transactions short, set idle_in_transaction_session_timeout and monitor pg_stat_activity."
+    references:
+      - title: "PostgreSQL docs - Transaction Isolation"
+        url: https://www.postgresql.org/docs/current/transaction-iso.html
+    related: [postgres-mvcc-vacuum-bloat, postgres-deadlocks-locks, optimistic-vs-pessimistic-locking]
+    frequentlyAsked: true
 
   - slug: postgres-deadlocks-locks
     topic: transactions-isolation
@@ -173,6 +198,16 @@ questions:
     interviewerExpectations: |
       Explain row locks, deadlock detection and log details, common causes and prevention (ordering, short txns,
       retries, timeouts), plus diagnosing blocked sessions.
+    followUps:
+      - prompt: "How do you find what is blocking a query in PostgreSQL?"
+        answer: "Query pg_stat_activity for wait_event_type = 'Lock', inspect pg_locks and use pg_blocking_pids(pid) to see the blocking PID, and check the server log for deadlock details. If the blocker is idle in transaction, decide whether to terminate it (pg_terminate_backend) after checking the application bug that leaked the transaction."
+      - prompt: "Why can updating a parent row block inserts into a child table?"
+        answer: "Inserting a child row takes a FOR KEY SHARE lock on the referenced parent row to protect the foreign key. An UPDATE that changes a key-relevant column takes FOR NO KEY UPDATE or FOR UPDATE and can conflict; keep parent updates short, avoid updating referenced keys, and expect contention on hot parent rows."
+    references:
+      - title: "PostgreSQL docs - Explicit Locking"
+        url: https://www.postgresql.org/docs/current/explicit-locking.html
+    related: [transaction-isolation-mvcc, postgres-mvcc-vacuum-bloat, optimistic-vs-pessimistic-locking]
+    frequentlyAsked: false
 
   - slug: connection-pool-sizing-postgres
     topic: postgres-operations
@@ -220,3 +255,335 @@ questions:
     interviewerExpectations: |
       Explain the process-per-connection model, global connection budget, HikariCP settings, pooler role and
       latency/throughput trade-offs, and the danger of long transactions.
+    followUps:
+      - prompt: "What are the caveats of PgBouncer transaction pooling?"
+        answer: "A server connection is returned to the pool after each transaction, so session state does not stick: SET parameters, session-level advisory locks, LISTEN/NOTIFY, temporary tables and some prepared-statement behavior can break. Use protocol-level prepared statements or configure PgBouncer appropriately, avoid session state in the app, and reserve session pooling for clients that truly need it."
+      - prompt: "What happens when HikariCP cannot get a connection within connectionTimeout?"
+        answer: "Waiting request threads fail with SQLTransientConnectionException after the timeout and the pool's pending-thread metric rises. That usually signals slow transactions, a lock pile-up, a leaked connection or too small a pool; alerts should cover pending threads and active connections, timeouts should be shorter than the request deadline, and transactions must stay short and local."
+    references:
+      - title: "HikariCP"
+        url: https://github.com/brettwooldridge/HikariCP
+      - title: "PgBouncer features"
+        url: https://www.pgbouncer.org/features.html
+    related: [postgres-mvcc-vacuum-bloat, transaction-isolation-mvcc, spring-transaction-propagation]
+    frequentlyAsked: false
+
+  - slug: postgres-mvcc-vacuum-bloat
+    topic: transactions-isolation
+    title: How does PostgreSQL MVCC create dead tuples, and how do VACUUM, autovacuum and bloat affect production?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "PostgreSQL 14+"
+    tags: [postgresql, mvcc, vacuum, bloat, operations]
+    quick: |
+      Updates and deletes do not overwrite rows in place: they mark the old tuple dead, and MVCC keeps it until no snapshot
+      can see it. VACUUM reclaims dead tuples and updates the visibility map; autovacuum does this automatically and
+      freezes old transaction IDs. Long transactions, idle-in-transaction sessions, abandoned replication slots and
+      heavy churn cause dead tuples and index bloat, which hurts cache hit ratio and query latency.
+    detailed: |
+      Each row version has xmin/xmax transaction IDs. An UPDATE writes a new tuple and leaves the old one for readers
+      whose snapshot still needs it; DELETEs likewise leave dead tuples until VACUUM can prove no active snapshot or
+      replication slot needs them. VACUUM marks space reusable inside the table (it does not usually return it to the OS)
+      and updates the visibility map; index entries are cleaned and heap pages may need VACUUM FULL or pg_repack to
+      shrink. Autovacuum triggers on dead-tuple thresholds and scale_factor, inserts and freezes tuples; if it falls
+      behind, tables bloat and eventually transaction ID wraparound risk rises. A long-running transaction or prepared
+      transaction pins the xmin horizon so VACUUM cannot remove anything newer, and a logical replication slot that is
+      not consumed retains WAL and can exhaust disk. Diagnose with pg_stat_user_tables (n_dead_tup, last_autovacuum),
+      pg_stat_activity (long/idle transactions), pg_replication_slots, pgstattuple or bloat queries. Tune per-table
+      autovacuum_vacuum_scale_factor/threshold and cost settings for high-churn tables, keep transactions short, use
+      partitioned tables with drop-partition retention instead of massive DELETEs, and monitor wraparound age.
+    realWorld: |
+      An orders table had 40% bloat and p99 list queries doubled because a reporting job held one REPEATABLE READ
+      transaction open for hours, pinning the xmin horizon. Autovacuum logs showed it repeatedly skipping the table;
+      after fixing the report to use short paginated transactions and per-table autovacuum settings, dead tuples dropped
+      and index-only scans recovered, with a scheduled pg_repack needed once for the historic bloat.
+    practicalExample: |
+      Find blockers and bloat first, then tune the specific high-churn table instead of globally lowering autovacuum
+      intervals. Keep an eye on autovacuum_max_workers, cost limits and replication slots.
+    codeExample: |
+      SELECT relname, n_live_tup, n_dead_tup, last_autovacuum, autovacuum_count
+      FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
+
+      SELECT pid, state, xact_start, now() - xact_start AS age, left(query, 80)
+      FROM pg_stat_activity
+      WHERE state IN ('idle in transaction', 'active') AND xact_start IS NOT NULL
+      ORDER BY age DESC;
+
+      ALTER TABLE orders SET (autovacuum_vacuum_scale_factor = 0.01,
+                              autovacuum_vacuum_threshold = 1000);
+    commonMistakes: |
+      Setting idle_in_transaction_session_timeout too high or not at all; running massive DELETEs for retention instead
+      of partition drops; running VACUUM FULL on a live large table (takes an ACCESS EXCLUSIVE lock); disabling
+      autovacuum to reduce I/O; ignoring orphaned logical replication slots; tuning autovacuum only globally.
+    interviewerExpectations: |
+      Explain tuple versions and the xmin horizon, why VACUUM cannot reclaim rows from long snapshots, how autovacuum
+      thresholds work, how to diagnose bloat and wraparound, and practical mitigations such as short transactions,
+      per-table settings, partitioning and monitoring replication slots.
+    followUps:
+      - prompt: How do you tune autovacuum for a high-churn table without hurting normal traffic?
+        answer: >
+          Lower scale_factor/threshold just for that table so vacuum runs more often on fewer dead tuples, and adjust
+          autovacuum_vacuum_cost_limit/cost_delay for that table or worker so it finishes without saturating I/O. Monitor
+          n_dead_tup, autovacuum_count and duration, and prefer smaller frequent vacuums over rare huge ones; partition
+          very large append-heavy tables so maintenance is per partition.
+      - prompt: How can a read replica delay vacuum on the primary?
+        answer: >
+          With hot_standby_feedback enabled, a long query on a replica sends its oldest xmin back to the primary, so the
+          primary's VACUUM cannot remove tuples that query still needs. Long reporting queries on standbys can therefore
+          cause bloat on the primary. Shorten standby queries, isolate reporting workloads, tune
+          max_standby_streaming_delay, or accept conflicts/cancellation; monitor xmin horizon across replicas.
+      - prompt: When does declarative partitioning help with vacuum and retention?
+        answer: >
+          Partitioning splits a huge table into smaller partitions that autovacuum can process independently, and
+          retention becomes DROP TABLE on old partitions or DETACH plus drop instead of a giant DELETE that leaves dead
+          tuples to vacuum. It also improves partition pruning for time-range queries. Costs include planner overhead
+          with many partitions, per-partition index management and constraints, so partition by access pattern and keep
+          partition counts reasonable.
+    references:
+      - title: "PostgreSQL docs - Routine Vacuuming"
+        url: https://www.postgresql.org/docs/current/routine-vacuuming.html
+      - title: "PostgreSQL docs - Monitoring Statistics"
+        url: https://www.postgresql.org/docs/current/monitoring-stats.html
+    related: [transaction-isolation-mvcc, postgres-deadlocks-locks, explain-analyze-slow-query]
+    frequentlyAsked: false
+
+  - slug: partial-expression-covering-indexes
+    topic: indexing-query-tuning
+    title: When should you use partial, expression and covering indexes, and what are their constraints?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CODING
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, postgresql, indexing, partial-index, covering-index]
+    quick: |
+      A partial index indexes only rows matching a WHERE predicate, so it is smaller and cheaper when queries always
+      target that subset (for example status = 'OPEN'). An expression index indexes a computed value like lower(email)
+      when queries use the exact same expression. A covering index adds payload columns with INCLUDE to enable
+      index-only scans. Each form has constraints: queries must match the predicate/expression, and covering scans still
+      fetch the heap for pages not marked all-visible.
+    detailed: |
+      Partial indexes work when the planner can prove the query predicate implies the index predicate; an index with
+      WHERE status = 'OPEN' will not serve queries that also filter other statuses or parameterize the status. They cut
+      index size, write cost and vacuum overhead for sparse predicates, and can enforce conditional uniqueness (for
+      example one active subscription per user). Expression indexes store the result of an immutable expression, so
+      lower(email) helps WHERE lower(email) = ? but not WHERE email ILIKE ?, and the expression in the query must match
+      the indexed expression (including casts/collation) for the planner to use it. Covering indexes put key columns used
+      for predicates and ordering first, then non-key output columns in INCLUDE; an index-only scan is possible when all
+      required columns are present and the visibility map says the heap page is all-visible, otherwise PostgreSQL still
+      visits the heap. All three increase write amplification and need statistics/ANALYZE awareness; use EXPLAIN
+      (ANALYZE, BUFFERS) to check index-only vs heap fetches and keep indexes aligned to real query shapes.
+    realWorld: |
+      A subscription service had 20 million rows but only 30k active subscriptions. Replacing a broad status index with
+      a partial unique index on (tenant_id, user_id) WHERE status = 'ACTIVE' both enforced the business rule and reduced
+      index size radically. A login query case-insensitive on email used lower(email); before the expression index it
+      did a seq scan, and after adding it with an exact matching predicate it used an index scan.
+    practicalExample: |
+      Pick an index form per access pattern: partial for sparse filtered queries and conditional uniqueness, expression
+      for case-insensitive or JSON/calculated lookups, INCLUDE for hot read projections. Validate with the real query
+      parameters and data distribution.
+    codeExample: |
+      -- Partial index + conditional uniqueness for active subscriptions
+      CREATE UNIQUE INDEX uq_active_subscription
+          ON subscriptions (tenant_id, user_id) WHERE status = 'ACTIVE';
+
+      -- Expression index for case-insensitive lookup
+      CREATE INDEX idx_users_lower_email ON users (lower(email));
+
+      -- Covering index for an ordered list projection
+      CREATE INDEX idx_orders_cover
+          ON orders (customer_id, created_at DESC) INCLUDE (total, status);
+
+      EXPLAIN (ANALYZE, BUFFERS)
+      SELECT total, status FROM orders
+      WHERE customer_id = 42 ORDER BY created_at DESC LIMIT 20;
+    commonMistakes: |
+      Writing a partial index predicate the query does not imply; using a non-immutable expression or mismatched casts
+      so the expression index is ignored; repeating key columns in INCLUDE instead of in the key; expecting an
+      index-only scan when recent writes/autovacuum leave pages not all-visible; adding covering indexes with huge
+      payload columns that bloat the index and slow writes.
+    interviewerExpectations: |
+      Explain when each index variant is appropriate, how the planner matches predicates/expressions, why index-only
+      scans depend on the visibility map, and the write/storage trade-offs of adding them.
+    followUps:
+      - prompt: Why might an expression index on lower(email) not be used for a case-insensitive lookup?
+        answer: >
+          The query must contain an expression the planner can match to the indexed one, such as WHERE lower(email) = ?;
+          ILIKE 'x' or comparing email directly will not match. Also check type/collation casts and that the function is
+          IMMUTABLE, and avoid wrapping the column differently (trim, cast, different collation). Verify with EXPLAIN
+          and ensure statistics exist for the expression.
+      - prompt: What makes an index-only scan possible, and why can it still touch the heap?
+        answer: >
+          Every column needed by the query must be available in the index (key or INCLUDE), and PostgreSQL must know
+          the row is visible to all sessions from the visibility map. If a page is not all-visible (recent writes or
+          vacuum lag), it still performs a heap fetch for visibility checking; EXPLAIN (ANALYZE, BUFFERS) shows heap
+          fetches versus index-only scans, so vacuum health affects covering index effectiveness.
+    references:
+      - title: "PostgreSQL docs - Partial Indexes"
+        url: https://www.postgresql.org/docs/current/indexes-partial.html
+      - title: "PostgreSQL docs - Index-Only Scans and Covering Indexes"
+        url: https://www.postgresql.org/docs/current/indexes-index-only-scans.html
+    related: [composite-index-column-order, explain-analyze-slow-query, postgres-mvcc-vacuum-bloat]
+    frequentlyAsked: false
+
+  - slug: keyset-pagination-vs-offset
+    topic: sql-fundamentals
+    title: Why is OFFSET pagination slow at scale, and how do you implement correct keyset pagination?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, pagination, performance, postgresql]
+    quick: |
+      OFFSET N tells PostgreSQL to generate and discard N rows on every request, so page 10,000 scans tens of thousands of
+      index/heap entries and latency grows linearly; concurrent inserts also shift rows between pages. Keyset (seek)
+      pagination remembers the last row's sort values and asks for rows strictly after it using a composite predicate and
+      matching index, so every page costs roughly the same and stays stable across changes.
+    detailed: |
+      For ORDER BY created_at DESC with OFFSET, the database still walks the index in order and throws away skipped
+      entries (and must sort when the order does not match an index). At high offsets this burns CPU/IO and can produce
+      duplicate/missing items when rows are inserted or deleted between page requests. Keyset pagination uses a cursor
+      containing the last seen ordering tuple, for example (created_at, id), and a tuple comparison
+      (created_at, id) < (:last_created_at, :last_id) ORDER BY created_at DESC, id DESC LIMIT :size. The id tie-breaker
+      is essential because created_at is not unique. An index on (tenant_id, created_at DESC, id DESC) lets the scan
+      seek directly to the cursor position. Cursors should be opaque, validated and base64-encoded; never allow clients
+      to supply arbitrary SQL or inconsistent sort fields. Keyset does not support random page numbers or easily
+      jumping to page N, and changing filters invalidates the cursor; for admin UIs that need page numbers, cap offset,
+      snapshot or export asynchronously. Also avoid SELECT * and count(*) on every page; return hasMore by fetching
+      limit + 1.
+    realWorld: |
+      An order history endpoint used OFFSET 20 with a sort that caused filesort; at 2 million rows later pages took
+      seconds and monitoring showed request latency growing with page depth. Switching to a keyset cursor on
+      (tenant_id, created_at DESC, id DESC) with limit+1 made every page a few milliseconds and stopped duplicate rows
+      appearing when new orders were placed mid-scroll.
+    practicalExample: |
+      Fetch limit + 1 rows; if limit + 1 rows come back there is a next page. Encode the last row's (created_at, id) in
+      a cursor token for the client, and reverse comparison/order when navigating backward.
+    codeExample: |
+      -- Index supporting the seek order
+      CREATE INDEX idx_orders_tenant_created_id
+          ON orders (tenant_id, created_at DESC, id DESC);
+
+      -- First page
+      SELECT id, created_at, total FROM orders
+      WHERE tenant_id = 42
+      ORDER BY created_at DESC, id DESC
+      LIMIT 21;
+
+      -- Next page using the last row's (created_at, id) as the cursor
+      SELECT id, created_at, total FROM orders
+      WHERE tenant_id = 42
+        AND (created_at, id) < (:last_created_at, :last_id)
+      ORDER BY created_at DESC, id DESC
+      LIMIT 21;
+    commonMistakes: |
+      Ordering only by a non-unique column without a tie-breaker; missing an index matching both filter and sort order;
+      allowing negative/huge OFFSET values; computing exact count(*) on every page over huge tables; treating keyset
+      cursors as deterministic across filter changes; encoding cursor values unvalidated; fetching full page plus one
+      but forgetting to strip it from the response.
+    interviewerExpectations: |
+      Explain the cost model of OFFSET, why concurrent writes destabilize pages, the tuple comparison and tie-breaker
+      requirement, index design for seek pagination, cursors/hasMore, and when offset or other approaches are still
+      acceptable.
+    followUps:
+      - prompt: How do you support backward previous-page navigation with keyset pagination?
+        answer: >
+          Include direction in the cursor. For previous, compare in the opposite direction (created_at, id) > (cursor)
+          and ORDER BY created_at ASC, id ASC with your index, then reverse the returned rows in memory before sending
+          them. Keep separate next/prev cursor tokens so the client does not have to know the SQL details, and validate
+          that the cursor matches the requested sort/filter.
+      - prompt: When is OFFSET still acceptable, and how would you make deep admin pagination usable?
+        answer: >
+          OFFSET is fine for small result sets, bounded exports, or early pages with good indexes and a hard maximum
+          offset. For deep admin pagination, constrain filters, cap offset and return an error or require keyset
+          continuation; use asynchronous exports or server-side cursors for large scans, avoid exact counts (use
+          estimates or cached counts), and warn users that page numbers shift under concurrent writes.
+    references:
+      - title: "PostgreSQL docs - LIMIT and OFFSET"
+        url: https://www.postgresql.org/docs/current/queries-limit.html
+      - title: "PostgreSQL docs - Indexes and ORDER BY"
+        url: https://www.postgresql.org/docs/current/indexes-ordering.html
+    related: [composite-index-column-order, partial-expression-covering-indexes, explain-analyze-slow-query]
+    frequentlyAsked: false
+
+  - slug: jsonb-vs-normalized-tables
+    topic: sql-fundamentals
+    title: When should you store data as JSONB versus normalized relational tables in PostgreSQL?
+    difficulty: HARD
+    experienceLevel: LEAD
+    questionType: ARCHITECTURE
+    javaVersion: "PostgreSQL 14+"
+    tags: [postgresql, jsonb, data-modeling, indexing]
+    quick: |
+      Normalize entities with relationships, constraints, frequent updates and analytics: foreign keys, unique/check
+      constraints and joins are first-class in relational tables. Use JSONB for genuinely schemaless, sparse or
+      externally-owned attributes and documents you read/write together, often as a hybrid with core fields in columns
+      and flexible attributes in JSONB. JSONB has limited typed constraints, updates rewrite the whole document, and
+      indexing works through expression or GIN indexes.
+    detailed: |
+      JSONB stores parsed binary JSON supporting containment @>, key existence ?, path operators and GIN indexing.
+      It is a poor substitute for normalized tables when fields are required relational entities, need foreign keys,
+      unique constraints, frequent single-field updates, tight type checks or heavy joins/aggregations: PostgreSQL does
+      not enforce a JSON schema by default (you can add CHECK constraints or validate in application/DB), numeric types
+      can be awkward, and every update writes a new copy of the whole document which increases WAL, vacuum and
+      contention on large documents. Large values may be TOASTed and compressed, adding CPU on read/write. Use GIN
+      jsonb_path_ops for faster/smaller containment-only indexes, default jsonb_ops if you need key/array operators,
+      or expression indexes on specific extracted paths for known hot queries. A common design promotes stable,
+      queried, constrained fields to real columns (tenant_id, status, created_at) while keeping variable attributes or
+      external payloads in JSONB, with a check that it is an object and a schema_version field. Avoid indexing huge
+      JSONB documents indiscriminately; plan migrations by backfilling new columns and eventually removing old keys.
+    realWorld: |
+      A product catalog started with all data in one JSONB column; listing by tenant and filtering by color/price
+      became slow and invalid documents slipped in. They promoted tenant_id, name, status and price to typed columns
+      with indexes/constraints, kept sparse per-category attributes in JSONB with a GIN index, and added a CHECK for
+      object shape plus application validation; heavy updates on large documents and TOAST overhead dropped sharply.
+    practicalExample: |
+      Model core lifecycle fields as columns, add a jsonb attributes column for sparse metadata, validate shape with a
+      CHECK, index known JSON paths with expression indexes or use jsonb_path_ops GIN for containment queries.
+    codeExample: |
+      CREATE TABLE products (
+          id bigint PRIMARY KEY,
+          tenant_id bigint NOT NULL,
+          name text NOT NULL,
+          status text NOT NULL DEFAULT 'DRAFT',
+          attributes jsonb NOT NULL DEFAULT '{}'::jsonb,
+          CONSTRAINT attributes_is_object CHECK (jsonb_typeof(attributes) = 'object')
+      );
+
+      CREATE INDEX idx_products_attrs_gin
+          ON products USING gin (attributes jsonb_path_ops);
+
+      CREATE INDEX idx_products_attr_color
+          ON products ((attributes ->> 'color'));
+
+      SELECT id, name FROM products
+      WHERE tenant_id = 42 AND attributes @> '{"color":"red"}'::jsonb;
+    commonMistakes: |
+      Using JSONB for join-heavy entities and foreign keys; assuming JSONB enforces schema or types; indexing every
+      JSONB column with GIN without checking operator needs and write cost; repeatedly updating one key in a huge
+      document; using ->> in WHERE without a matching expression index; forgetting JSONB null vs SQL NULL semantics.
+    interviewerExpectations: |
+      Compare modeling trade-offs around constraints, relationships, updates, indexing and querying; propose a hybrid
+      column plus JSONB design; explain GIN jsonb_path_ops vs expression indexes and TOAST/write-amplification effects.
+    followUps:
+      - prompt: Why does GIN jsonb_path_ops differ from default jsonb_ops, and when can it not help?
+        answer: >
+          jsonb_path_ops indexes hashes of path/value pairs, making it smaller and faster for containment queries with
+          @>, but it does not support key-existence operators (?, ?|, ?&) or some array containment forms. Default
+          jsonb_ops supports more operators but is larger and slower to update. Neither helps queries filtering on a
+          transformed value or non-indexable pattern unless you add a targeted expression index or rewrite the query;
+          GIN also has higher write amplification and pending-list maintenance.
+      - prompt: What are the write-amplification and TOAST implications of large JSONB documents?
+        answer: >
+          PostgreSQL MVCC updates write a new row version, so changing one key rewrites the entire JSONB datum and its
+          WAL; large values are TOASTed and compressed out of line, requiring detoasting on reads and more I/O. Hot
+          large documents increase vacuum work, lock contention and replication bandwidth. Keep JSONB documents modest,
+          split large or independently updated sections into columns/child tables, avoid updating whole blobs
+          frequently, and do not GIN-index huge documents without measuring.
+    references:
+      - title: "PostgreSQL docs - JSON Types"
+        url: https://www.postgresql.org/docs/current/datatype-json.html
+      - title: "PostgreSQL docs - JSON Functions and Operators"
+        url: https://www.postgresql.org/docs/current/functions-json.html
+    related: [partial-expression-covering-indexes, postgres-mvcc-vacuum-bloat, rds-vs-dynamodb-tradeoffs]
+    frequentlyAsked: false

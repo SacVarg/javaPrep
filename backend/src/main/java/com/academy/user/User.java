@@ -19,8 +19,11 @@ public class User {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true)
+    @Column(unique = true)
     private String email;
+
+    @Column(unique = true, length = 60)
+    private String username;
 
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
@@ -30,6 +33,9 @@ public class User {
 
     @Column(nullable = false, length = 20)
     private String role = "USER";
+
+    @Column(nullable = false)
+    private boolean active = true;
 
     @Column(name = "target_role", length = 100)
     private String targetRole;

@@ -103,3 +103,4 @@ app:
     max-bytes: 524288
     max-redirects: 3
     max-summary-chars: 700
+    max-content-chars: ${APP_INGESTION_MAX_CONTENT_CHARS:20000}

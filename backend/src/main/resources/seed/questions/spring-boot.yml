@@ -50,6 +50,13 @@ questions:
     references:
       - title: "Spring Boot - Auto-configuration"
         url: https://docs.spring.io/spring-boot/reference/using/auto-configuration.html
+    followUps:
+      - prompt: "Why is user configuration evaluated before auto-configuration?"
+        answer: "Auto-configuration classes are processed after user beans and use conditions such as @ConditionalOnMissingBean, so declaring your own bean backs off the default. Imports-file ordering and @AutoConfigureBefore/After control evaluation."
+      - prompt: "How do you debug why an auto-configuration did or did not apply?"
+        answer: "Run with --debug or inspect actuator conditions to see positive/negative matches and reasons; check @ConditionalOnClass/@ConditionalOnProperty/@ConditionalOnMissingBean and whether AutoConfiguration.imports lists the class."
+    related: [spring-boot-config-precedence, spring-boot-condition-config-failure-analyzer, spring-boot-testing-slices, spring-bean-lifecycle-scopes]
+    frequentlyAsked: true
 
   - slug: spring-boot-config-precedence
     topic: configuration
@@ -91,6 +98,13 @@ questions:
     interviewerExpectations: |
       List key precedence sources, explain profiles and relaxed binding, and describe fail-fast validation and
       secret management practices.
+    followUps:
+      - prompt: "Why can @ConfigurationProperties binding fail silently or use unexpected values?"
+        answer: "Relaxed binding maps ORDER_SERVICE_TIMEOUT to order.service.timeout, but typos or defaults can leave values unset. Use @Validated with constraints and fail startup when required config is missing; prefer typed properties over scattered @Value."
+      - prompt: "How do you keep secrets out of logs and actuator?"
+        answer: "Store secrets in environment/secret managers, never in git or default YAML, avoid logging configuration objects, restrict actuator env/heapdump exposure and sanitize custom endpoints. Provide rotation support."
+    related: [spring-boot-auto-configuration, spring-boot-externalized-config-secrets-binding, actuator-health-kubernetes-probes, iam-least-privilege-secrets-cost]
+    frequentlyAsked: true
 
   - slug: actuator-health-kubernetes-probes
     topic: actuator-observability
@@ -144,6 +158,13 @@ questions:
     interviewerExpectations: |
       Distinguish liveness vs readiness, explain safe exposure and metrics/tracing integration, and discuss
       graceful shutdown and observability practices.
+    followUps:
+      - prompt: "What is the difference between liveness and readiness failure in Kubernetes?"
+        answer: "Liveness failure restarts the container, so it should fail only when the process is stuck and cannot recover. Readiness failure removes the pod from endpoints without restarting, so temporary downstream outages can be reflected there."
+      - prompt: "Which metric tags are dangerous in Micrometer and how do you avoid them?"
+        answer: "High-cardinality tags such as userId, requestId, raw URL or exception message explode time-series count and memory. Use bounded tags like method, endpoint template and status class; put IDs in logs/exemplars and use MeterFilter to deny tags."
+    related: [spring-boot-graceful-shutdown, spring-boot-actuator-custom-metrics-observation, spring-boot-config-precedence, kubernetes-deployment-rolling-probes]
+    frequentlyAsked: false
 
   - slug: spring-boot-testing-slices
     topic: testing
@@ -188,6 +209,13 @@ questions:
     interviewerExpectations: |
       Explain the testing pyramid in Spring terms, slice annotations and trade-offs, Testcontainers for fidelity,
       and context caching/isolation.
+    followUps:
+      - prompt: "Why can many @SpringBootTest classes make a suite slow even if tests are short?"
+        answer: "Spring caches contexts by configuration; each distinct slice, property, profile or mock combination builds a new context. Consolidate configurations, use narrower slices and reuse Testcontainers to reduce context rebuilds."
+      - prompt: "What does @DataJpaTest do with transactions and the database by default?"
+        answer: "It configures an embedded database (replaced unless replace=NONE) and wraps each test in a transaction rolled back afterwards. For PostgreSQL fidelity use Testcontainers plus @AutoConfigureTestDatabase(replace=NONE) and flush/clear when asserting effects."
+    related: [spring-boot-auto-configuration, spring-boot-graceful-shutdown, spring-boot-condition-config-failure-analyzer, spring-boot-config-precedence]
+    frequentlyAsked: false
 
   - slug: spring-boot-graceful-shutdown
     topic: actuator-observability
@@ -232,3 +260,273 @@ questions:
     interviewerExpectations: |
       Explain the sequence of SIGTERM, endpoint removal, readiness and graceful shutdown, identify non-HTTP
       components needing draining, and align timeouts with Kubernetes.
+    followUps:
+      - prompt: "Why can a preStop sleep be necessary even with graceful shutdown enabled?"
+        answer: "Kubernetes removes the endpoint and sends SIGTERM concurrently while endpoint removal propagates asynchronously. A short preStop delay lets traffic stop before the listener closes; readiness should also flip to DOWN while draining."
+      - prompt: "How should Kafka consumers and async executors participate in shutdown?"
+        answer: "They are not automatically drained by HTTP graceful shutdown. Stop polling, finish in-flight records and shut down executors in SmartLifecycle/DisposableBean hooks with timeouts aligned under the Kubernetes termination grace period."
+    related: [actuator-health-kubernetes-probes, spring-boot-actuator-custom-metrics-observation, kubernetes-deployment-rolling-probes, resilience-timeouts-circuit-breakers]
+    frequentlyAsked: false
+
+  - slug: spring-boot-condition-config-failure-analyzer
+    topic: auto-configuration
+    title: "Why didn't my auto-configuration apply? Explain conditions, ordering, condition reports and FailureAnalyzers."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, auto-configuration, conditions, diagnostics]
+    quick: |
+      Auto-configuration classes are conditional. @ConditionalOnClass checks the classpath, @ConditionalOnMissingBean
+      backs off when a user bean exists, @ConditionalOnProperty checks config and @ConditionalOnWebApplication
+      checks context type. Ordering via @AutoConfigureBefore/After matters; inspect the condition evaluation report
+      with --debug or actuator conditions. FailureAnalyzers turn startup exceptions into actionable diagnostics.
+    detailed: |
+      Conditions are evaluated by the condition evaluator against the environment, bean factory, classloader and
+      resources. @ConditionalOnBean/@ConditionalOnMissingBean depend on registered bean definitions and ordering;
+      they belong primarily in auto-configuration classes, not arbitrary user @Configuration classes where order is
+      less predictable. Use @ConditionalOnClass carefully with ASM metadata so optional classes are not loaded
+      directly, and guard return types/config methods appropriately. Boot 3 loads auto-configurations from
+      META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports; custom libraries should
+      use @AutoConfiguration plus conditions and be tested in isolation with ApplicationContextRunner and
+      FilteredClassLoader. To diagnose, run --debug, inspect actuator/conditions, verify property names/values and
+      check bean overriding (disabled by default). FailureAnalyzer implementations registered in spring.factories
+      translate known startup exceptions into FailureAnalysis with description and action, improving operator UX.
+    realWorld: |
+      A shared starter's cache auto-configuration was ordered before user configuration and its
+      @ConditionalOnMissingBean was evaluated too early, creating duplicates or skipping wrongly. Adding explicit
+      @AutoConfigureAfter and moving conditions into the auto-configuration fixed it. A custom FailureAnalyzer then
+      detected a missing JWT secret and printed the exact env var to set instead of a nested bean creation stack trace.
+    practicalExample: |
+      Test custom auto-configs with ApplicationContextRunner, expose /actuator/conditions only internally, and add a
+      FailureAnalyzer for a missing required configuration exception.
+    codeExample: |
+      @AutoConfiguration
+      @ConditionalOnClass(CacheManager.class)
+      @ConditionalOnProperty(prefix = "app.cache", name = "enabled", havingValue = "true", matchIfMissing = true)
+      public class AppCacheAutoConfiguration {
+          @Bean
+          @ConditionalOnMissingBean
+          CacheManager cacheManager(AppCacheProperties props) { /* ... */ }
+      }
+
+      public class MissingJwtSecretFailureAnalyzer extends AbstractFailureAnalyzer<MissingJwtSecretException> {
+          @Override protected FailureAnalysis analyze(Throwable root, MissingJwtSecretException ex) {
+              return new FailureAnalysis("JWT secret is missing.", "Set APP_JWT_SECRET or app.jwt.secret.", ex);
+          }
+      }
+    commonMistakes: |
+      Using @ConditionalOnBean on ordinary @Configuration classes with unpredictable ordering; referencing optional
+      classes directly; excluding whole auto-configurations instead of overriding a bean/property; not testing with
+      ApplicationContextRunner; ignoring the condition report; fighting duplicate bean definitions instead of fixing
+      ordering/conditions.
+    interviewerExpectations: |
+      Explain condition types and ordering, auto-configuration imports and extension patterns, diagnostic tools,
+      and custom FailureAnalyzer/ApplicationContextRunner testing.
+    followUps:
+      - prompt: "Why is @ConditionalOnMissingBean risky on a user @Configuration class?"
+        answer: "User configuration processing order can be unpredictable relative to other config classes, so the condition may evaluate before the intended bean definition is registered. It is designed mainly for auto-configuration classes whose order is controlled with @AutoConfigureBefore/After."
+      - prompt: "How do you unit test a custom auto-configuration in isolation?"
+        answer: "Use ApplicationContextRunner with AutoConfigurations.of(...), withPropertyValues, withUserConfiguration and FilteredClassLoader to simulate missing classes. Assert hasSingleBean/doesNotHaveBean and failure conditions without booting the whole application."
+    references:
+      - title: "Spring Boot - Creating Your Own Auto-configuration"
+        url: https://docs.spring.io/spring-boot/reference/features/developing-auto-configuration.html
+      - title: "Spring Boot - SpringApplication"
+        url: https://docs.spring.io/spring-boot/reference/features/spring-application.html
+    related: [spring-boot-auto-configuration, spring-boot-testing-slices, spring-boot-externalized-config-secrets-binding, spring-boot-config-precedence]
+    frequentlyAsked: false
+  - slug: spring-boot-externalized-config-secrets-binding
+    topic: configuration
+    title: "How do you bind external configuration and secrets safely in Spring Boot, including config trees and rotation?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: SCENARIO
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, configuration, secrets, configtree, validation]
+    quick: |
+      Bind grouped config with @ConfigurationProperties records and @Validated constraints; profiles and
+      spring.config.import select environment sources, while env vars and secret managers override packaged YAML.
+      Never commit secrets or log config objects. In Kubernetes use mounted secrets via config trees
+      (spring.config.import=configtree:/etc/secrets/), restrict actuator exposure and plan rotation explicitly.
+    detailed: |
+      Precedence is CLI args > SPRING_APPLICATION_JSON > Java system properties > OS env vars > profile-specific
+      external/internal config > application external/internal > defaults. spring.config.import supports additional
+      files, configtree directories (each file name becomes a property) and secret managers; optional: makes missing
+      imports non-fatal and can hide production misconfiguration. Relaxed binding maps env var names to
+      @ConfigurationProperties; constructor binding on records gives immutable typed config, and JSR-303 validation
+      fails startup fast for missing/invalid values. Avoid default secret values in packaged YAML and avoid
+      @Value sprawl for related settings. Secrets should come from a secret manager (Vault, AWS Secrets Manager) or
+      Kubernetes Secret volume; environment variables are simpler but can leak in process listings. Mask secrets in
+      toString/logs and restrict /actuator/env and custom endpoints. Rotation requires overlapping old/new
+      credentials (dual keys, connection pool/client refresh) and rolling restart or controlled refresh; changing
+      env vars inside a running container is not possible.
+    realWorld: |
+      A service had a default JWT secret in application.yml and shipped it to production. Moving secrets to a
+      Kubernetes mounted configtree, adding @Validated startup checks without defaults and limiting actuator
+      exposure closed the gap. For DB credential rotation they added a second DB user/key, rolled pods, then removed
+      the old credential after verifying connections.
+    practicalExample: |
+      Import a mounted secret directory as a config tree, validate required app properties at startup, and reference
+      the imported property from datasource config without committing values.
+    codeExample: |
+      spring:
+        config:
+          import: "configtree:/etc/secrets/"
+        datasource:
+          url: ${DB_URL}
+          username: ${DB_USERNAME}
+          password: ${DB_PASSWORD}
+      @Validated
+      @ConfigurationProperties(prefix = "app.jwt")
+      public record JwtProperties(@NotBlank String secret, @Min(60) long ttlSeconds) {}
+    commonMistakes: |
+      Committing secrets or defaults in application.yml; logging configuration records or Environment; trusting
+      actuator sanitization for custom endpoints; refresh without rebuilding pools/token clients; optional: hiding a
+      missing production secret mount; treating profiles as a security boundary.
+    interviewerExpectations: |
+      Explain precedence/import/configtree/secret managers, typed validated binding and fail-fast behavior, rotation
+      mechanics, and leakage risks through logs, actuator and defaults.
+    followUps:
+      - prompt: "How does optional: in spring.config.import hide production misconfiguration?"
+        answer: "optional: makes a missing import non-fatal, useful in local development but dangerous in production if a secret volume fails to mount. Use required imports in production or validate required properties so startup fails fast instead of running with partial config."
+      - prompt: "How would you rotate a database or JWT secret with minimal downtime?"
+        answer: "Use overlapping valid credentials/keys (accept old and new signing keys, dual DB credentials), update the secret source, perform a rolling restart or controlled refresh so clients/pools recreate, verify new credentials, then retire the old ones. Never rely on changing env vars in a running container."
+    references:
+      - title: "Spring Boot - Externalized Configuration"
+        url: https://docs.spring.io/spring-boot/reference/features/external-config.html
+      - title: "Spring Boot - Config Tree Support"
+        url: https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.files.configtree
+    related: [spring-boot-config-precedence, spring-boot-condition-config-failure-analyzer, actuator-health-kubernetes-probes, iam-least-privilege-secrets-cost]
+    frequentlyAsked: false
+  - slug: spring-boot-actuator-custom-metrics-observation
+    topic: actuator-observability
+    title: "How do you add meaningful custom metrics and observations in Spring Boot without cardinality or latency traps?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, micrometer, metrics, observation, observability]
+    quick: |
+      Inject MeterRegistry or ObservationRegistry; use Counter/Timer/DistributionSummary with bounded tags,
+      configure SLO histogram buckets and use the Observation API to emit metrics, traces and logs consistently.
+      Never tag raw userIds/requestIds/messages. Watch instrumentation overhead on hot paths, polled health checks
+      and scrape costs, and test meters with SimpleMeterRegistry/TestObservationRegistry.
+    detailed: |
+      Micrometer uses dotted names in code (exported to Prometheus underscores) and key-value tags. Good tags are
+      bounded: HTTP method, endpoint template, status class, provider name, outcome; IDs/PII belong in logs/traces or
+      exemplars, not tags. MeterFilter can deny/rename tags or add common tags, and gauges should avoid strong
+      references/leaks. Timers with SLO buckets and percentile histograms power latency alerts. Spring Boot 3
+      integrates the Observation API with Micrometer Tracing (traceId/spanId) and metrics; @Observed or
+      Observation.createNotStarted instruments methods, and lowCardinality/highCardinality key values separate
+      metrics tags from trace/span data. Health indicators should be fast and cached; liveness must stay local,
+      readiness may check critical dependencies, and expensive checks need timeouts. Secure/limit actuator endpoint
+      exposure and test metric names/tags in unit tests. Avoid per-request meter creation and logging at debug for
+      every hot call; measure instrumentation overhead.
+    realWorld: |
+      A metrics tag included raw URL and customerId, causing a Prometheus cardinality explosion and scrape timeouts.
+      Replacing raw paths with endpoint templates, dropping customerId and using exemplars/logs for IDs reduced
+      time series drastically. Adding SLO buckets and observations around payment calls exposed timeout percentage
+      and sliding-window latency that averages had hidden.
+    practicalExample: |
+      Wrap an external provider call in an Observation with bounded provider/outcome tags and exception events;
+      assert registered timer tags using SimpleMeterRegistry in a test.
+    codeExample: |
+      @Service
+      class PaymentClient {
+          private final ObservationRegistry observations;
+          PaymentClient(ObservationRegistry observations) { this.observations = observations; }
+          Receipt pay(PaymentCommand cmd) {
+              return Observation.createNotStarted("payment.charge", observations)
+                  .lowCardinalityKeyValue("provider", cmd.provider())
+                  .observe(() -> doPay(cmd));
+          }
+      }
+      // Avoid: registry.counter("orders", "userId", userId).increment();
+    commonMistakes: |
+      High-cardinality tags (userId, raw URI, exception message); creating new meters per request and never removing;
+      tagging secrets/PII; deep checks on liveness causing restart loops; ignoring histogram cost/overhead; exposing
+      all actuator endpoints; metrics used for exact per-user audit.
+    interviewerExpectations: |
+      Explain MeterRegistry/Observation API, cardinality discipline, SLO histograms/exemplars, health/readiness
+      design, PII/overhead risks, actuator security and test strategy.
+    followUps:
+      - prompt: "Why is tagging an exception message or raw request path dangerous in Micrometer?"
+        answer: "Every unique value creates a new time series, causing cardinality explosion, memory pressure and slow scrapes. Tag bounded values such as exception class/status/endpoint template and keep detailed messages/IDs in logs or sampled traces."
+      - prompt: "Where should observations/metrics sit relative to @Transactional or retries?"
+        answer: "Instrument the operation you actually need to measure, such as each external attempt or the whole use case, intentionally at the right layer. Be aware of retry/AOP ordering so retries are not double-counted, and avoid adding heavy instrumentation while holding long DB transactions."
+    references:
+      - title: "Spring Boot - Metrics"
+        url: https://docs.spring.io/spring-boot/reference/actuator/metrics.html
+      - title: "Spring Boot - Observability"
+        url: https://docs.spring.io/spring-boot/reference/actuator/observability.html
+      - title: "Micrometer - Observation"
+        url: https://docs.micrometer.io/micrometer/reference/observation.html
+    related: [actuator-health-kubernetes-probes, spring-boot-graceful-shutdown, spring-boot-config-precedence, resilience-timeouts-circuit-breakers]
+    frequentlyAsked: false
+  - slug: spring-boot-test-context-caching-testcontainers
+    topic: testing
+    title: "How do you keep Spring Boot integration tests fast, isolated and realistic with slices, caching and Testcontainers?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, testing, testcontainers, context-caching]
+    quick: |
+      Use the smallest slice that proves behavior: plain JUnit for logic, @WebMvcTest for MVC/security filters,
+      @DataJpaTest for JPA and @SpringBootTest for wiring/E2E. Spring caches contexts by configuration; keep test
+      configurations consistent and few. Use Testcontainers PostgreSQL/Kafka with @ServiceConnection for fidelity,
+      clean state explicitly, and avoid @DirtiesContext unless truly needed.
+    detailed: |
+      The context cache key includes @SpringBootTest properties, active profiles, @MockBean/@MockitoBean, @Import,
+      @TestConfiguration and customizers; every unique combination boots another context. Context eviction and
+      @DirtiesContext add rebuild time. @WebMvcTest loads controllers/advice/converters and can import security
+      config while services are mocked; @DataJpaTest configures an embedded DB by default (replace=NONE to keep
+      Testcontainers), wraps each test in a rolled-back transaction and flushes/clears when needed. Testcontainers
+      with @ServiceConnection wires connections automatically in Boot 3.1+, but containers must be static/shared
+      for reuse and proper lifecycle. Database rollback does not isolate async listeners, Kafka consumers or
+      separate transactions: use unique data, truncation jobs or Awaitility and explicit cleanup. Test security
+      through MockMvc/real filters, disable external integrations with test profiles/WireMock, inject Clock for
+      time-sensitive logic, and avoid H2-only SQL hiding PostgreSQL behavior.
+    realWorld: |
+      A suite of 300 tests created 60 Spring contexts and took twelve minutes due to per-test mocks/properties. The
+      team moved pure logic to unit tests, standardized a test profile, reused one PostgreSQL container with
+      @ServiceConnection and reduced to three contexts, cutting runtime to about two minutes. The real database also
+      caught a JSONB query bug that H2 had hidden.
+    practicalExample: |
+      Use @DataJpaTest with @AutoConfigureTestDatabase(replace=NONE) and a static @ServiceConnection PostgreSQL
+      container; use @WebMvcTest with @MockitoBean for controller tests and one @SpringBootTest for the critical flow.
+    codeExample: |
+      @DataJpaTest
+      @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+      @Testcontainers
+      class OrderRepositoryTest {
+          @Container @ServiceConnection
+          static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+          @Autowired OrderRepository repository;
+          @Test void findsByStatusUsingPartialIndex() { /* PostgreSQL-specific assertion */ }
+      }
+    commonMistakes: |
+      Making every test @SpringBootTest; changing properties/mocks per test and creating many contexts; using
+      @DirtiesContext everywhere; relying on H2 for PostgreSQL semantics; shared dirty data causing order-dependent
+      tests; starting containers per test; forgetting async cleanup; putting production secrets in test config.
+    interviewerExpectations: |
+      Explain slice selection and context-cache keys, Testcontainers/@ServiceConnection reuse, isolation including
+      async pitfalls, and how to diagnose slow or flaky suites.
+    followUps:
+      - prompt: "Why does adding @MockBean or @MockitoBean slow down the whole suite?"
+        answer: "It customizes the application context and changes the context cache key, so Spring creates a separate context for that combination instead of reusing an existing one. Limit distinct mock configurations, centralize shared test config or use narrower slices."
+      - prompt: "Why might @Transactional test rollback fail to isolate Kafka or async listener data?"
+        answer: "Async consumers run on another thread/connection outside the test transaction, so writes/consumption commit and can leak into later tests. Use unique keys, explicit cleanup/topic reset and Awaitility for completion rather than relying on rollback."
+    references:
+      - title: "Spring Boot - Testing"
+        url: https://docs.spring.io/spring-boot/reference/testing/spring-boot-applications.html
+      - title: "Spring Boot - Testcontainers"
+        url: https://docs.spring.io/spring-boot/reference/testing/testcontainers.html
+      - title: "Spring Framework - Context Caching"
+        url: https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/ctx-management/caching.html
+    related: [spring-boot-testing-slices, spring-boot-auto-configuration, flyway-migrations-jpa-schema-validation, spring-boot-condition-config-failure-analyzer]
+    frequentlyAsked: false

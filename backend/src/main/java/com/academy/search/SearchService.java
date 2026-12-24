@@ -83,7 +83,7 @@ public class SearchService {
     private List<SearchResult> searchQuestions(String q) {
         Map<Long, String> subjectTitles = subjectRepository.findAll().stream()
                 .collect(Collectors.toMap(Subject::getId, Subject::getTitle));
-        List<Question> matches = questionRepository.findAll().stream()
+        List<Question> matches = questionRepository.findByPublicationStatus(QuestionService.PUBLISHED).stream()
                 .filter(x -> contains(x.getTitle(), q) || contains(x.getTags(), q) || contains(x.getCodeExample(), q))
                 .limit(20).toList();
         Map<Long, String> quickAnswers = answerRepository.findByQuestionIdIn(matches.stream().map(Question::getId).toList())

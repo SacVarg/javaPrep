@@ -10,6 +10,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 
 import java.util.List;
+import java.util.Map;
 
 public final class QuestionDtos {
 
@@ -18,16 +19,19 @@ public final class QuestionDtos {
 
     public record SubjectSummary(
             Long id, String slug, String title, String description, String category, String icon, String color,
-            long topicCount, long questionCount, long attemptedCount, long masteredCount
+            long topicCount, long questionCount, long attemptedCount, long masteredCount,
+            long frequentlyAskedCount, Map<String, Long> difficultyCounts
     ) {
     }
 
-    public record SubtopicDto(Long id, String slug, String title, String description) {
+    public record SubtopicDto(Long id, String slug, String title, String description,
+                              long questionCount, long attemptedCount, long masteredCount) {
     }
 
     public record TopicDto(
             Long id, String slug, String title, String description, String level,
-            long questionCount, long attemptedCount, long masteredCount, List<SubtopicDto> subtopics
+            long questionCount, long attemptedCount, long masteredCount,
+            long frequentlyAskedCount, Map<String, Long> difficultyCounts, List<SubtopicDto> subtopics
     ) {
     }
 
@@ -51,7 +55,7 @@ public final class QuestionDtos {
             Long topicId, String topicTitle, String subtopicTitle,
             Difficulty difficulty, ExperienceLevel experienceLevel, QuestionType questionType,
             List<String> tags, String javaVersion, String springVersion,
-            ProgressStatus status, boolean bookmarked, boolean hasNote
+            ProgressStatus status, boolean bookmarked, boolean hasNote, boolean frequentlyAsked
     ) {
     }
 
@@ -65,7 +69,7 @@ public final class QuestionDtos {
             String commonMistakes, String interviewerExpectations,
             List<FollowUpDto> followUps, List<RelatedQuestionDto> related,
             List<ReferenceDto> references,
-            ProgressDto progress, boolean bookmarked, String note
+            ProgressDto progress, boolean bookmarked, String note, boolean frequentlyAsked
     ) {
     }
 

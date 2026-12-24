@@ -1,5 +1,6 @@
 subject: redis-caching
 questions:
+
   - slug: cache-aside-stampede
     topic: caching-strategies
     title: Explain cache-aside and how you prevent cache stampedes and penetration.
@@ -55,9 +56,13 @@ questions:
     followUps:
       - prompt: Why is deleting the cache after a DB update usually safer than updating it?
         answer: Updating cache after DB write has race conditions with concurrent reads loading old data; delete-then-load with TTL converges better, though even delete has a race that TTL and versioning/change events mitigate.
+      - prompt: "Why can a fixed TTL create an avalanche across many keys, and how do you prevent it?"
+        answer: "If a large batch of keys is warmed or expired at the same time, their reloads hit the database together. Add TTL jitter, stagger warmup, use stale-while-revalidate/single-flight, keep a bounded local L1 cache, and place a bulkhead or circuit breaker in front of the DB so a cache outage degrades gracefully instead of taking the database down."
     references:
       - title: "Redis docs - Client-side caching and patterns"
         url: https://redis.io/docs/latest/develop/clients/client-side-caching/
+    related: [cache-invalidation-consistency, redis-eviction-persistence, redis-rate-limiting-algorithms]
+    frequentlyAsked: true
 
   - slug: redis-data-structures-use-cases
     topic: data-structures
@@ -105,6 +110,18 @@ questions:
     interviewerExpectations: |
       Match each use case to a structure with complexity/memory reasoning, mention Lua atomicity, TTLs and
       persistence/eviction implications.
+    followUps:
+      - prompt: "Why is a Redis List not a reliable work queue, and how do Redis Streams improve on it?"
+        answer: "BRPOP/LPOP removes an item before processing, so a crash loses in-flight work and there is no per-message acknowledgment or pending list. Streams add consumer groups, XACK, pending entries lists and claim/autoclaim for failed consumers, plus trimming controls; they still live in memory and are not a full Kafka replacement for long retention and high throughput."
+      - prompt: "When is a sorted set a poor fit, and what should you watch?"
+        answer: "Sorted sets cost O(log N) per update and store member strings plus score overhead, so millions of members or very long member IDs can consume large memory and hot-key CPU. TTL is per key not per member (often encoded via score timestamps and cleanup), and range scans can be heavy; consider bucketed structures, sampling or approximate rankings when exact real-time order is not required."
+    references:
+      - title: "Redis data types"
+        url: https://redis.io/docs/latest/develop/data-types/
+      - title: "Redis Streams"
+        url: https://redis.io/docs/latest/develop/data-types/streams/
+    related: [redis-lua-atomicity-pitfalls, redis-streams-vs-kafka, redis-rate-limiting-algorithms]
+    frequentlyAsked: false
 
   - slug: redis-eviction-persistence
     topic: eviction-persistence
@@ -150,6 +167,18 @@ questions:
     interviewerExpectations: |
       Explain memory limits and policies, choose per workload, contrast RDB/AOF durability and cost, and describe
       async replication/failover implications and fencing.
+    followUps:
+      - prompt: "How does allkeys-lfu differ from allkeys-lru, and when does LRU behave poorly?"
+        answer: "LRU evicts keys not recently accessed, but its sampled approximation can be polluted by one-off scans or backfills that push out genuinely hot keys. LFU tracks access frequency with probabilistic counters and decay (lfu-decay-time, lfu-log-factor), protecting repeatedly used entries in skewed workloads; new keys need time to ramp, so tune decay and monitor hit rate and evictions per policy."
+      - prompt: "Why can a failover lose writes acknowledged by Redis, and how do you handle critical state?"
+        answer: "Replication to replicas is asynchronous: the master can acknowledge a write before the replica receives it, and promoting a lagging replica on failover loses those writes. WAIT or min-replicas-to-write narrow the window but trade availability for latency/durability; keep authoritative state in PostgreSQL or a consensus system, and make retried operations idempotent."
+    references:
+      - title: "Redis persistence"
+        url: https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/
+      - title: "Redis eviction"
+        url: https://redis.io/docs/latest/develop/reference/eviction/
+    related: [redis-cluster-slots-hotkeys, distributed-locks-redlock, cache-invalidation-consistency]
+    frequentlyAsked: false
 
   - slug: distributed-locks-redlock
     topic: distributed-locks
@@ -196,6 +225,18 @@ questions:
     interviewerExpectations: |
       Show safe acquire/release, explain failure modes (pauses, partitions, clock), fencing tokens and when to use
       DB/consensus alternatives vs Redis for efficiency.
+    followUps:
+      - prompt: "What is a fencing token, and how do you enforce it at the storage layer?"
+        answer: "A fencing token is a monotonically increasing number issued with each lock grant. Downstream writes include the token and the resource rejects any write with a token lower than the highest already seen, for example a conditional UPDATE ... WHERE lock_version <= ? or a unique version column, so a paused old holder cannot overwrite newer work even after its lease expires."
+      - prompt: "What are the main criticisms of Redlock, and when is a single-instance Redis lock acceptable?"
+        answer: "Redlock assumes bounded clock drift and timely process execution across independent masters; GC pauses, network delays or clock jumps can let a client believe it holds the lock while another also does, and asynchronous failover complicates safety. It is reasonable for efficiency (avoiding duplicate work) when operations are idempotent; for correctness use database constraints/locks, ZooKeeper/etcd leases or fencing tokens."
+    references:
+      - title: "Redis distributed locks"
+        url: https://redis.io/docs/latest/develop/use/patterns/distributed-locks/
+      - title: "Martin Kleppmann - How to do distributed locking"
+        url: https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
+    related: [redis-lua-atomicity-pitfalls, redis-eviction-persistence, postgres-deadlocks-locks]
+    frequentlyAsked: true
 
   - slug: cache-invalidation-consistency
     topic: caching-strategies
@@ -241,3 +282,397 @@ questions:
     interviewerExpectations: |
       Discuss write/delete ordering and races, TTL and versioning, CDC/outbox options, local cache invalidation,
       and aligning staleness with business requirements.
+    followUps:
+      - prompt: "How do you close the stale-read race where a reader repopulates the cache after a concurrent update deleted it?"
+        answer: "A reader can read the old row before the commit, the writer deletes the key, then the reader writes the old value into cache. Mitigations include loading with a version or row timestamp check and a CAS-style Lua write, delayed double delete, short TTLs, write-through with a per-key lock, or CDC/outbox-driven invalidation after commit; critical reads like checkout should bypass cache or verify against the database."
+      - prompt: "What can you realistically promise for invalidation across multiple regions or local L1 caches?"
+        answer: "Pub/sub invalidation is best-effort and can be lost when a subscriber is down or during failover, so local caches are eventually consistent with a bounded staleness window. Promise TTL-bounded staleness, use versioned key namespaces for hard invalidation, refresh periodically, and keep read-your-writes paths on the source of truth; do not assume synchronous global invalidation."
+    references:
+      - title: "Redis client-side caching"
+        url: https://redis.io/docs/latest/develop/clients/client-side-caching/
+      - title: "microservices.io - Transactional outbox"
+        url: https://microservices.io/patterns/data/transactional-outbox.html
+    related: [cache-aside-stampede, outbox-relay-idempotent-consumers, redis-lua-atomicity-pitfalls]
+    frequentlyAsked: false
+
+  - slug: redis-lua-atomicity-pitfalls
+    topic: data-structures
+    title: How do Lua scripts give atomicity in Redis, and what are the pitfalls in production?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CODING
+    javaVersion: "Redis 7.x"
+    tags: [redis, lua, atomicity, scripting, cluster]
+    quick: |
+      Redis runs a Lua script atomically on one server without interleaving other commands, making read-modify-write
+      sequences safe (compare-and-delete lock release, counters, rate limits). Scripts must stay short because they
+      block the single-threaded event loop; avoid unbounded loops/KEYS, pass dynamic values via ARGV, and in Redis
+      Cluster ensure all KEYS hash to the same slot using hash tags. Use EVALSHA with fallback on NOSCRIPT.
+    detailed: |
+      A script passed to EVAL/EVALSHA executes to completion on the server before processing other commands from other
+      clients, which gives atomicity on a single Redis node but not ACID rollback: if a runtime error occurs after some
+      writes, earlier writes stay applied unless the script validates all inputs before writing. Use redis.call for
+      commands that should abort on error and pcall to inspect errors; keep scripts deterministic and pass timestamps,
+      random IDs and values in ARGV, and declare every key in KEYS so cluster routing and tooling can analyze them.
+      Long scripts are dangerous: a loop over KEYS *, HGETALL of a large hash, huge JSON processing or many dependent
+      commands blocks every client, and a running script cannot be killed conveniently (only SHUTDOWN NOSAVE or client
+      timeout handling). Keep operations O(1)/bounded, move bulk work out of Redis, monitor slowlog/latency. EVALSHA
+      sends the script SHA to save bandwidth; after SCRIPT FLUSH/restart it fails with NOSCRIPT, so clients must catch
+      and fall back to EVAL/SCRIPT LOAD. In Cluster, a multi-key script executes on one slot owner and all KEYS must map
+      to the same hash slot, otherwise CROSSSLOT; hash tags such as {user:42}:balance and {user:42}:limit co-locate
+      related keys but can create hot slots if overused. Lua scripts are not a substitute for Redis Functions or
+      transactions everywhere; compare WATCH/MULTI/EXEC (optimistic, retry on conflict) with Lua (pessimistic atomic
+      block) and keep script versioning/debugging manageable. Spring Data Redis supports DefaultRedisScript and
+      RedisTemplate.execute(script, keys, args), with result serialization to watch.
+    realWorld: |
+      An inventory decrement script checked stock and decremented it atomically for a flash sale, but a developer added
+      a loop over all reserved orders inside the script; it blocked Redis for 80ms per call and caused timeouts across
+      unrelated features. They moved reporting out of Lua and kept a bounded script on one key, adding latency alerts.
+      Another team shipped multi-key scripts with keys from different hash slots and hit CROSSSLOT only after moving
+      to Redis Cluster; hash tags {order:id} fixed co-location while monitoring hot slots.
+    practicalExample: |
+      Keep scripts small and single-purpose, declare all keys, pass values/time from the client, cache script SHA with
+      EVALSHA plus NOSCRIPT fallback, and test cross-slot behavior in a real Cluster.
+    codeExample: |
+      -- Atomic compare-and-delete lock release (bounded, all keys declared)
+      -- KEYS[1] = lock:order:42   ARGV[1] = my-token
+      if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('DEL', KEYS[1])
+      end
+      return 0
+
+      // Java / Spring Data Redis
+      DefaultRedisScript<Long> script = new DefaultRedisScript<>(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then " +
+          "return redis.call('del', KEYS[1]) else return 0 end", Long.class);
+      Long released = redisTemplate.execute(script,
+          List.of("lock:order:42"), token);
+      // Catch NOSCRIPT and retry with EVAL if using EVALSHA directly
+
+      -- Redis Cluster: co-locate related keys in one hash slot
+      -- {order:42}:stock and {order:42}:reserved share a slot
+    commonMistakes: |
+      Writing unbounded loops or large HGETALL/KEYS inside Lua and blocking Redis; declaring keys only in ARGV or
+      computing keys without KEYS; assuming an error rolls back earlier writes; forgetting NOSCRIPT fallback for
+      EVALSHA; using multi-key scripts without hash tags in Cluster; doing heavy business logic or external calls
+      inside scripts; not versioning/managing scripts across environments.
+    interviewerExpectations: |
+      Explain script atomicity and blocking cost, error/rollback semantics, deterministic/bounded script design,
+      EVALSHA/NOSCRIPT handling, cluster slot/hash-tag rules, and when to choose Lua versus WATCH/MULTI or Functions.
+    followUps:
+      - prompt: Why can a Lua script cause a latency incident even though Redis is fast?
+        answer: >
+          Redis runs one script to completion on its main thread, so all other commands wait for its duration. A loop
+          over huge collections, KEYS/SCAN, big JSON transforms or many round-trip commands inside the script can hold
+          the server for milliseconds or more under load, causing timeouts across every client and potentially
+          replication/replica lag. Keep scripts O(1)/bounded, validate inputs before writes, monitor slowlog/latency,
+          and move heavy computation to the application.
+      - prompt: Why do multi-key Lua scripts fail in Redis Cluster, and how do hash tags fix it?
+        answer: >
+          Cluster assigns each key a slot (CRC16 of key mod 16384); a script runs on one primary and all declared keys
+          must belong to that node's slot range, otherwise Redis returns CROSSSLOT. A hash tag—the substring between
+          the first { and }—makes keys with the same tag hash to the same slot, for example {user:42}:profile and
+          {user:42}:lock. Co-locate keys that must be operated atomically, but avoid one global tag that concentrates
+          all traffic on a single slot.
+      - prompt: What is the difference between a Lua script and a Redis Function, and when do you use EVALSHA?
+        answer: >
+          Functions are libraries loaded on the server (FUNCTION LOAD, FCALL) with named entry points, so clients don't
+          ship script bodies and deployments can version them; Lua scripts via EVAL/EVALSHA are sent per client and
+          cached by SHA. EVALSHA saves bandwidth by sending only the hash, but after SCRIPT FLUSH/restart the server
+          returns NOSCRIPT so clients must fall back to EVAL or reload. Both execute atomically and block the event
+          loop, so keep both small; choose Functions for shared reusable server-side logic and EVALSHA for simple
+          client-owned ops.
+    references:
+      - title: "Redis - Scripting with Lua"
+        url: https://redis.io/docs/latest/develop/programmability/eval-intro/
+      - title: "Redis - Functions"
+        url: https://redis.io/docs/latest/develop/programmability/functions-intro/
+      - title: "Redis Cluster specification"
+        url: https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/
+    related: [distributed-locks-redlock, redis-cluster-slots-hotkeys, redis-rate-limiting-algorithms]
+    frequentlyAsked: false
+
+  - slug: redis-cluster-slots-hotkeys
+    topic: eviction-persistence
+    title: How does Redis Cluster route keys, and how do you diagnose and fix slot issues and hot keys?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Redis 7.x"
+    tags: [redis, redis-cluster, scaling, hot-key, failover]
+    quick: |
+      Redis Cluster partitions 16384 hash slots across primaries; slot = CRC16(key) mod 16384 (using the hash-tag
+      substring if present). Clients cache the slot map and follow MOVED for permanent ownership changes and ASK during
+      slot migration; multi-key commands and scripts need keys in the same slot. Even balanced slots can have hot
+      keys/slots because one key lives on one primary: diagnose per-node CPU/latency and hotkey stats, then cache
+      locally, read from replicas, split/bucket hot keys, or redesign key co-location.
+    detailed: |
+      Cluster nodes gossip state and replicate each master to replicas; clients (Lettuce/Jedis cluster mode) discover
+      topology and route by slot. MOVED means the slot is now owned by another node and the client should refresh its
+      slot cache; ASK is a temporary redirect during slot migration and requires ASKING on the target without
+      permanently updating the map. CROSSSLOT errors mean keys in one MGET/Lua/transaction map to different slots;
+      hash tags co-locate them, but overusing a common tag concentrates traffic on one shard. Resharding moves slots
+      and keys between nodes with redis-cli --cluster reshard or cluster manager tooling; big keys and high write rates
+      make migration slow and create redirects/latency, so plan capacity and avoid huge values. Hot keys are not fixed
+      by adding nodes automatically: one key belongs to one slot and one primary thread. Diagnose with INFO stats/CPU,
+      per-node latency, slowlog, CLUSTER NODES/SLOTS, redis-cli --cluster check, --hotkeys (requires LFU policy), and
+      client metrics for redirects/timeouts. Mitigations: client-side/L1 caching for hot read keys (with invalidation
+      awareness), read replicas via READONLY, key splitting/bucketing for counters, distributing related keys across
+      tags when atomicity is not needed, batching/pipelining carefully, and separate clusters for different workloads.
+      Failover is quorum-based: a minority partition/master cannot keep serving writes, and asynchronous replication
+      means recent acknowledged writes can be lost on failover; clients must retry idempotently and refresh topology.
+    realWorld: |
+      A flash sale product key saturated one Redis Cluster primary at 100 percent CPU while other shards were idle;
+      slot distribution looked perfectly even. Local Caffeine caching for hot product reads, replica reads and a
+      bucketed counter fixed CPU. Separately, a global hash tag {global} co-located many unrelated keys on one slot;
+      resharding moved slots but clients suffered MOVED redirect latency until topology refreshed, and the tag scheme
+      was redesigned to per-entity tags.
+    practicalExample: |
+      Keep related keys co-located only when atomic ops need it, avoid giant values, monitor per-node and per-slot load
+      and redirects, and handle MOVED/ASK retries with bounded backoff in the client. Use separate clusters when one
+      workload can evict or saturate another.
+    codeExample: |
+      # Cluster-aware routing and slot inspection
+      redis-cli -c -p 7001 SET product:42:stock 10
+      redis-cli -c -p 7001 CLUSTER KEYSLOT product:42:stock
+
+      # Co-locate keys in one slot with a hash tag (use sparingly)
+      MGET {user:42}:profile {user:42}:settings
+
+      # Diagnose topology and hot keys
+      redis-cli --cluster check 127.0.0.1:7001
+      redis-cli -p 7001 CLUSTER NODES
+      redis-cli -p 7001 --hotkeys
+    commonMistakes: |
+      Assuming Redis Cluster is a proxy that transparently handles multi-key commands; using one global hash tag and
+      creating a hot slot; adding shards without fixing hot keys; not handling MOVED/ASK/topology refresh; storing
+      multi-megabyte values that slow migration and replication; enabling persistent cluster writes without considering
+      async failover loss; resharding during peak traffic without throttling; ignoring replica lag/redirect storms.
+    interviewerExpectations: |
+      Explain slots/hash tags/MOVED vs ASK, client routing and multi-key constraints, resharding behavior, hot-key
+      diagnosis and mitigations, and Cluster failover consistency/availability trade-offs.
+    followUps:
+      - prompt: What is the difference between MOVED and ASK redirects, and why does a client need to refresh its slot map?
+        answer: >
+          MOVED tells the client the slot is permanently owned by a different node, so it should update its cached slot
+          map and retry there. ASK occurs during slot migration and tells the client to retry this one request against
+          the target node with ASKING, without permanently changing ownership in the cache. Clients must bound retries
+          and refresh topology periodically or on redirect bursts, otherwise they keep sending requests to stale nodes
+          and create redirect storms/timeouts.
+      - prompt: Why can a single hot key saturate a cluster even when slots are evenly distributed?
+        answer: >
+          Slots balance key ownership, not request volume: all accesses to one key hash to one slot on one primary and
+          its single-threaded command processing. A hot product/tenant key can max out one shard's CPU/network while
+          others idle. Fix with local caching, read replicas for reads, key bucketing/splitting for counters (with a
+          read-side merge), avoiding giant values, and workload isolation; monitor per-node CPU and hotkeys rather than
+          only slot counts.
+      - prompt: What happens during Redis Cluster failover, and what can be lost?
+        answer: >
+          When a primary fails and a majority of masters agree it is unhealthy, a replica is promoted and clients are
+          redirected via topology changes. Because replication is asynchronous, acknowledged writes that had not reached
+          the replica can be lost; in-flight requests fail and clients must retry idempotently. A minority network
+          partition stops accepting writes without quorum to avoid split brain. Critical state belongs in a durable
+          database/consensus system, with Redis for cache/derived state or idempotent operations.
+    references:
+      - title: "Redis Cluster specification"
+        url: https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/
+      - title: "Redis - Scaling with Cluster"
+        url: https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/
+    related: [redis-eviction-persistence, redis-lua-atomicity-pitfalls, redis-rate-limiting-algorithms]
+    frequentlyAsked: false
+
+  - slug: redis-rate-limiting-algorithms
+    topic: distributed-locks
+    title: Which rate limiting algorithms can you implement with Redis, and how do you make them accurate and safe under load?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Redis 7.x"
+    tags: [redis, rate-limiting, lua, resilience, architecture]
+    quick: |
+      Fixed-window counters (INCR + EXPIRE) are cheap but allow up to 2x bursts at window boundaries; sliding-window
+      logs (sorted sets) are precise but memory-heavy; sliding counters approximate; token bucket/leaky bucket control
+      burst size and sustained rate and are common for API quotas. Implement read-modify-write atomically with Lua,
+      choose keys and limits per client/route/plan, return 429 with Retry-After and rate headers, and decide
+      fail-open versus fail-closed when Redis is unavailable.
+    detailed: |
+      Fixed window: INCR key, set EXPIRE on first increment; easy and fast but two windows can each allow the limit
+      back-to-back. Sliding window log: ZADD unique request timestamp, ZREMRANGEBYSCORE older than now-window, ZCARD,
+      EXPIRE; accurate rolling limit at O(log N) memory/time per key, costly at very high limits. Sliding window
+      counter: weighted count of current and previous fixed windows, smooths boundaries approximately with O(1)
+      storage. Token bucket: store (tokens, last_refill_timestamp) in a hash; on each request refill by elapsed time up
+      to capacity and consume tokens, allowing bursts up to capacity while enforcing refill rate; leaky bucket shapes
+      outflow. GCRA stores theoretical arrival time and is compact for smooth rates. Always run the check-and-update in
+      Lua (or Redis Functions) so concurrent requests cannot overshoot; pass a consistent timestamp (many systems use
+      Redis TIME inside the script or synchronized clocks, being mindful of replication/version assumptions) and set
+      TTLs so idle keys expire. Key by user/account/API key plus route and plan tier, and sometimes IP at the edge—
+      IP alone breaks NAT/corporate proxies, while user-only allows distributed abuse. Return standard signals:
+      429 Too Many Requests, Retry-After, X-RateLimit-Limit/Remaining/Reset; distinguish quota limits (business, per
+      tenant) from protection limits (per IP/endpoint/global). Avoid single hot global keys; use hierarchical limits
+      (global budget plus per-tenant buckets) or local token buckets flushed to Redis, and note Redis Cluster scripts
+      need same-slot keys. Decide failure behavior explicitly: fail-open protects availability but permits abuse;
+      fail-closed protects downstream but can cause outages; often use local fallback limiter/circuit breaker and
+      fail-open only for low-risk endpoints. Test boundary/burst behavior with fake clocks and load tests.
+    realWorld: |
+      An OTP/login endpoint used fixed-window 100/min per IP and saw bursts at minute boundaries plus shared-NAT
+      problems blocking offices. They moved to a Lua token bucket keyed per account and per IP, added Retry-After and
+      metric dashboards, kept a local fallback limiter, and failed open for read endpoints while failing closed for
+      OTP/credential endpoints when Redis latency spiked.
+    practicalExample: |
+      Use a small Lua token-bucket script on one key per limit dimension, set TTL from refill time, return a structured
+      result with allowed/remaining/retryAfter, and expose 429 headers. Put coarse protection at the edge and
+      business-aware quotas near the service/data.
+    codeExample: |
+      -- Token bucket in Lua: KEYS[1]=bucket key
+      -- ARGV: now_ms, capacity, refill_per_sec, cost
+      local key = KEYS[1]
+      local now = tonumber(ARGV[1])
+      local capacity = tonumber(ARGV[2])
+      local refill = tonumber(ARGV[3])
+      local cost = tonumber(ARGV[4] or 1)
+      local state = redis.call('HMGET', key, 'tokens', 'ts')
+      local tokens = tonumber(state[1]) or capacity
+      local ts = tonumber(state[2]) or now
+      tokens = math.min(capacity, tokens + math.max(0, now - ts) * refill / 1000)
+      if tokens < cost then
+        redis.call('HSET', key, 'tokens', tokens, 'ts', now)
+        redis.call('PEXPIRE', key, math.ceil(capacity / refill * 1000) + 1000)
+        return {0, tokens}
+      end
+      tokens = tokens - cost
+      redis.call('HSET', key, 'tokens', tokens, 'ts', now)
+      redis.call('PEXPIRE', key, math.ceil(capacity / refill * 1000) + 1000)
+      return {1, tokens}
+    commonMistakes: |
+      Using separate GET/INCR/SET commands without Lua and overshooting under concurrency; fixed window without
+      considering boundary bursts; no TTL on limiter keys causing memory leaks; rate limiting only by IP behind NAT;
+      one global key becoming a hot shard; forgetting to return Retry-After/rate headers; not defining fail-open vs
+      fail-closed when Redis is down; precise limits with high-cardinality per-request keys consuming huge memory;
+      testing only with low concurrency.
+    interviewerExpectations: |
+      Compare fixed/sliding window and token/leaky bucket trade-offs, explain atomic Lua implementation and key/TTL
+      design, choose dimensions and HTTP responses, address hot keys/Cluster, and discuss degradation behavior when
+      Redis fails.
+    followUps:
+      - prompt: Why does a fixed-window counter allow up to twice the limit at window boundaries, and what fixes it?
+        answer: >
+          A client can send the full limit at the end of window N and another full limit immediately at the start of
+          window N+1, so 2x arrives within a rolling window shorter than the limit period. Sliding-window log or
+          weighted sliding counter enforces a rolling window more accurately; token bucket smooths with capacity/refill
+          semantics and explicit burst allowance. Trade-offs are memory and CPU: sliding log stores every timestamp,
+          token bucket stores constant small state.
+      - prompt: Should a rate limiter fail open or fail closed when Redis is unavailable?
+        answer: >
+          It depends on what you are protecting. Fail-open keeps the application available but allows abuse and
+          downstream load; fail-closed protects capacity but can turn a cache outage into a total outage. Choose per
+          endpoint and risk tier, often with a bounded local fallback limiter or circuit breaker, fast timeouts, alerts,
+          and an emergency bypass for health/auth-critical paths. For credential/OTP endpoints you may fail closed or use
+          a conservative local limit; for read endpoints fail open with load shedding.
+      - prompt: How do you avoid one global rate-limit key becoming a Redis hot spot?
+        answer: >
+          Avoid a single key for all traffic: use per-tenant/per-user/per-route keys so requests spread across slots and
+          shards, and combine them with local token buckets that batch/sync to Redis for very hot limits. Approximate
+          global quotas via sharded counters or periodic aggregation; do not put a common hash tag on all keys. Monitor
+          hotkeys and per-node CPU, use separate Redis instances/clusters for critical rate limiting when needed, and
+          accept eventual aggregation where exact global accuracy is not required.
+    references:
+      - title: "Redis - INCR command"
+        url: https://redis.io/docs/latest/commands/incr/
+      - title: "Redis - Scripting with Lua"
+        url: https://redis.io/docs/latest/develop/programmability/eval-intro/
+      - title: "RFC 6585 - 429 Too Many Requests"
+        url: https://www.rfc-editor.org/rfc/rfc6585
+    related: [cache-aside-stampede, redis-lua-atomicity-pitfalls, distributed-locks-redlock]
+    frequentlyAsked: false
+
+  - slug: redis-streams-vs-kafka
+    topic: data-structures
+    title: When would you use Redis Streams instead of Kafka, and where does Redis Streams fall short?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Redis 7.x (Streams); Kafka 3.x+"
+    tags: [redis, streams, kafka, messaging, architecture]
+    quick: |
+      Redis Streams give an in-memory append-only log with consumer groups, pending entries lists (PEL), XACK and
+      claim/reclaim for failed consumers—lightweight and low latency for modest job queues, notifications or
+      invalidation events using infrastructure you already run. Kafka wins for durable long retention/replay,
+      horizontal partition throughput, replication guarantees, schema registry and Connect/Streams ecosystem; Redis
+      Streams are memory-bound and failover can lose recent entries.
+    detailed: |
+      XADD appends entries (auto or explicit IDs); XGROUP CREATE makes a consumer group at an ID; XREADGROUP with >
+      delivers new entries to consumers and tracks them in the group's PEL until XACK; XPENDING shows idle/attempt
+      counts, and XCLAIM/XAUTOCLAIM let another consumer take over failed work after an idle threshold. Trimming via
+      MAXLEN/MINID controls memory (approximate with ~), but aggressive trimming can remove entries that were never
+      acknowledged and still in the PEL—a data-loss trap. Delivery is at-least-once; a crash after processing before
+      XACK duplicates work, so handlers should be idempotent. The entire stream lives in one key/one hash slot, so in
+      Redis Cluster a hot stream concentrates on one shard and cannot be partitioned like a Kafka topic; persistence
+      (RDB/AOF) and async replication mean failover can lose recent entries unless configured carefully, and memory
+      eviction policies can evict stream data entirely. Streams do not provide Kafka-style schema registry,
+      compaction, infinite retention/replay across restarts, cross-topic joins/windowing or the Connect ecosystem;
+      Kafka partitions scale parallelism and store sequential logs on disk with configurable retention. Use Redis
+      Streams for small/medium ephemeral workflows close to cache data, low-latency fan-out or request/reply within a
+      bounded retention, with alerting on pending/lag and memory; use Kafka for business event backbones, payments,
+      audit, large replay, high throughput and multi-consumer ecosystems. Pub/Sub is fire-and-forget with no
+      persistence/ack, even lighter and even less reliable.
+    realWorld: |
+      A team replaced Redis Pub/Sub with Streams for welcome-email jobs to get acks. During a consumer outage, memory
+      pressure hit the stream's MAXLEN ~ trimming, removing pending jobs before they were acknowledged, and failover
+      lost a few recent entries. They moved critical email/payment notifications to Kafka with idempotent consumers,
+      keeping Streams only for ephemeral cache invalidation with a separate noeviction Redis and lag/pending alerts.
+    practicalExample: |
+      Use XADD with reasonable cap/retention, consumer groups with XREADGROUP, bounded XACK latency, XPENDING alerts
+      and XAUTOCLAIM for crashed consumers. If you need long replay, large partitions or strict durability, choose
+      Kafka instead.
+    codeExample: |
+      # Producer
+      XADD jobs:email MAXLEN ~ 100000 * type WELCOME userId 42
+
+      # Consumer group and processing
+      XGROUP CREATE jobs:email mailers 0 MKSTREAM
+      XREADGROUP GROUP mailers consumer-1 COUNT 10 BLOCK 2000 STREAMS jobs:email >
+      XACK jobs:email mailers 1700000000000-0
+
+      # Recover stuck entries from a crashed consumer
+      XPENDING jobs:email mailers
+      XAUTOCLAIM jobs:email mailers consumer-2 60000 0-0 COUNT 10
+    commonMistakes: |
+      Treating MAXLEN trimming as harmless when messages are still pending/unacked; expecting exactly-once without
+      idempotent handlers; assuming Redis failover/async replication guarantees zero loss; using one giant stream as a
+      cluster-wide queue and hitting a single-shard bottleneck; using Pub/Sub when acks/durability are required;
+      expecting Kafka-style retention/replay/schema ecosystem; forgetting to monitor XPENDING age, memory and
+      evictions.
+    interviewerExpectations: |
+      Explain stream IDs, consumer groups/PEL/XACK/XAUTOCLAIM and at-least-once semantics, trimming/data-loss risks,
+      single-shard/memory/failover limits, and compare pragmatically with Kafka including when not to use Redis Streams.
+    followUps:
+      - prompt: What happens to unacknowledged messages if you trim a stream with MAXLEN, and how do you avoid data loss?
+        answer: >
+          Trimming removes old entries regardless of whether they were acknowledged; entries still sitting in the PEL
+          can disappear so a crashed consumer's work is lost before retry. Avoid aggressive MAXLEN/MINID on critical
+          streams, trim only below safe acknowledged/oldest-pending boundaries or monitor pending age, reclaim and ack
+          promptly, set a noeviction policy on the instance, alert on pending/lag and memory, or move critical work to
+          Kafka with disk retention.
+      - prompt: What does the Pending Entries List give you that Kafka consumer offsets do not?
+        answer: >
+          The PEL tracks each delivered-but-unacknowledged entry per consumer group with owner, delivery time/idle time
+          and delivery count, so another consumer can claim it after a timeout with XCLAIM/XAUTOCLAIM without a full
+          rebalance. Kafka tracks per-partition committed offsets, so failed in-flight work requires replay/idempotency
+          rather than per-message leasing. The PEL is useful but costs memory and needs cleanup/monitoring; it also does
+          not replace consumer-side idempotency because duplicates can still be redelivered after a crash.
+      - prompt: Why can a single Redis Stream become a bottleneck in Redis Cluster?
+        answer: >
+          A stream is one key living in one hash slot on one primary, so all XADD/XREADGROUP/XACK traffic for that
+          stream hits one node/thread; unlike a Kafka topic, it is not split into partitions across brokers. A very hot
+          stream can saturate CPU/network and memory on one shard even if the cluster has spare capacity. Shard across
+          multiple streams (for example by tenant/bucket) in the application, keep per-stream volume bounded, or use
+          Kafka when high throughput partitioning is needed.
+    references:
+      - title: "Redis - Streams"
+        url: https://redis.io/docs/latest/develop/data-types/streams/
+      - title: "Redis - XREADGROUP command"
+        url: https://redis.io/docs/latest/commands/xreadgroup/
+      - title: "Apache Kafka documentation"
+        url: https://kafka.apache.org/documentation/
+    related: [redis-data-structures-use-cases, redis-eviction-persistence, kafka-partitions-ordering, kafka-delivery-semantics-exactly-once]
+    frequentlyAsked: false

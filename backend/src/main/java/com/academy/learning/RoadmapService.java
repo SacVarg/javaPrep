@@ -252,7 +252,7 @@ public class RoadmapService {
         // Weakness weighting: more needs-revision / learning questions => earlier in the plan.
         Map<Long, UserProgress> progressByQuestion = progressRepository.findByUserIdAndEntityType(userId, EntityType.QUESTION)
                 .stream().collect(Collectors.toMap(UserProgress::getEntityId, Function.identity(), (a, b) -> a));
-        Map<Long, Question> questionById = questionRepository.findAll().stream()
+        Map<Long, Question> questionById = questionRepository.findByPublicationStatus(QuestionService.PUBLISHED).stream()
                 .collect(Collectors.toMap(Question::getId, Function.identity()));
         Map<Long, Integer> subjectWeakness = new HashMap<>();
         for (UserProgress p : progressByQuestion.values()) {
@@ -275,7 +275,7 @@ public class RoadmapService {
 
         Map<Long, List<Topic>> topicsBySubject = topicRepository.findAllByOrderBySubjectIdAscSortOrderAsc().stream()
                 .collect(Collectors.groupingBy(Topic::getSubjectId));
-        Map<Long, List<Question>> questionsBySubject = questionRepository.findAll().stream()
+        Map<Long, List<Question>> questionsBySubject = questionRepository.findByPublicationStatus(QuestionService.PUBLISHED).stream()
                 .collect(Collectors.groupingBy(Question::getSubjectId));
         for (Subject s : pools.subjects) {
             for (Topic t : topicsBySubject.getOrDefault(s.getId(), List.of())) {

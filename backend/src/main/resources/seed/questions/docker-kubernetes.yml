@@ -7,6 +7,7 @@ questions:
     experienceLevel: MID
     questionType: CODING
     javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
     tags: [docker, spring-boot, jvm, containers]
     quick: |
       Use a multi-stage build: build with a JDK image (cache dependency layer), package with Maven/Gradle, then copy
@@ -52,6 +53,31 @@ questions:
       Explain multi-stage and layer caching, non-root, JRE vs JDK, container-aware JVM memory, graceful signals,
       image scanning and supply-chain basics.
 
+    followUps:
+      - prompt: |
+          Why use Spring Boot layered jars or a dependency-cache mount in the Docker build instead of copying the fat jar?
+        answer: |
+          Dependencies change far less often than application classes. Extracting layers or using a BuildKit cache
+          mount lets rebuilds reuse dependency layers, cutting CI time and registry push size, while application
+          code changes on top. Layered jars also let you control run-image contents and cache friendliness without
+          changing runtime behavior.
+      - prompt: |
+          A container runs fine locally but is OOMKilled in Kubernetes with a heap dump showing free heap. How does that happen?
+        answer: |
+          The JVM heap is only part of RSS; metaspace, thread stacks, direct/native buffers, code cache, GC
+          structures and JVM overhead consume memory too. Setting MaxRAMPercentage around 65-75% of the container
+          limit and monitoring RSS/working set leaves room for non-heap memory; also account for sidecars and
+          ensure -Xmx does not equal the limit.
+    related: [docker-jvm-hardening-readonly-scanning, k8s-requests-limits-jvm-memory, ci-pipeline-fast-feedback]
+    references:
+      - title: "Docker multi-stage builds"
+        url: https://docs.docker.com/build/building/multi-stage/
+      - title: "Docker build cache and cache mounts"
+        url: https://docs.docker.com/build/cache/
+      - title: "Spring Boot container images"
+        url: https://docs.spring.io/spring-boot/how-to/container-images.html
+    frequentlyAsked: true
+
   - slug: kubernetes-deployment-rolling-probes
     topic: kubernetes-workloads
     title: How do Kubernetes Deployments, rolling updates, probes and HPA work together for a Spring Boot service?
@@ -59,6 +85,7 @@ questions:
     experienceLevel: MID
     questionType: CONCEPTUAL
     javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
     tags: [kubernetes, deployment, probes, hpa, rolling-update]
     quick: |
       A Deployment manages ReplicaSets and Pods; a rolling update replaces pods gradually under maxSurge/
@@ -101,6 +128,31 @@ questions:
     interviewerExpectations: |
       Explain Deployment/RS/Pod relationship, rollout mechanics, the three probe types, resource requests/HPA,
       graceful termination and availability practices.
+
+    followUps:
+      - prompt: |
+          Why is it dangerous for the liveness probe to check the database or a downstream HTTP dependency?
+        answer: |
+          Liveness restarts the container; if the shared database is slow or down, every replica fails liveness,
+          restarts together and amplifies the outage (restart storm). Liveness should only confirm the process is
+          alive/deadlocked; readiness can reflect dependency availability so traffic is withheld without killing
+          pods.
+      - prompt: |
+          A HPA targets 70% CPU but never scales during a traffic spike. What do you check?
+        answer: |
+          Verify CPU requests are set on containers (utilization percentages are relative to requests), metrics-server
+          is working, the Deployment pods are owned by the scale target, current replicas are below maxReplicas, and
+          the service is actually CPU-bound (not waiting on blocked threads/downstream latency). Also check
+          stabilization windows and min/max bounds.
+    related: [k8s-probes-hpa-pdb-rollout, k8s-requests-limits-jvm-memory, blue-green-canary-feature-flags]
+    references:
+      - title: "Kubernetes liveness, readiness and startup probes"
+        url: https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/
+      - title: "Horizontal Pod Autoscaling"
+        url: https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/
+      - title: "PodDisruptionBudgets"
+        url: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
+    frequentlyAsked: false
 
   - slug: kubernetes-services-ingress-networking
     topic: networking-storage
@@ -151,6 +203,30 @@ questions:
       Differentiate ClusterIP/NodePort/LoadBalancer/Ingress/Gateway, explain DNS and endpoints, NetworkPolicy
       default-deny model and storage basics with StatefulSets/PVCs.
 
+    followUps:
+      - prompt: |
+          A Service returns 503 for some requests during a rollout even though pods are Running. What layers do you inspect?
+        answer: |
+          Check readiness probe status and EndpointSlice membership, pod labels/selector mismatch, targetPort and
+          container port, ingress controller upstream health, and whether pods turned NotReady during termination.
+          Running but NotReady pods are removed from endpoints, causing gaps if maxUnavailable/readiness timing is
+          misconfigured.
+      - prompt: |
+          How do NetworkPolicies behave if you create a policy that allows only ingress from one namespace, and what about egress?
+        answer: |
+          Once selected for a policy type, traffic of that direction is default-deny and only explicitly allowed
+          flows pass; ingress-only policy does not restrict egress. If you also add policyTypes: [Egress] or an
+          egress policy selecting the pod, remember to allow DNS (UDP/TCP 53) to kube-dns or name resolution breaks.
+    related: [k8s-ingress-dns-networkpolicy-troubleshooting, aws-vpc-private-subnets-nat-endpoints-alb-nlb, k8s-probes-hpa-pdb-rollout]
+    references:
+      - title: "Kubernetes Services"
+        url: https://kubernetes.io/docs/concepts/services-networking/service/
+      - title: "Kubernetes Ingress"
+        url: https://kubernetes.io/docs/concepts/services-networking/ingress/
+      - title: "Kubernetes Network Policies"
+        url: https://kubernetes.io/docs/concepts/services-networking/network-policies/
+    frequentlyAsked: false
+
   - slug: k8s-requests-limits-jvm-memory
     topic: deployments-observability
     title: How do Kubernetes CPU/memory requests and limits interact with the JVM, and how do you avoid OOMKilled pods?
@@ -158,6 +234,7 @@ questions:
     experienceLevel: SENIOR
     questionType: TROUBLESHOOTING
     javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
     tags: [kubernetes, jvm, memory, resources, oomkilled]
     quick: |
       Requests reserve capacity for scheduling and set relative shares; CPU limits throttle (CFS quota) while
@@ -197,6 +274,32 @@ questions:
     interviewerExpectations: |
       Distinguish requests vs limits for CPU and memory, explain JVM container awareness and non-heap memory,
       detail diagnosis (RSS, GC, OOMKilled events, dumps) and mitigation/tuning approach.
+
+    followUps:
+      - prompt: |
+          Should you set a CPU limit on JVM containers? What are the trade-offs?
+        answer: |
+          CPU limits cause CFS throttling, which can stall GC/JIT/request threads and inflate p99 latency even when
+          the node has spare capacity. Many teams set requests for scheduling/HPA and rely on node capacity or set a
+          generous CPU limit, while others enforce limits for multi-tenant fairness. Decide with load tests and
+          monitor container_cpu_cfs_throttled_periods_total plus latency.
+      - prompt: |
+          How do you get a heap dump from an OOMKilled pod if the container dies immediately?
+        answer: |
+          Mount a persistent volume and configure -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps plus
+          -XX:+ExitOnOutOfMemoryError, or trigger a dump before reaching the limit using JFR/jcmd with adequate
+          headroom. For Kubernetes OOMKill (kernel kills process due to cgroup limit) the JVM may not get to write a
+          heap dump, so configure memory headroom and alert on container_memory_working_set_bytes approaching the
+          limit.
+    related: [docker-jvm-hardening-readonly-scanning, multi-stage-java-dockerfile, diagnose-high-cpu-production]
+    references:
+      - title: "Kubernetes resource management for pods and containers"
+        url: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+      - title: "JVM container awareness (Java 21)"
+        url: https://docs.oracle.com/en/java/javase/21/gctuning/garbage-first-garbage-collector.html
+      - title: "Spring Boot Kubernetes probes"
+        url: https://docs.spring.io/spring-boot/reference/actuator/observability.html
+    frequentlyAsked: true
 
   - slug: statefulset-configmap-secret-jobs
     topic: kubernetes-workloads
@@ -252,3 +355,432 @@ questions:
     interviewerExpectations: |
       Choose the right workload per use case, explain StatefulSet identity/PVCs, Jobs/CronJob semantics,
       ConfigMap update behavior and secret management/encryption/RBAC.
+
+    followUps:
+      - prompt: |
+          Why is a ConfigMap update not picked up by a running Spring Boot Pod when injected via env vars or subPath mount?
+        answer: |
+          Environment variables are resolved at container start and never updated. ConfigMap volume mounts update
+          eventually via kubelet sync, but subPath mounts do not receive updates. Any env-based config needs a pod
+          restart/rollout (for example a checksum annotation or Reloader), while file-based mounts may be polled by
+          Spring Boot or need explicit refresh handling.
+      - prompt: |
+          What happens to a CronJob if the previous run is still executing when the next schedule fires?
+        answer: |
+          With concurrencyPolicy: Allow (default) another Job starts concurrently; Forbid skips the new run;
+          Replace terminates the running job and starts a new one. Use Forbid/Replace for singleton cleanup jobs,
+          set startingDeadlineSeconds and activeDeadlineSeconds, and alert on failed Jobs rather than relying on
+          silent logs.
+    related: [k8s-statefulset-jobs-config-rotation, k8s-probes-hpa-pdb-rollout, zero-downtime-db-migrations-pipeline]
+    references:
+      - title: "Kubernetes StatefulSets"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/
+      - title: "Kubernetes Jobs"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/job/
+      - title: "Kubernetes CronJobs"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/
+      - title: "Kubernetes ConfigMaps"
+        url: https://kubernetes.io/docs/concepts/configuration/configmap/
+    frequentlyAsked: false
+
+  - slug: docker-jvm-hardening-readonly-scanning
+    topic: docker-images
+    title: "Harden a JVM container image: read-only root filesystem, non-root, tmpfs, vulnerability scanning and SBOM/provenance."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [docker, jvm, hardening, read-only, trivy, sbom, supply-chain]
+    quick: |
+      Build multi-stage from digest-pinned bases, copy only the runtime artifact, run as a high UID non-root user,
+      and drop capabilities. For read-only root filesystem, mount writable tmpfs for /tmp and any JVM/app writable
+      directories (or a volume), set java.io.tmpdir/spring temp locations explicitly, and ensure logs go to stdout.
+      Scan the final image (Trivy/Grype) in CI, generate an SBOM and provenance/SLSA attestations, sign images, and
+      block deploys on critical fixable CVEs. Keep secrets out of layers; use BuildKit secret mounts only during build.
+    detailed: |
+      Hardened runtime patterns: USER 10001:10001, no package manager/shell in distroless/JRE-slim if possible,
+      readOnlyRootFilesystem: true in Kubernetes/Docker --read-only, tmpfs mounts at /tmp, /app/logs and any
+      embedded-Tomcat work dir; set -Djava.io.tmpdir=/tmp and spring.servlet.multipart.location accordingly.
+      JVM flags: -XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError -XX:+UseContainerSupport (default in 21),
+      -Djava.security.egd=file:/dev/./urandom is obsolete on modern kernels; prefer sensible GC choice (G1/ZGC)
+      and enable NMT only for diagnosis. Read-only filesystem commonly breaks logging frameworks writing local
+      files, embedded DB/H2, service worker/cache dirs, or libs extracting native libs (e.g., Netty/tcnative) to
+      java.io.tmpdir—point those to tmpfs or disable native extraction. Vulnerability scanning: scan OS packages
+      and application dependencies (Trivy fs/image/SBOM), fail on CRITICAL fixable, track base-image refresh cadence
+      and dependency updates; use minimal runtime images to cut CVE surface. Supply chain: generate CycloneDX/SPDX
+      SBOM (syft/trivy), Docker Buildx --provenance/--sbom attestations, cosign signing and verification by
+      admission controller, and immutable digest references in Kubernetes/ECS. Pin actions and base images by
+      digest, use BuildKit secret mounts for Maven credentials, never COPY .env.
+    realWorld: |
+      After a pen-test finding, an image running as root was rebuilt with a distroless JRE base, uid 10001,
+      read-only root FS and tmpfs at /tmp. Startup initially failed because Spring multipart temp files and Tomcat
+      work dir wrote to the root FS; pointing those properties at /tmp fixed it. CI added Trivy scanning plus SBOM
+      attestation, failing on fixable HIGH/CRITICAL CVEs, and clusters verified cosign signatures before admitting
+      images. A base image rebuild cadence removed stale OS packages monthly.
+    practicalExample: |
+      Docker build with BuildKit:
+        docker build --pull --sbom=true --provenance=true -t registry/app:1.4.2 .
+      Runtime:
+        docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=256m --user 10001:10001 \
+          --cap-drop ALL --security-opt no-new-privileges --memory 1g registry/app:1.4.2
+      Kubernetes: securityContext readOnlyRootFilesystem=true, runAsNonRoot=true, allowPrivilegeEscalation=false,
+      capabilities.drop: ["ALL"], volumeMounts /tmp emptyDir medium Memory.
+    codeExample: |
+      # Dockerfile (hardened runtime stage)
+      FROM gcr.io/distroless/java21-debian12:nonroot@sha256:<digest>
+      WORKDIR /app
+      COPY --from=build --chown=10001:10001 /app/target/app.jar /app/app.jar
+      USER 10001:10001
+      ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70.0", "-XX:+ExitOnOutOfMemoryError",
+                  "-Djava.io.tmpdir=/tmp", "-jar", "/app/app.jar"]
+
+      # CI scan + SBOM
+      trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 registry/app:1.4.2
+      syft registry/app:1.4.2 -o cyclonedx-json > sbom.cdx.json
+      cosign sign --yes registry/app@sha256:<digest>
+    commonMistakes: |
+      Running as root or using root-owned writable dirs; enabling read-only FS without tmpfs for /tmp or app temp
+      paths; scanning only dependencies and ignoring stale OS packages in the base image; mutable base image tags;
+      blocking on all CVEs including unfixable/irrelevant ones without triage; baking secrets into layers; not
+      signing/verifying images or pinning digests; ignoring native libraries that extract to tmpdir.
+    interviewerExpectations: |
+      Explain multi-stage/minimal base/image digest pinning, non-root and read-only runtime with tmpfs and JVM temp
+      dirs, capability/security context hardening, Trivy/SBOM/provenance/signing supply chain, and practical
+      trade-offs when read-only FS breaks libraries.
+    followUps:
+      - prompt: |
+          Why did your Spring Boot app suddenly fail after enabling readOnlyRootFilesystem, and how do you fix it?
+        answer: |
+          Common culprits: multipart uploads writing to a temp directory, Tomcat docBase/work dirs, logging to
+          files, or native libs extracting into java.io.tmpdir. Set multipart.location/spring.web.resources temp
+          paths and -Djava.io.tmpdir to a writable emptyDir/tmpfs, log to stdout, and avoid local file writes in app
+          code. Check container logs for FileSystemException/Read-only file system.
+      - prompt: |
+          How do you handle a critical CVE in a base-image OS package where no fixed version exists?
+        answer: |
+          Assess exploitability/reachability in your runtime, document a time-boxed exception with compensating
+          controls (no shell, restricted egress, non-root), monitor for an upstream fix and rebuild regularly, and
+          keep the SBOM to query affected deployments. Prefer switching to a minimal/distroless base that removes
+          the package entirely if possible.
+    related: [multi-stage-java-dockerfile, k8s-requests-limits-jvm-memory, ci-pipeline-fast-feedback, github-actions-cache-matrix-supply-chain]
+    references:
+      - title: "Docker read-only container filesystem"
+        url: https://docs.docker.com/reference/cli/docker/container/run/#read-only
+      - title: "Docker build attestations and SBOM"
+        url: https://docs.docker.com/build/attestations/
+      - title: "Trivy documentation"
+        url: https://trivy.dev/latest/docs/
+      - title: "Kubernetes Pod Security Standards"
+        url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+    frequentlyAsked: false
+
+  - slug: k8s-probes-hpa-pdb-rollout
+    topic: kubernetes-workloads
+    title: Design a zero-downtime rollout with readiness/liveness/startup probes, HPA on CPU vs custom metrics, and PodDisruptionBudgets.
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [kubernetes, probes, hpa, keda, pdb, rolling-update, spring-boot]
+    quick: |
+      Startup probe protects slow JVM boot; readiness gates Service endpoints and should fail when the app cannot
+      serve; liveness must be cheap and local, never checking downstreams. Set resources.requests (HPA % uses
+      requests, scheduler uses requests) and sensible memory limits. HPA on CPU works for CPU-bound request load;
+      for queue lag, RPS, concurrency or latency use custom/external metrics via Prometheus Adapter/KEDA, avoiding
+      scaling on noisy metrics. Use PDB minAvailable/maxUnavailable so node drains/upgrades cannot evict all pods,
+      rollingUpdate maxUnavailable: 0 maxSurge: 1 with readiness + graceful shutdown preStop/drain, and
+      terminationGracePeriodSeconds above drain time.
+    detailed: |
+      Rollout sequence: new pod starts -> startupProbe suppresses liveness until ready -> readiness passes ->
+      endpoint added -> old pod receives SIGTERM and is removed from endpoints (propagation delay!) -> preStop sleep
+      or app graceful shutdown drains in-flight requests -> process exits before grace period -> force kill after.
+      Set Spring server.shutdown=graceful and spring.lifecycle.timeout-per-shutdown-phase; expose actuator
+      readiness/liveness groups (management.endpoint.health.probes.enabled=true) so liveness is just process and
+      readiness includes DB/required deps but not optional ones. HPA: CPU target 60-70% requests if CPU correlates
+      with load; concurrency/RPS via KEDA/ Prometheus Adapter for IO-bound or queue workers. Configure
+      behavior.scaleDown.stabilizationWindowSeconds and scaleUp policies to avoid flapping; account for JVM warmup
+      and cold-start latency after scale-out. PDB: minAvailable 2 or maxUnavailable 1 for 3+ replicas; PDB does
+      not protect against Deployment rolling updates (only voluntary disruptions like drains), so pair with
+      maxUnavailable 0. Ensure topologySpreadConstraints across AZs/nodes, and HPA minReplicas >= PDB requirement
+      to avoid deadlock during node drain (drain blocks while PDB satisfied, causing stuck maintenance). Common
+      failure: HPA scales on memory (JVM heap rarely shrinks) causing stuck high replicas; missing requests causes
+      HPA <unknown>; liveness DB check restart storms; premature SIGTERM causing 502s before endpoint propagation.
+    realWorld: |
+      During cluster upgrades, a 2-replica service with PDB minAvailable=1 and maxUnavailable=0 rollout got stuck
+      because HPA had scaled down to 1 replica, making drains impossible. They set HPA minReplicas=3, PDB
+      minAvailable=2, added topology spread and preStop sleep 5s with graceful shutdown; drains proceeded and
+      p99 stayed flat. A DB blip had previously restarted all pods because liveness hit /actuator/health; moving
+      liveness to /actuator/health/liveness and readiness to /actuator/health/readiness fixed the restart storm.
+    practicalExample: |
+      Deployment: replicas 3, strategy maxSurge 1 maxUnavailable 0, terminationGracePeriodSeconds 45,
+      preStop exec sleep 5, startupProbe /actuator/health/liveness failureThreshold 30 period 2s, readiness
+      /actuator/health/readiness period 5 failureThreshold 3, liveness /actuator/health/liveness period 10.
+      resources requests 500m/768Mi limits memory 1Gi. HPA 3-15 CPU 65% with 60s scaleDown stabilization;
+      KEDA ScaledObject for SQS queue length > 100. PDB minAvailable 2.
+    codeExample: |
+      # HPA + PDB snippets
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata: { name: orders-api }
+      spec:
+        scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: orders-api }
+        minReplicas: 3
+        maxReplicas: 15
+        metrics:
+          - type: Resource
+            resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+        behavior:
+          scaleDown: { stabilizationWindowSeconds: 120 }
+      ---
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata: { name: orders-api }
+      spec:
+        minAvailable: 2
+        selector: { matchLabels: { app: orders-api } }
+    commonMistakes: |
+      Liveness checking DB/downstreams causing restart storms; no startupProbe for slow JVM; readiness returning
+      UP while shutting down; HPA without CPU requests; scaling on JVM memory and never scaling down; PDB
+      minAvailable equal to replica count blocking node drains; PDB minReplicas mismatch; no preStop/drain delay
+      causing 502s during endpoint propagation; slow graceful shutdown exceeding terminationGracePeriodSeconds.
+    interviewerExpectations: |
+      Describe probe semantics and rollout/termination flow, Kubernetes probe endpoints in Spring Boot, HPA metric
+      choice and behavior tuning, PDB interaction with drains/rollouts, and failure modes such as restart storms
+      and stuck drains.
+    followUps:
+      - prompt: |
+          Why does a Service still send some traffic to a terminating pod for a few seconds after SIGTERM?
+        answer: |
+          Endpoint removal and kube-proxy/Ingress configuration propagation are asynchronous; SIGTERM can arrive
+          close to endpoint removal. Use a preStop sleep (e.g., 5-10s) to delay shutdown, mark readiness false on
+          shutdown start, and graceful drain so in-flight requests complete without new connections being routed.
+      - prompt: |
+          When is scaling on CPU the wrong choice for a JVM service, and what metric would you use instead?
+        answer: |
+          For IO-bound services or consumers waiting on DB/queue/network, CPU stays low while latency/queue depth
+          grows, so HPA on CPU never scales. Use custom/external metrics such as request concurrency, p99 latency,
+          Kafka/SQS lag via KEDA or Prometheus Adapter, with stabilization windows and max bounds. Memory is a poor
+          scaling signal because JVM RSS does not decline promptly.
+    related: [kubernetes-deployment-rolling-probes, k8s-requests-limits-jvm-memory, k8s-statefulset-jobs-config-rotation, blue-green-canary-feature-flags, spring-boot-graceful-shutdown]
+    references:
+      - title: "Kubernetes liveness, readiness and startup probes"
+        url: https://kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/
+      - title: "Horizontal Pod Autoscaling"
+        url: https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/
+      - title: "PodDisruptionBudgets"
+        url: https://kubernetes.io/docs/tasks/run-application/configure-pdb/
+      - title: "KEDA autoscaling"
+        url: https://keda.sh/docs/2.16/
+    frequentlyAsked: false
+
+  - slug: k8s-statefulset-jobs-config-rotation
+    topic: kubernetes-workloads
+    title: How do you handle StatefulSets, Jobs/CronJobs, and ConfigMap/Secret rotation for a Java platform without downtime or stale config?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [kubernetes, statefulset, jobs, cronjob, configmap, secret-rotation, external-secrets]
+    quick: |
+      Deployment for stateless services; StatefulSet for stable identity/ordered rollout/per-pod PVCs (databases,
+      Kafka, ZooKeeper) usually via an operator or managed service. Job for run-to-completion migrations/batch;
+      CronJob for scheduled work with concurrencyPolicy Forbid/Replace, deadlines and monitoring. ConfigMaps and
+      Secrets mounted as volumes update eventually (except subPath); env vars never update. Rotate by creating a
+      new versioned Secret and rolling pods (checksum annotation/Reloader) or use External Secrets/CSI with
+      rotation-aware apps; never commit raw secrets to git.
+    detailed: |
+      StatefulSet gives stable DNS (pod-0.svc), ordinal start/stop and volumeClaimTemplates; not automatic
+      replication. Use preStop/termination handling and partition strategy for controlled updates; PVCs are
+      retained by default and need explicit cleanup; health checks and peer discovery must understand ordinals.
+      Jobs: backoffLimit, activeDeadlineSeconds, ttlSecondsAfterFinished, restartPolicy OnFailure/Never; use
+      Indexed Jobs for sharded batch; ensure idempotency if retried. CronJobs: timezone, concurrencyPolicy Forbid,
+      startingDeadlineSeconds, successful/failed history limits, monitor missed runs; for JVM batch prefer a
+      Kubernetes Job created by CronJob with proper exit codes and logs.
+      Config/Secret rotation: ConfigMap env vars require restart; volume projection updates kubelet-synced files
+      but apps must reload them or you trigger rollout. One robust pattern is immutable configmaps/secrets named
+      with hash/version, referenced by Deployment; CI/GitOps updates the reference and triggers a rollout
+      (checksum annotations in Helm). External Secrets Operator syncs AWS Secrets Manager/Vault into Kubernetes
+      Secrets; secrets-store CSI driver mounts files and can rotate in-place—app needs reload logic or sidecar
+      restart. Spring Boot can watch config via refresh mechanism or restart on change; DB credential rotation
+      needs connection pool refresh. Encrypt etcd Secrets at rest, restrict RBAC get/list/watch secrets, avoid env
+      var secrets (leak in crash dumps/child processes/logs), prefer file mounts or workload identity/IRSA for
+      AWS credentials. Keep least privilege and audit.
+    realWorld: |
+      A team rotated a DB password in Secrets Manager but pods kept using the old env var until restarted, causing
+      auth failures after rotation. They switched to External Secrets + a versioned secret mounted as file with a
+      checksum annotation triggering rolling restart and a Spring refresh listener; DB connections rotated
+      gracefully with new pool creation. Flyway migrations ran as a pre-deploy Job with a lock, avoiding races
+      from every pod running migrations at startup; CronJob concurrencyPolicy Forbid stopped overlapping cleanup
+      jobs.
+    practicalExample: |
+      Helm Deployment template:
+        annotations: { checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }} }
+      ExternalSecret syncs prod/db-credentials from AWS Secrets Manager every 5m; app reads file mounted at
+      /etc/secrets/db with Spring configtree or reloads on change. CronJob concurrencyPolicy Forbid, backoffLimit 3,
+      activeDeadlineSeconds 3600, ttlSecondsAfterFinished 86400.
+    codeExample: |
+      apiVersion: external-secrets.io/v1beta1
+      kind: ExternalSecret
+      metadata: { name: db-credentials, namespace: prod }
+      spec:
+        refreshInterval: 5m
+        secretStoreRef: { name: aws-secretsmanager, kind: SecretStore }
+        target: { name: db-credentials, creationPolicy: Owner }
+        data:
+          - secretKey: password
+            remoteRef: { key: prod/db/app, property: password }
+      ---
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: orders-api
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/orders-api
+    commonMistakes: |
+      Running production databases in StatefulSets without operator/backups/PVC lifecycle; expecting SQL cluster
+      behavior from StatefulSet alone; overlapping CronJobs without Forbid; Jobs without deadlines/backoff/idempotency;
+      expecting env-injected ConfigMaps/Secrets to update live; using subPath mounts and expecting updates;
+      committing secrets or using broad RBAC for secrets; not restarting/refreshing connection pools after
+      credential rotation; running migrations from every replica.
+    interviewerExpectations: |
+      Choose workload types correctly, explain StatefulSet identity/PVCs and Jobs/CronJob semantics, ConfigMap vs
+      Secret update behavior, rotation patterns with rollout/External Secrets/CSI, secret RBAC/encryption, and
+      safe migration/batch execution.
+    followUps:
+      - prompt: |
+          How do you make secret rotation invisible to a running Spring Boot service?
+        answer: |
+          Version the secret externally (Secrets Manager), sync/project it as a file via CSI/External Secrets,
+          and have the app detect changed credentials and atomically replace the datasource/pool or use a proxy
+          (RDS Proxy) that handles credential rotation. Trigger a rolling restart with checksum/Reloader as a
+          fallback; always support overlapping old/new credentials during rotation.
+      - prompt: |
+          Why would a CronJob silently stop running, and how do you detect it?
+        answer: |
+          Misconfigured schedule/timezone, suspended CronJob, missed deadlines because the controller was down or
+          previous job still running with Forbid, image pull errors, RBAC failures, or immediate crash loops.
+          Detect via kubectl events/status conditions (lastSuccessfulTime, failed Jobs) and alerts on missing
+          successful completions/metrics (e.g., push heartbeat on success).
+    related: [statefulset-configmap-secret-jobs, kubernetes-deployment-rolling-probes, aws-rds-dynamodb-s3-data-patterns, zero-downtime-db-migrations-pipeline]
+    references:
+      - title: "Kubernetes StatefulSets"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/
+      - title: "Kubernetes Jobs"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/job/
+      - title: "Kubernetes CronJobs"
+        url: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/
+      - title: "External Secrets Operator"
+        url: https://external-secrets.io/latest/
+      - title: "Kubernetes Secrets good practices"
+        url: https://kubernetes.io/docs/concepts/security/secrets-good-practices/
+    frequentlyAsked: false
+
+  - slug: k8s-ingress-dns-networkpolicy-troubleshooting
+    topic: networking-storage
+    title: "Debug a Kubernetes service returning 503/timeouts: Service DNS, Ingress, endpoints, and NetworkPolicy layering."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [kubernetes, troubleshooting, ingress, dns, networkpolicy, service-mesh]
+    quick: |
+      Trace the path outward-in: client -> Ingress/LB -> Service (port/targetPort/selector) -> EndpointSlices
+      (ready pod IPs) -> Pod readiness/container port -> NetworkPolicy/CNI. Inside cluster: DNS name
+      service.namespace.svc.cluster.local resolves via CoreDNS to ClusterIP; check resolv.conf/search domains and
+      NetworkPolicy allowing UDP/TCP 53. 503 often means zero ready endpoints or ingress misrouting; timeouts often
+      DNS, NetworkPolicy default-deny, or wrong targetPort. Use kubectl get endpointslices, describe ingress/service,
+      logs, exec nslookup/curl from a debug pod, and CNI policy tooling.
+    detailed: |
+      Service issues: selector mismatch, targetPort not matching containerPort, named port typo, pods Running but
+      NotReady (readiness failing) -> no endpoints; Service without selector/manual Endpoints; headless
+      service DNS differences. Ingress: backend service name/namespace/port wrong, TLS secret mismatch, pathType
+      Prefix vs Exact, ingress controller class annotation missing, controller health/upstream timeouts, body size
+      limits (413), rewrite rules. DNS: CoreDNS health/upstream, ndots/search domain causing search-path attempts,
+      ClusterFirst vs hostNetwork, NetworkPolicy blocking 53 to kube-dns or cross-namespace DNS; use FQDN with
+      trailing dot. NetworkPolicy: default-deny ingress/egress, label/namespaceSelector mismatch (namespaces need
+      kubernetes.io/metadata.name label), missing egress allow for DNS or DB, policies only enforced by CNI like
+      Calico/Cilium; test with temporary allow-all or policy trace tools. Service mesh adds sidecar readiness,
+      mTLS, authorization policies and port exclusions; 503 from Envoy can indicate circuit breaker/outlier
+      detection. Ingress controller logs and access logs are first-class; add request IDs. Reproduce from an
+      in-cluster debug pod with curl -v --resolve or FQDN. Watch iptables/IPVS/eBPF mode and kube-proxy; long-lived
+      gRPC connections bypass kube-proxy load balancing after establishment—use client-side LB or headless.
+    realWorld: |
+      An internal API returned 503 only from the ingress namespace. EndpointSlice showed pods ready, Service and
+      Ingress ports were correct, but a newly applied default-deny ingress NetworkPolicy selected the pods and
+      only allowed the old ingress namespace label. Fixing the namespaceSelector to kubernetes.io/metadata.name
+      restored traffic. Later, a database timeout was caused by default-deny egress without kube-dns allow;
+      adding UDP/TCP 53 egress and testing with a debug pod resolved it.
+    practicalExample: |
+      Triage commands:
+        kubectl get pods -n prod -l app=orders -o wide
+        kubectl get endpointslice -n prod -l kubernetes.io/service-name=orders
+        kubectl describe svc orders -n prod; kubectl describe ingress orders -n prod
+        kubectl logs -n ingress-nginx deploy/ingress-nginx-controller --tail=100
+        kubectl run netdebug --rm -it --image=curlimages/curl -n prod -- sh
+          nslookup orders.prod.svc.cluster.local; curl -v http://orders.prod.svc.cluster.local:8080/actuator/health
+      NetworkPolicy test: allow ingress from ingress-nginx and egress DNS/DB; verify with Cilium Hubble or Calico
+      policy trace.
+    codeExample: |
+      apiVersion: v1
+      kind: Service
+      metadata: { name: orders, namespace: prod }
+      spec:
+        selector: { app: orders }
+        ports: [{ name: http, port: 80, targetPort: 8080 }]
+      ---
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: { name: default-deny, namespace: prod }
+      spec:
+        podSelector: {}
+        policyTypes: [Ingress, Egress]
+      ---
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: { name: allow-dns-egress, namespace: prod }
+      spec:
+        podSelector: {}
+        policyTypes: [Egress]
+        egress:
+          - to:
+              - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+                podSelector: { matchLabels: { k8s-app: kube-dns } }
+            ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    commonMistakes: |
+      Debugging Ingress while Service has zero ready endpoints; label/namespaceSelector typos; forgetting DNS
+      egress when default-deny egress is enabled; assuming NetworkPolicy works without CNI enforcement; wrong
+      port names/targetPort; subPath/pathType mistakes; not checking ingress controller access logs; treating
+      Running as Ready; ignoring gRPC keep-alive connection stickiness; leaving temporary allow-all policies in
+      place.
+    interviewerExpectations: |
+      Demonstrate layered troubleshooting from ingress to Service to EndpointSlices to pod/NetworkPolicy/DNS,
+      with exact kubectl commands, NetworkPolicy default-deny semantics (including DNS), ingress pitfalls, and
+      fix/verification discipline.
+    followUps:
+      - prompt: |
+          Service endpoints are empty although pods show Running. What are the top checks?
+        answer: |
+          Check readiness condition (kubectl get pods -o wide / describe pod), Service selector versus pod labels,
+          namespace match, and named targetPort matching containerPort. Ready=false removes the pod from
+          EndpointSlices; CrashLoopBackOff or failing readiness/startup probes are common causes.
+      - prompt: |
+          Why do gRPC requests to a Kubernetes Service sometimes all hit the same pod?
+        answer: |
+          gRPC uses long-lived HTTP/2 connections; kube-proxy load balances at connection establishment, so an
+          existing channel sticks to one backend. Use client-side load balancing (grpc client resolver over
+          headless Service DNS), a service mesh/proxy, or L7 gateway to distribute per-request/per-stream.
+    related: [kubernetes-services-ingress-networking, aws-vpc-private-subnets-nat-endpoints-alb-nlb, k8s-probes-hpa-pdb-rollout, resilience-timeouts-circuit-breakers]
+    references:
+      - title: "Kubernetes Services and DNS"
+        url: https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/
+      - title: "Kubernetes Ingress"
+        url: https://kubernetes.io/docs/concepts/services-networking/ingress/
+      - title: "Kubernetes Network Policies"
+        url: https://kubernetes.io/docs/concepts/services-networking/network-policies/
+      - title: "Debug Services"
+        url: https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/
+    frequentlyAsked: false

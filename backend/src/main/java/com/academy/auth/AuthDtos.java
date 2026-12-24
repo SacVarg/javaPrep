@@ -19,8 +19,12 @@ public final class AuthDtos {
     ) {
     }
 
+    /**
+     * {@code email} accepts either an email address (existing accounts) or a username
+     * (accounts created by an administrator). Kept as {@code email} for backwards compatibility.
+     */
     public record LoginRequest(
-            @NotBlank @Email String email,
+            @NotBlank String email,
             @NotBlank String password
     ) {
     }

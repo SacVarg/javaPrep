@@ -2,10 +2,14 @@ package com.academy.resource;
 
 import com.academy.common.ApiException;
 import com.academy.common.AuditService;
-import com.academy.common.JsonUtils;
-import com.academy.common.enums.ResourceSourceType;
 import com.academy.configuration.AppProperties;
+import com.academy.question.AdminQuestionDtos.AdminQuestionSummary;
+import com.academy.question.AdminQuestionService;
+import com.academy.question.Question;
+import com.academy.question.QuestionRepository;
+import com.academy.question.Subject;
 import com.academy.question.SubjectRepository;
+import com.academy.resource.ContentQuestionGenerator.Outcome;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,10 +30,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Ingests public learning resources on explicit admin request. Stores only
- * bibliographic metadata, attribution and a short summary - never the full page.
- * All outbound requests are SSRF-checked (every redirect hop is re-validated),
- * byte-limited, timeout-bounded and respect robots.txt for the specific path.
+ * End-to-end admin resource ingestion:
+ * fetch (SSRF-safe, robots-aware, size/time bounded) -> extract readable content and
+ * metadata -> classify subject/topic -> save a DRAFT resource with a limited excerpt ->
+ * optionally generate DRAFT questions via AI -> admin review/edit/publish or delete.
+ * Never claims success unless data was persisted, and never fakes AI generation.
  */
 @Slf4j
 @Service
@@ -37,15 +42,41 @@ public class ResourceIngestionService {
 
     public record ResourceView(Long id, String url, String title, String publisher, String author,
                                String publicationDate, Instant retrievedAt, Long subjectId, String topicLabel,
-                               String summary, ResourceSourceType sourceType, boolean verified, String attribution) {
+                               String summary, com.academy.common.enums.ResourceSourceType sourceType,
+                               boolean verified, String attribution, String publicationStatus) {
+    }
+
+    public record AdminResourceView(Long id, String url, String title, String publisher, String author,
+                                    String publicationDate, Instant retrievedAt, Long subjectId, String subjectTitle,
+                                    String topicLabel, String summary,
+                                    com.academy.common.enums.ResourceSourceType sourceType, boolean verified,
+                                    String attribution, String publicationStatus, String extractedContent,
+                                    Long ingestionJobId, Long createdBy, Instant createdAt) {
     }
 
     public record JobView(Long id, String url, String status, String errorMessage, Integer httpStatus,
                           String contentType, String title, String summary, Long resourceId, Long requestedBy,
-                          Instant createdAt, Instant startedAt, Instant completedAt) {
+                          Instant createdAt, Instant startedAt, Instant completedAt,
+                          Long subjectId, String subjectSlug, String subjectTitle, String topicLabel,
+                          String generationStatus, String generationMessage, int questionCount,
+                          String resourceTitle, String resourceUrl, String resourcePublicationStatus,
+                          boolean hasExtractedContent, Instant updatedAt, Instant approvedAt) {
     }
 
-    public record IngestResult(Long jobId, String status, boolean duplicate, ResourceView resource, String message) {
+    public record IngestResult(Long jobId, String status, boolean duplicate, ResourceView resource, String message,
+                               String generationStatus, String generationMessage, int questionCount,
+                               String subjectSlug, String topicLabel) {
+    }
+
+    public record JobDetail(JobView job, AdminResourceView resource, List<AdminQuestionSummary> questions) {
+    }
+
+    public record PublishResult(String message, JobView job, AdminResourceView resource, int publishedQuestions) {
+    }
+
+    public record UpdateResourceRequest(String title, String publisher, String author, String publicationDate,
+                                        Long subjectId, String topicLabel, String summary, String extractedContent,
+                                        String attribution, String sourceType) {
     }
 
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("text/html", "application/xhtml+xml", "text/plain");
@@ -55,19 +86,23 @@ public class ResourceIngestionService {
     private static final int INGEST_PER_MINUTE = 10;
 
     private static final Pattern TITLE = Pattern.compile("(?is)<title[^>]*>(.*?)</title>");
+    private static final Pattern H1 = Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>");
     private static final Pattern META = Pattern.compile("(?is)<meta\\s+([^>]*?)/?>");
     private static final Pattern ATTR = Pattern.compile("(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))");
-    private static final Pattern PARAGRAPH = Pattern.compile("(?is)<p[^>]*>(.*?)</p>");
+    private static final Pattern REMOVE_BLOCKS = Pattern.compile("(?is)<(script|style|noscript|svg|template|nav|footer|header)\\b[^>]*>.*?</\\1>");
+    private static final Pattern BLOCK_BREAK = Pattern.compile("(?is)</(p|div|section|article|li|h[1-6]|tr|blockquote|pre|table|ul|ol)>|<br\\s*/?>");
     private static final Pattern TAG = Pattern.compile("(?s)<[^>]+>");
-    private static final Pattern SCRIPT_STYLE = Pattern.compile("(?is)<(script|style|noscript|svg)[^>]*>.*?</\\1>");
-    private static final Pattern LINK = Pattern.compile("(?is)<link\\s+([^>]*?)/?>");
+    private static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(x?)([0-9a-fA-F]+);");
 
     private final AppProperties properties;
     private final UrlSafetyValidator safetyValidator;
     private final LearningResourceRepository resourceRepository;
     private final ResourceIngestionJobRepository jobRepository;
     private final SubjectRepository subjectRepository;
-    private final JsonUtils json;
+    private final IngestionClassifier classifier;
+    private final ContentQuestionGenerator questionGenerator;
+    private final QuestionRepository questionRepository;
+    private final AdminQuestionService adminQuestionService;
     private final AuditService auditService;
     private final HttpClient httpClient;
     private final Map<Long, Deque<Long>> ingestWindows = new ConcurrentHashMap<>();
@@ -75,14 +110,19 @@ public class ResourceIngestionService {
     public ResourceIngestionService(AppProperties properties, UrlSafetyValidator safetyValidator,
                                     LearningResourceRepository resourceRepository,
                                     ResourceIngestionJobRepository jobRepository,
-                                    SubjectRepository subjectRepository, JsonUtils json,
+                                    SubjectRepository subjectRepository,
+                                    IngestionClassifier classifier, ContentQuestionGenerator questionGenerator,
+                                    QuestionRepository questionRepository, AdminQuestionService adminQuestionService,
                                     AuditService auditService) {
         this.properties = properties;
         this.safetyValidator = safetyValidator;
         this.resourceRepository = resourceRepository;
         this.jobRepository = jobRepository;
         this.subjectRepository = subjectRepository;
-        this.json = json;
+        this.classifier = classifier;
+        this.questionGenerator = questionGenerator;
+        this.questionRepository = questionRepository;
+        this.adminQuestionService = adminQuestionService;
         this.auditService = auditService;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(Math.max(2, properties.getIngestion().getConnectTimeoutSeconds())))
@@ -90,19 +130,23 @@ public class ResourceIngestionService {
                 .build();
     }
 
+    // ------------------------------------------------------------------
+    // Public learning-resource APIs
+    // ------------------------------------------------------------------
+
     @Transactional(readOnly = true)
     public List<ResourceView> listResources(Long subjectId, String sourceType, String search) {
         String needle = search == null ? "" : search.trim().toLowerCase(Locale.ROOT);
-        ResourceSourceType type = null;
+        com.academy.common.enums.ResourceSourceType type = null;
         if (sourceType != null && !sourceType.isBlank()) {
             try {
-                type = ResourceSourceType.valueOf(sourceType.trim().toUpperCase(Locale.ROOT));
+                type = com.academy.common.enums.ResourceSourceType.valueOf(sourceType.trim().toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException ex) {
                 throw ApiException.badRequest("INVALID_SOURCE_TYPE", "Unknown resource source type");
             }
         }
-        ResourceSourceType desiredType = type;
-        return resourceRepository.findAllByOrderByCreatedAtDesc().stream()
+        com.academy.common.enums.ResourceSourceType desiredType = type;
+        return resourceRepository.findByPublicationStatusOrderByCreatedAtDesc("PUBLISHED").stream()
                 .filter(r -> subjectId == null || subjectId.equals(r.getSubjectId()))
                 .filter(r -> desiredType == null || r.getSourceType() == desiredType)
                 .filter(r -> needle.isEmpty() || contains(r.getTitle(), needle) || contains(r.getPublisher(), needle)
@@ -114,12 +158,11 @@ public class ResourceIngestionService {
 
     @Transactional(readOnly = true)
     public ResourceView getResource(Long id) {
-        return toView(resourceRepository.findById(id).orElseThrow(() -> ApiException.notFound("Resource")));
-    }
-
-    @Transactional(readOnly = true)
-    public List<JobView> recentJobs() {
-        return jobRepository.findTop50ByOrderByCreatedAtDesc().stream().map(this::toJobView).toList();
+        LearningResource resource = requireResource(id);
+        if (!"PUBLISHED".equals(resource.getPublicationStatus())) {
+            throw ApiException.notFound("Resource");
+        }
+        return toView(resource);
     }
 
     @Transactional
@@ -154,10 +197,15 @@ public class ResourceIngestionService {
         resource.setVerified(true);
         resource.setAttribution(trimToLength(attribution == null ? publisher : attribution, 1000));
         resource.setCreatedBy(adminId);
+        resource.setPublicationStatus("PUBLISHED");
         resource = resourceRepository.save(resource);
         auditService.record(adminId, "RESOURCE_CREATED", "RESOURCE", resource.getId(), normalized);
         return toView(resource);
     }
+
+    // ------------------------------------------------------------------
+    // Admin ingestion lifecycle
+    // ------------------------------------------------------------------
 
     public IngestResult ingestUrl(Long adminId, String rawUrl, Long subjectId, String topicLabel,
                                   String sourceType, String publisher) {
@@ -169,17 +217,29 @@ public class ResourceIngestionService {
         }
         Optional<LearningResource> existing = resourceRepository.findByUrl(normalized);
         if (existing.isPresent()) {
-            ResourceIngestionJob duplicateJob = new ResourceIngestionJob();
-            duplicateJob.setUrl(normalized);
-            duplicateJob.setStatus("DUPLICATE");
-            duplicateJob.setResourceId(existing.get().getId());
-            duplicateJob.setTitle(existing.get().getTitle());
-            duplicateJob.setRequestedBy(adminId);
-            duplicateJob.setStartedAt(Instant.now());
-            duplicateJob.setCompletedAt(Instant.now());
-            duplicateJob = jobRepository.save(duplicateJob);
-            return new IngestResult(duplicateJob.getId(), "DUPLICATE", true, toView(existing.get()),
-                    "This URL is already in the resource library.");
+            LearningResource resource = existing.get();
+            int questionCount = (int) questionRepository.findBySourceResourceId(resource.getId()).size();
+            ResourceIngestionJob duplicate = new ResourceIngestionJob();
+            Instant now = Instant.now();
+            duplicate.setUrl(normalized);
+            duplicate.setStatus("DUPLICATE");
+            duplicate.setResourceId(resource.getId());
+            duplicate.setTitle(resource.getTitle());
+            duplicate.setSummary(resource.getSummary());
+            duplicate.setSubjectId(resource.getSubjectId());
+            duplicate.setTopicLabel(resource.getTopicLabel());
+            duplicate.setRequestedBy(adminId);
+            duplicate.setStartedAt(now);
+            duplicate.setCompletedAt(now);
+            duplicate.setGenerationStatus("SKIPPED");
+            duplicate.setGenerationMessage("Already imported; no new content was fetched and no questions were generated.");
+            duplicate.setQuestionCount(questionCount);
+            duplicate = jobRepository.save(duplicate);
+            String message = "This URL is already imported as a " + resource.getPublicationStatus().toLowerCase(Locale.ROOT)
+                    + " resource. No new content was fetched or questions generated; open the existing import to review or publish it.";
+            return new IngestResult(duplicate.getId(), "DUPLICATE", true, toView(resource), message,
+                    "SKIPPED", duplicate.getGenerationMessage(), questionCount,
+                    subjectSlug(resource.getSubjectId()), resource.getTopicLabel());
         }
 
         ResourceIngestionJob job = new ResourceIngestionJob();
@@ -187,12 +247,21 @@ public class ResourceIngestionService {
         job.setStatus("RUNNING");
         job.setRequestedBy(adminId);
         job.setStartedAt(Instant.now());
+        job.setGenerationStatus("NOT_STARTED");
         job = jobRepository.save(job);
+        return processExistingJob(job, initial, normalized, subjectId, topicLabel, sourceType, publisher);
+    }
 
+    private IngestResult processExistingJob(ResourceIngestionJob job, URI initial, String normalized,
+                                            Long subjectId, String topicLabel, String sourceType, String publisher) {
         try {
+            if (!robotsAllows(initial)) {
+                throw ApiException.badRequest("ROBOTS_DISALLOWED",
+                        "The site's robots.txt disallows fetching this path");
+            }
             FetchResult page = fetchWithRedirects(initial, false);
             job.setHttpStatus(page.status());
-            job.setContentType(page.contentType());
+            job.setContentType(trimToLength(page.contentType(), 160));
             if (page.status() < 200 || page.status() >= 300) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "FETCH_FAILED",
                         "The page returned HTTP " + page.status() + " and was not ingested");
@@ -201,64 +270,380 @@ public class ResourceIngestionService {
                 throw ApiException.badRequest("UNSUPPORTED_CONTENT_TYPE",
                         "Only HTML or plain text pages can be ingested (got " + page.contentType() + ")");
             }
-            if (!robotsAllows(page.finalUri())) {
+            if (!page.finalUri().equals(initial) && !robotsAllows(page.finalUri())) {
                 throw ApiException.badRequest("ROBOTS_DISALLOWED",
-                        "The site's robots.txt disallows fetching this path");
+                        "The site's robots.txt disallows fetching the final redirected path");
             }
             String body = new String(page.body(), page.charset());
-            ExtractedMeta meta = extractMeta(body, page.contentType());
-            String title = meta.title == null || meta.title.isBlank()
-                    ? page.finalUri().getHost() + " resource" : meta.title;
+            ExtractedPage extracted = extractPage(body, page.contentType(), page.finalUri());
+            String title = extracted.title == null || extracted.title.isBlank()
+                    ? fallbackTitle(page.finalUri()) : extracted.title;
+            String description = extracted.description == null || extracted.description.isBlank()
+                    ? null : extracted.description.replaceAll("\\s+", " ").trim();
             int maxSummary = Math.max(120, properties.getIngestion().getMaxSummaryChars());
-            String summary = meta.description == null || meta.description.isBlank()
-                    ? "No meta description was found on the page. Review the source directly before relying on it."
-                    : meta.description;
-            summary = trimToLength(summary.replaceAll("\\s+", " ").trim(), maxSummary);
+            int maxContent = Math.max(2000, properties.getIngestion().getMaxContentChars());
+            String summary = buildSummary(description, extracted.text, maxSummary);
+            String excerpt = limitText(extracted.text == null || extracted.text.isBlank() ? summary : extracted.text,
+                    maxContent);
+            if (excerpt == null || excerpt.isBlank()) excerpt = summary;
+
+            IngestionClassifier.Classification classification = classifier.classify(
+                    title, excerpt, normalized, subjectId, topicLabel);
 
             if (resourceRepository.existsByUrl(normalized)) {
-                throw ApiException.conflict("DUPLICATE_RESOURCE", "This URL was ingested concurrently");
+                throw ApiException.conflict("DUPLICATE_RESOURCE",
+                        "This URL was already imported by a concurrent request. Open the existing import instead.");
             }
             LearningResource resource = new LearningResource();
             resource.setUrl(normalized);
             resource.setTitle(trimToLength(title, 300));
-            resource.setPublisher(trimToLength(publisher == null || publisher.isBlank() ? meta.siteName : publisher, 160));
-            resource.setAuthor(trimToLength(meta.author, 160));
-            resource.setPublicationDate(trimToLength(meta.publishedTime, 60));
-            resource.setSubjectId(subjectId);
-            resource.setTopicLabel(trimToLength(topicLabel, 140));
+            resource.setPublisher(trimToLength(publisher == null || publisher.isBlank() ? extracted.siteName : publisher, 160));
+            resource.setAuthor(trimToLength(extracted.author, 160));
+            resource.setPublicationDate(trimToLength(extracted.publishedTime, 60));
+            resource.setSubjectId(classification.subjectId());
+            resource.setTopicLabel(trimToLength(classification.topicLabel(), 140));
             resource.setSummary(summary);
             resource.setSourceType(parseSourceType(sourceType));
             resource.setVerified(true);
-            resource.setAttribution("Source: " + title + " (" + page.finalUri() + "). Only metadata and a short summary are stored; follow the link for the full content.");
-            resource.setCreatedBy(adminId);
+            resource.setAttribution("Source: " + trimToLength(title, 200) + " (" + page.finalUri()
+                    + "). A limited excerpt is stored for admin review; the public library shows only metadata and a short summary. Follow the source link for the full content.");
+            resource.setCreatedBy(job.getRequestedBy());
+            resource.setExtractedContent(excerpt);
+            resource.setPublicationStatus("DRAFT");
+            resource.setIngestionJobId(job.getId());
             resource = resourceRepository.save(resource);
 
             job.setResourceId(resource.getId());
             job.setTitle(resource.getTitle());
-            job.setSummary(summary);
-            job.setStatus("COMPLETED");
+            job.setSummary(resource.getSummary());
+            job.setSubjectId(classification.subjectId());
+            job.setTopicLabel(classification.topicLabel());
+            job.setStatus("REVIEW");
             job.setCompletedAt(Instant.now());
-            jobRepository.save(job);
-            auditService.record(adminId, "RESOURCE_INGESTED", "RESOURCE", resource.getId(), page.finalUri().toString());
-            return new IngestResult(job.getId(), "COMPLETED", false, toView(resource),
-                    "Resource metadata and summary were saved.");
+            job = jobRepository.save(job);
+
+            Outcome outcome;
+            try {
+                outcome = questionGenerator.generate(job.getRequestedBy(), job, resource, classification);
+            } catch (Exception ex) {
+                log.warn("Question generation failed unexpectedly for resource {}: {}", resource.getId(), ex.toString());
+                outcome = new Outcome("FAILED", "Question generation failed unexpectedly. "
+                        + "Extracted content was saved and can be reviewed; retry generation later.", 0);
+            }
+            job.setGenerationStatus(outcome.status());
+            job.setGenerationMessage(outcome.message());
+            job.setQuestionCount(outcome.questionCount());
+            job.setStatus("REVIEW");
+            job.setCompletedAt(Instant.now());
+            job = jobRepository.save(job);
+
+            auditService.record(job.getRequestedBy(), "RESOURCE_INGESTED", "RESOURCE", resource.getId(),
+                    page.finalUri().toString() + " status=" + outcome.status() + " questions=" + outcome.questionCount());
+
+            String base = "Extracted content was saved as a draft resource"
+                    + (classification.topicCreated() ? " under new topic '" + classification.topicTitle() + "'" : "")
+                    + " in " + classification.subjectTitle() + ".";
+            String message;
+            if ("GENERATED".equals(outcome.status())) {
+                message = base + " " + outcome.message();
+            } else {
+                message = base + " " + outcome.message();
+            }
+            return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
+                    outcome.status(), outcome.message(), outcome.questionCount(),
+                    classification.subjectSlug(), classification.topicLabel());
         } catch (ApiException ex) {
             failJob(job, ex.getMessage());
             throw ex;
         } catch (Exception ex) {
             log.warn("Resource ingestion failed for {}: {}", normalized, ex.toString());
-            failJob(job, "Unexpected ingestion failure");
+            failJob(job, "Unexpected ingestion failure (" + ex.getClass().getSimpleName() + ")");
             throw new ApiException(HttpStatus.BAD_GATEWAY, "INGESTION_FAILED",
                     "The page could not be ingested. Check the URL and try again later.");
         }
     }
 
-    private void failJob(ResourceIngestionJob job, String message) {
-        job.setStatus("FAILED");
-        job.setErrorMessage(trimToLength(message, 800));
-        job.setCompletedAt(Instant.now());
-        jobRepository.save(job);
+    public IngestResult retryJob(Long adminId, Long jobId) {
+        enforceRateLimit(adminId);
+        ResourceIngestionJob job = requireJob(jobId);
+        if (job.getResourceId() != null) {
+            LearningResource resource = resourceRepository.findById(job.getResourceId()).orElse(null);
+            if (resource != null) {
+                List<Question> drafts = questionRepository.findByIngestionJobId(jobId).stream()
+                        .filter(q -> "DRAFT".equals(q.getPublicationStatus())).toList();
+                if ("GENERATED".equals(job.getGenerationStatus()) && !drafts.isEmpty()) {
+                    String message = "Questions were already generated for this import (" + drafts.size()
+                            + " draft" + (drafts.size() == 1 ? "" : "s") + "). Open them in the Review Queue to edit and publish.";
+                    return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
+                            job.getGenerationStatus(), job.getGenerationMessage(), drafts.size(),
+                            subjectSlug(resource.getSubjectId()), resource.getTopicLabel());
+                }
+                if (!drafts.isEmpty()) {
+                    questionRepository.deleteAll(drafts);
+                }
+                IngestionClassifier.Classification classification = classifier.classify(
+                        resource.getTitle(),
+                        resource.getExtractedContent() == null ? resource.getSummary() : resource.getExtractedContent(),
+                        resource.getUrl(), resource.getSubjectId(), resource.getTopicLabel());
+                job.setGenerationStatus("NOT_STARTED");
+                job.setGenerationMessage(null);
+                job = jobRepository.save(job);
+                Outcome outcome;
+                try {
+                    outcome = questionGenerator.generate(adminId, job, resource, classification);
+                } catch (Exception ex) {
+                    log.warn("Question generation retry failed for resource {}: {}", resource.getId(), ex.toString());
+                    outcome = new Outcome("FAILED", "Question generation failed unexpectedly. Retry later.", 0);
+                }
+                job.setGenerationStatus(outcome.status());
+                job.setGenerationMessage(outcome.message());
+                job.setQuestionCount(outcome.questionCount());
+                if (!"PUBLISHED".equals(job.getStatus())) {
+                    job.setStatus("REVIEW");
+                }
+                job.setErrorMessage(null);
+                job.setCompletedAt(Instant.now());
+                job = jobRepository.save(job);
+                auditService.record(adminId, "INGESTION_RETRIED", "RESOURCE", resource.getId(),
+                        "generation=" + outcome.status() + " questions=" + outcome.questionCount());
+                String message = ("GENERATED".equals(outcome.status())
+                        ? "Question generation retried. " : "Question generation retry did not produce questions. ")
+                        + outcome.message();
+                return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
+                        outcome.status(), outcome.message(), outcome.questionCount(),
+                        classification.subjectSlug(), classification.topicLabel());
+            }
+        }
+
+        // No saved resource: retry the fetch/extraction using the same job record.
+        try {
+            URI initial = safetyValidator.validate(job.getUrl());
+            String normalized = normalizeUrl(initial);
+            job.setStatus("RUNNING");
+            job.setErrorMessage(null);
+            job.setGenerationStatus("NOT_STARTED");
+            job.setGenerationMessage(null);
+            job.setQuestionCount(0);
+            job.setHttpStatus(null);
+            job.setContentType(null);
+            job.setTitle(null);
+            job.setSummary(null);
+            job.setResourceId(null);
+            job.setStartedAt(Instant.now());
+            job.setCompletedAt(null);
+            job = jobRepository.save(job);
+            return processExistingJob(job, initial, normalized, job.getSubjectId(), job.getTopicLabel(),
+                    "INGESTED", null);
+        } catch (ApiException ex) {
+            failJob(job, ex.getMessage());
+            throw ex;
+        }
     }
+
+    public PublishResult publishJob(Long adminId, Long jobId) {
+        ResourceIngestionJob job = requireJob(jobId);
+        if (job.getResourceId() == null) {
+            throw ApiException.badRequest("NO_RESOURCE", "This job has no saved resource to publish");
+        }
+        LearningResource resource = requireResource(job.getResourceId());
+        return publishInternal(adminId, job, resource);
+    }
+
+    public PublishResult publishResource(Long adminId, Long resourceId) {
+        LearningResource resource = requireResource(resourceId);
+        List<ResourceIngestionJob> jobs = jobRepository.findByResourceIdOrderByCreatedAtDesc(resourceId);
+        ResourceIngestionJob primary = jobs.stream()
+                .filter(j -> !"DUPLICATE".equals(j.getStatus()))
+                .findFirst()
+                .orElse(jobs.isEmpty() ? null : jobs.get(0));
+        return publishInternal(adminId, primary, resource);
+    }
+
+    private PublishResult publishInternal(Long adminId, ResourceIngestionJob primaryJob, LearningResource resource) {
+        resource.setPublicationStatus("PUBLISHED");
+        resource = resourceRepository.save(resource);
+
+        Map<Long, Question> candidates = new LinkedHashMap<>();
+        for (Question q : questionRepository.findBySourceResourceId(resource.getId())) candidates.put(q.getId(), q);
+        if (resource.getIngestionJobId() != null) {
+            for (Question q : questionRepository.findByIngestionJobId(resource.getIngestionJobId())) candidates.put(q.getId(), q);
+        }
+        if (primaryJob != null) {
+            for (Question q : questionRepository.findByIngestionJobId(primaryJob.getId())) candidates.put(q.getId(), q);
+        }
+        int published = 0;
+        Instant now = Instant.now();
+        for (Question q : candidates.values()) {
+            if (!"PUBLISHED".equals(q.getPublicationStatus())) {
+                q.setPublicationStatus("PUBLISHED");
+                q.setUpdatedAt(now);
+                questionRepository.save(q);
+                published++;
+            }
+        }
+        List<ResourceIngestionJob> linkedJobs = new ArrayList<>(jobRepository.findByResourceIdOrderByCreatedAtDesc(resource.getId()));
+        if (primaryJob != null && linkedJobs.stream().noneMatch(j -> j.getId().equals(primaryJob.getId()))) {
+            linkedJobs.add(primaryJob);
+        }
+        ResourceIngestionJob refreshedPrimary = primaryJob;
+        for (ResourceIngestionJob j : linkedJobs) {
+            if ("DUPLICATE".equals(j.getStatus())) continue;
+            j.setStatus("PUBLISHED");
+            j.setApprovedAt(now);
+            j.setErrorMessage(null);
+            j.setCompletedAt(j.getCompletedAt() == null ? now : j.getCompletedAt());
+            j = jobRepository.save(j);
+            if (primaryJob != null && j.getId().equals(primaryJob.getId())) refreshedPrimary = j;
+        }
+        auditService.record(adminId, "INGESTION_PUBLISHED", "RESOURCE", resource.getId(),
+                "publishedQuestions=" + published);
+        String message = "Published the resource to the learning library"
+                + (published > 0 ? " and published " + published + " draft question" + (published == 1 ? "" : "s")
+                + " to the matching subject/topic." : " (no draft questions were waiting for publication).");
+        return new PublishResult(message, refreshedPrimary == null ? null : toJobView(refreshedPrimary),
+                toAdminResourceView(resource), published);
+    }
+
+    @Transactional
+    public AdminResourceView updateResource(Long adminId, Long resourceId, UpdateResourceRequest request) {
+        LearningResource resource = requireResource(resourceId);
+        if (request.title() != null) {
+            String title = request.title().trim();
+            if (title.isEmpty() || title.length() > 300) {
+                throw ApiException.badRequest("INVALID_TITLE", "Title is required and must be at most 300 characters");
+            }
+            resource.setTitle(title);
+        }
+        if (request.summary() != null) {
+            String summary = request.summary().trim();
+            if (summary.isEmpty()) {
+                throw ApiException.badRequest("INVALID_SUMMARY", "Summary cannot be blank");
+            }
+            resource.setSummary(trimToLength(summary, Math.max(properties.getIngestion().getMaxSummaryChars(), 200) * 2));
+        }
+        if (request.publisher() != null) resource.setPublisher(trimToLength(request.publisher(), 160));
+        if (request.author() != null) resource.setAuthor(trimToLength(request.author(), 160));
+        if (request.publicationDate() != null) resource.setPublicationDate(trimToLength(request.publicationDate(), 60));
+        if (request.attribution() != null) resource.setAttribution(trimToLength(request.attribution(), 1000));
+        if (request.subjectId() != null) {
+            if (!subjectRepository.existsById(request.subjectId())) {
+                throw ApiException.badRequest("INVALID_SUBJECT", "Subject does not exist");
+            }
+            resource.setSubjectId(request.subjectId());
+        }
+        if (request.topicLabel() != null) resource.setTopicLabel(trimToLength(request.topicLabel(), 140));
+        if (request.extractedContent() != null) {
+            int maxContent = Math.max(2000, properties.getIngestion().getMaxContentChars());
+            String content = request.extractedContent().trim();
+            resource.setExtractedContent(content.isEmpty() ? null : limitText(content, maxContent));
+        }
+        if (request.sourceType() != null) resource.setSourceType(parseSourceType(request.sourceType()));
+        resource = resourceRepository.save(resource);
+
+        Long jobId = resource.getIngestionJobId();
+        List<ResourceIngestionJob> jobs = new ArrayList<>(jobRepository.findByResourceIdOrderByCreatedAtDesc(resource.getId()));
+        if (jobId != null) {
+            jobRepository.findById(jobId).ifPresent(j -> {
+                if (jobs.stream().noneMatch(x -> x.getId().equals(j.getId()))) jobs.add(j);
+            });
+        }
+        for (ResourceIngestionJob j : jobs) {
+            j.setTitle(resource.getTitle());
+            j.setSummary(resource.getSummary());
+            j.setSubjectId(resource.getSubjectId());
+            j.setTopicLabel(resource.getTopicLabel());
+            jobRepository.save(j);
+        }
+        auditService.record(adminId, "RESOURCE_UPDATED", "RESOURCE", resource.getId(), resource.getUrl());
+        return toAdminResourceView(resource);
+    }
+
+    @Transactional
+    public void deleteJob(Long adminId, Long jobId) {
+        ResourceIngestionJob job = requireJob(jobId);
+        Long resourceId = job.getResourceId();
+        deleteQuestionsForImport(jobId, resourceId);
+        jobRepository.delete(job);
+        if (resourceId != null) {
+            LearningResource resource = resourceRepository.findById(resourceId).orElse(null);
+            if (resource != null) {
+                List<ResourceIngestionJob> others = jobRepository.findByResourceIdOrderByCreatedAtDesc(resourceId);
+                for (ResourceIngestionJob other : others) {
+                    deleteQuestionsForImport(other.getId(), resourceId);
+                    jobRepository.delete(other);
+                }
+                resourceRepository.delete(resource);
+            }
+        }
+        auditService.record(adminId, "INGESTION_DELETED", "RESOURCE", resourceId, "jobId=" + jobId);
+    }
+
+    @Transactional
+    public void deleteResource(Long adminId, Long resourceId) {
+        LearningResource resource = requireResource(resourceId);
+        deleteQuestionsForImport(null, resourceId);
+        List<ResourceIngestionJob> jobs = new ArrayList<>(jobRepository.findByResourceIdOrderByCreatedAtDesc(resourceId));
+        if (resource.getIngestionJobId() != null) {
+            jobRepository.findById(resource.getIngestionJobId()).ifPresent(j -> {
+                if (jobs.stream().noneMatch(x -> x.getId().equals(j.getId()))) jobs.add(j);
+            });
+        }
+        for (ResourceIngestionJob job : jobs) {
+            deleteQuestionsForImport(job.getId(), resourceId);
+            jobRepository.delete(job);
+        }
+        resourceRepository.delete(resource);
+        auditService.record(adminId, "RESOURCE_DELETED", "RESOURCE", resourceId, resource.getUrl());
+    }
+
+    private void deleteQuestionsForImport(Long jobId, Long resourceId) {
+        Map<Long, Question> questions = new LinkedHashMap<>();
+        if (jobId != null) {
+            for (Question q : questionRepository.findByIngestionJobId(jobId)) questions.put(q.getId(), q);
+        }
+        if (resourceId != null) {
+            for (Question q : questionRepository.findBySourceResourceId(resourceId)) questions.put(q.getId(), q);
+        }
+        if (!questions.isEmpty()) questionRepository.deleteAll(questions.values());
+    }
+
+    @Transactional(readOnly = true)
+    public List<JobView> recentJobs() {
+        List<ResourceIngestionJob> jobs = jobRepository.findTop50ByOrderByCreatedAtDesc();
+        Map<Long, Subject> subjects = new HashMap<>();
+        subjectRepository.findAll().forEach(s -> subjects.put(s.getId(), s));
+        Set<Long> resourceIds = new HashSet<>();
+        for (ResourceIngestionJob job : jobs) if (job.getResourceId() != null) resourceIds.add(job.getResourceId());
+        Map<Long, LearningResource> resources = new HashMap<>();
+        if (!resourceIds.isEmpty()) {
+            resourceRepository.findAllById(resourceIds).forEach(r -> resources.put(r.getId(), r));
+        }
+        return jobs.stream().map(j -> toJobView(j, subjects, resources)).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public JobDetail jobDetail(Long jobId) {
+        ResourceIngestionJob job = requireJob(jobId);
+        LearningResource resource = job.getResourceId() == null ? null
+                : resourceRepository.findById(job.getResourceId()).orElse(null);
+        List<AdminQuestionSummary> questions = adminQuestionService.list(null, null, jobId, null);
+        return new JobDetail(toJobView(job), resource == null ? null : toAdminResourceView(resource), questions);
+    }
+
+    private void failJob(ResourceIngestionJob job, String message) {
+        try {
+            job.setStatus("FAILED");
+            job.setErrorMessage(trimToLength(message, 800));
+            job.setCompletedAt(Instant.now());
+            jobRepository.save(job);
+        } catch (Exception ex) {
+            log.warn("Could not persist failed ingestion job {}: {}", job.getId(), ex.toString());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Fetch / extract / robots
+    // ------------------------------------------------------------------
 
     private record FetchResult(URI finalUri, int status, String contentType, byte[] body, Charset charset) {
     }
@@ -406,26 +791,46 @@ public class ResourceIngestionService {
         return out.toByteArray();
     }
 
-    private record ExtractedMeta(String title, String description, String siteName, String author, String publishedTime) {
+    // ------------------------------------------------------------------
+    // Readable content extraction
+    // ------------------------------------------------------------------
+
+    private record ExtractedPage(String title, String description, String text, String siteName,
+                                 String author, String publishedTime) {
     }
 
-    private ExtractedMeta extractMeta(String html, String contentType) {
-        String clean = SCRIPT_STYLE.matcher(html).replaceAll(" ");
+    private ExtractedPage extractPage(String body, String contentType, URI uri) {
+        String baseType = contentType == null ? "" : contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+        if (baseType.equals("text/plain")) {
+            String text = normalizePlainText(body);
+            String title = null;
+            if (!text.isBlank()) {
+                String firstLine = text.split("\\r?\\n", 2)[0].trim();
+                if (!firstLine.isEmpty() && firstLine.length() <= 200) title = firstLine;
+            }
+            if (title == null) title = fallbackTitle(uri);
+            return new ExtractedPage(title, null, text, uri.getHost(), null, null);
+        }
+
+        String html = body;
         String title = null;
-        String description = null;
+        Matcher tm = TITLE.matcher(html);
+        if (tm.find()) {
+            title = decodeEntities(TAG.matcher(tm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
+        }
+        String h1 = null;
+        Matcher hm = H1.matcher(html);
+        if (hm.find()) {
+            h1 = decodeEntities(TAG.matcher(hm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
+        }
+        String ogTitle = null;
+        String metaDescription = null;
+        String ogDescription = null;
         String siteName = null;
         String author = null;
         String published = null;
 
-        Matcher tm = TITLE.matcher(clean);
-        if (tm.find()) {
-            title = decodeEntities(TAG.matcher(tm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
-        }
-        String ogTitle = null;
-        String ogDescription = null;
-        String metaDescription = null;
-
-        Matcher mm = META.matcher(clean);
+        Matcher mm = META.matcher(html);
         while (mm.find()) {
             Map<String, String> attrs = parseAttributes(mm.group(1));
             String name = lower(attrs.get("name") != null ? attrs.get("name") : attrs.get("property"));
@@ -444,35 +849,68 @@ public class ResourceIngestionService {
             }
         }
         if (title == null || title.isBlank()) title = ogTitle;
-        if (title == null || title.isBlank()) title = firstHeadingOrParagraph(clean);
-        description = describe(metaDescription, ogDescription, firstParagraph(clean));
-        return new ExtractedMeta(cleanText(title, 280), description, cleanText(siteName, 140),
-                cleanText(author, 140), cleanText(published, 50));
+        if (title == null || title.isBlank()) title = h1;
+
+        String text = extractReadableText(html);
+        String description = null;
+        if (metaDescription != null && !metaDescription.isBlank()) description = metaDescription;
+        else if (ogDescription != null && !ogDescription.isBlank()) description = ogDescription;
+        else if (text != null && !text.isBlank()) description = text.replaceAll("\\s+", " ").trim();
+
+        return new ExtractedPage(cleanText(title, 280), cleanText(description, 2000), text,
+                cleanText(siteName, 140), cleanText(author, 140), cleanText(published, 50));
     }
 
-    private String describe(String metaDescription, String ogDescription, String paragraph) {
-        if (metaDescription != null && metaDescription.length() >= 20) return metaDescription;
-        if (ogDescription != null && ogDescription.length() >= 20) return ogDescription;
-        if (metaDescription != null && !metaDescription.isBlank()) return metaDescription;
-        if (ogDescription != null && !ogDescription.isBlank()) return ogDescription;
-        return paragraph;
-    }
-
-    private String firstHeadingOrParagraph(String html) {
-        String paragraph = firstParagraph(html);
-        if (paragraph != null && !paragraph.isBlank()) return paragraph;
-        return null;
-    }
-
-    private String firstParagraph(String html) {
-        Matcher pm = PARAGRAPH.matcher(html);
-        int count = 0;
-        while (pm.find() && count < 8) {
-            String text = decodeEntities(TAG.matcher(pm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
-            count++;
-            if (text.length() >= 40) return text;
+    private String extractReadableText(String html) {
+        String cleaned = REMOVE_BLOCKS.matcher(html).replaceAll(" ");
+        cleaned = BLOCK_BREAK.matcher(cleaned).replaceAll("\n");
+        String stripped = TAG.matcher(cleaned).replaceAll(" ");
+        String decoded = decodeEntities(stripped);
+        List<String> lines = new ArrayList<>();
+        for (String line : decoded.split("\\r?\\n")) {
+            String normalized = line.replace('\u00a0', ' ').replaceAll("[ \\t\\x0B\\f\\r]+", " ").trim();
+            if (!normalized.isEmpty()) lines.add(normalized);
         }
-        return null;
+        return String.join("\n", lines).trim();
+    }
+
+    private String normalizePlainText(String body) {
+        if (body == null) return "";
+        String normalized = body.replace("\r\n", "\n").replace('\r', '\n').replace('\u00a0', ' ');
+        String[] lines = normalized.split("\n");
+        List<String> out = new ArrayList<>();
+        for (String line : lines) {
+            String trimmed = line.replaceAll("[ \\t\\x0B\\f]+", " ").trim();
+            if (!trimmed.isEmpty()) out.add(trimmed);
+        }
+        return String.join("\n", out).trim();
+    }
+
+    private String buildSummary(String description, String text, int maxSummary) {
+        if (description != null && !description.isBlank()) {
+            return trimToLength(description.replaceAll("\\s+", " ").trim(), maxSummary);
+        }
+        if (text != null && !text.isBlank()) {
+            String flat = text.replaceAll("\\s+", " ").trim();
+            return trimToLength(flat, maxSummary);
+        }
+        return "No readable text could be extracted from the page metadata. Review the source directly before publishing.";
+    }
+
+    private String limitText(String value, int max) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.length() <= max) return trimmed;
+        int cut = trimmed.lastIndexOf('\n', max);
+        if (cut < max / 2) cut = trimmed.lastIndexOf(' ', max);
+        if (cut < max / 2) cut = max;
+        return trimmed.substring(0, cut).trim() + "…";
+    }
+
+    private String fallbackTitle(URI uri) {
+        String path = uri.getPath() == null || uri.getPath().isBlank() || uri.getPath().equals("/")
+                ? "" : uri.getPath();
+        return uri.getHost() + path + " resource";
     }
 
     private Map<String, String> parseAttributes(String raw) {
@@ -489,7 +927,7 @@ public class ResourceIngestionService {
         if (value == null) return null;
         String cleaned = value.replaceAll("\\s+", " ").trim();
         if (cleaned.isEmpty()) return null;
-        return cleaned.length() <= max ? cleaned : cleaned.substring(0, max - 1) + "…";
+        return cleaned.length() <= max ? cleaned : cleaned.substring(0, max);
     }
 
     private String decodeEntities(String text) {
@@ -500,7 +938,7 @@ public class ResourceIngestionService {
                 .replace("&nbsp;", " ").replace("&mdash;", "—").replace("&ndash;", "–")
                 .replace("&hellip;", "…").replace("&rsquo;", "’").replace("&lsquo;", "‘")
                 .replace("&ldquo;", "“").replace("&rdquo;", "”");
-        Matcher numeric = Pattern.compile("&#(x?)([0-9a-fA-F]+);").matcher(result);
+        Matcher numeric = NUMERIC_ENTITY.matcher(result);
         StringBuilder sb = new StringBuilder();
         while (numeric.find()) {
             try {
@@ -539,6 +977,10 @@ public class ResourceIngestionService {
         return StandardCharsets.UTF_8;
     }
 
+    // ------------------------------------------------------------------
+    // Helpers / views
+    // ------------------------------------------------------------------
+
     private void enforceRateLimit(Long adminId) {
         long now = System.currentTimeMillis();
         Deque<Long> window = ingestWindows.computeIfAbsent(adminId, k -> new ArrayDeque<>());
@@ -566,26 +1008,69 @@ public class ResourceIngestionService {
         return sb.toString();
     }
 
-    private ResourceSourceType parseSourceType(String value) {
-        if (value == null || value.isBlank()) return ResourceSourceType.EDUCATIONAL;
+    private com.academy.common.enums.ResourceSourceType parseSourceType(String value) {
+        if (value == null || value.isBlank()) return com.academy.common.enums.ResourceSourceType.EDUCATIONAL;
         try {
-            return ResourceSourceType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+            return com.academy.common.enums.ResourceSourceType.valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException ex) {
             throw ApiException.badRequest("INVALID_SOURCE_TYPE",
                     "sourceType must be one of OFFICIAL, EDUCATIONAL, COMMUNITY, INGESTED");
         }
     }
 
+    private LearningResource requireResource(Long id) {
+        return resourceRepository.findById(id).orElseThrow(() -> ApiException.notFound("Resource"));
+    }
+
+    private ResourceIngestionJob requireJob(Long id) {
+        return jobRepository.findById(id).orElseThrow(() -> ApiException.notFound("Ingestion job"));
+    }
+
     private ResourceView toView(LearningResource r) {
         return new ResourceView(r.getId(), r.getUrl(), r.getTitle(), r.getPublisher(), r.getAuthor(),
                 r.getPublicationDate(), r.getRetrievedAt(), r.getSubjectId(), r.getTopicLabel(), r.getSummary(),
-                r.getSourceType(), r.isVerified(), r.getAttribution());
+                r.getSourceType(), r.isVerified(), r.getAttribution(), r.getPublicationStatus());
+    }
+
+    private AdminResourceView toAdminResourceView(LearningResource r) {
+        String subjectTitle = r.getSubjectId() == null ? null
+                : subjectRepository.findById(r.getSubjectId()).map(Subject::getTitle).orElse(null);
+        return new AdminResourceView(r.getId(), r.getUrl(), r.getTitle(), r.getPublisher(), r.getAuthor(),
+                r.getPublicationDate(), r.getRetrievedAt(), r.getSubjectId(), subjectTitle, r.getTopicLabel(),
+                r.getSummary(), r.getSourceType(), r.isVerified(), r.getAttribution(), r.getPublicationStatus(),
+                r.getExtractedContent(), r.getIngestionJobId(), r.getCreatedBy(), r.getCreatedAt());
     }
 
     private JobView toJobView(ResourceIngestionJob j) {
+        Map<Long, Subject> subjects = new HashMap<>();
+        subjectRepository.findAll().forEach(s -> subjects.put(s.getId(), s));
+        Map<Long, LearningResource> resources = new HashMap<>();
+        if (j.getResourceId() != null) {
+            resourceRepository.findById(j.getResourceId()).ifPresent(r -> resources.put(r.getId(), r));
+        }
+        return toJobView(j, subjects, resources);
+    }
+
+    private JobView toJobView(ResourceIngestionJob j, Map<Long, Subject> subjects,
+                              Map<Long, LearningResource> resources) {
+        LearningResource r = j.getResourceId() == null ? null : resources.get(j.getResourceId());
+        Long subjectId = j.getSubjectId() != null ? j.getSubjectId() : (r == null ? null : r.getSubjectId());
+        Subject subject = subjectId == null ? null : subjects.get(subjectId);
+        String title = j.getTitle() != null ? j.getTitle() : (r == null ? null : r.getTitle());
+        String summary = j.getSummary() != null ? j.getSummary() : (r == null ? null : r.getSummary());
+        String topicLabel = j.getTopicLabel() != null ? j.getTopicLabel() : (r == null ? null : r.getTopicLabel());
+        boolean hasContent = r != null && r.getExtractedContent() != null && !r.getExtractedContent().isBlank();
         return new JobView(j.getId(), j.getUrl(), j.getStatus(), j.getErrorMessage(), j.getHttpStatus(),
-                j.getContentType(), j.getTitle(), j.getSummary(), j.getResourceId(), j.getRequestedBy(),
-                j.getCreatedAt(), j.getStartedAt(), j.getCompletedAt());
+                j.getContentType(), title, summary, j.getResourceId(), j.getRequestedBy(), j.getCreatedAt(),
+                j.getStartedAt(), j.getCompletedAt(), subjectId, subject == null ? null : subject.getSlug(),
+                subject == null ? null : subject.getTitle(), topicLabel,
+                j.getGenerationStatus(), j.getGenerationMessage(), j.getQuestionCount(),
+                r == null ? null : r.getTitle(), r == null ? null : r.getUrl(),
+                r == null ? null : r.getPublicationStatus(), hasContent, j.getUpdatedAt(), j.getApprovedAt());
+    }
+
+    private String subjectSlug(Long subjectId) {
+        return subjectId == null ? null : subjectRepository.findById(subjectId).map(Subject::getSlug).orElse(null);
     }
 
     private boolean contains(String text, String needle) {

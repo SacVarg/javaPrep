@@ -85,7 +85,7 @@ public class AnalyticsService {
         }
 
         // Questions and subjects
-        List<Question> questions = questionRepository.findAll();
+        List<Question> questions = questionRepository.findByPublicationStatus(QuestionService.PUBLISHED);
         Map<Long, Question> questionById = questions.stream().collect(Collectors.toMap(Question::getId, Function.identity()));
         Map<Long, long[]> attemptsByQuestion = new HashMap<>();
         for (UserQuestionAttempt a : qAttempts) {

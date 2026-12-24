@@ -43,7 +43,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     renderLogin();
 
-    await user.type(screen.getByLabelText('Email'), 'dev@example.com');
+    await user.type(screen.getByLabelText(/email or username/i), 'dev@example.com');
     await user.type(screen.getByLabelText('Password'), 'Password123');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 
@@ -67,7 +67,7 @@ describe('LoginPage', () => {
     const user = userEvent.setup();
     renderLogin();
 
-    await user.type(screen.getByLabelText('Email'), 'dev@example.com');
+    await user.type(screen.getByLabelText(/email or username/i), 'dev@example.com');
     await user.type(screen.getByLabelText('Password'), 'WrongPass1');
     await user.click(screen.getByRole('button', { name: /sign in/i }));
 

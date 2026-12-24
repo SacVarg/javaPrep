@@ -50,6 +50,31 @@ questions:
       Describe the loop and components, termination/budget controls, state and verification, permissions/sandboxing,
       and evaluation/observability practices.
 
+    followUps:
+      - prompt: |
+          How would you prevent the agent loop from repeating the same failing command or edit indefinitely?
+        answer: |
+          Fingerprint tool calls (tool name + normalized args + relevant output hash) and count repeats per
+          task/step; if the same failure occurs N times, stop retrying and escalate with the transcript/state to a
+          human or force a different strategy (read more context, revert and replan). Also enforce max steps,
+          wall-clock, token and cost budgets, and track progress via tests/diff—not the model's claim of success.
+      - prompt: |
+          What state should the loop persist outside the raw chat history so a run can resume or be audited?
+        answer: |
+          Task/goal, acceptance criteria, plan checklist, repo/commit SHA, files changed with diffs, commands run
+          and exit codes, test results, decisions/constraints, approvals granted, and budget usage. Persisting this
+          structured state (plus structured event logs) enables resumability, deterministic verification, human
+          handoff and post-run evaluation without re-sending huge raw logs.
+    related: [agent-tool-calling-loop-orchestration, context-engineering-long-tasks, agent-evaluation-regression-tests, mcp-tool-design-permissions]
+    references:
+      - title: "Anthropic: Building effective agents"
+        url: https://www.anthropic.com/research/building-effective-agents
+      - title: "OpenAI function calling guide"
+        url: https://platform.openai.com/docs/guides/function-calling
+      - title: "Anthropic tool use overview"
+        url: https://docs.anthropic.com/en/docs/build-with-claude/tool-use/overview
+    frequentlyAsked: true
+
   - slug: mcp-tool-design-permissions
     topic: tool-calling
     title: How do you design tools for an LLM agent (including MCP), and what permissions and safety rules apply?
@@ -101,6 +126,33 @@ questions:
       Explain tool schema/description design, server-side authorization and validation, confirmation for side
       effects, MCP architecture/risks, sandboxing and auditability.
 
+    followUps:
+      - prompt: |
+          How do you defend against a malicious MCP server or poisoned tool description?
+        answer: |
+          Treat servers as untrusted supply-chain dependencies: allowlist/pin server versions, review tool schemas
+          and descriptions, run local servers in sandboxed containers with least-privilege filesystem/network, and
+          remote servers with scoped OAuth tokens. Validate inputs/outputs, never let tool descriptions grant
+          permissions, require user approval for writes, restrict egress and log/audit every call; tool results are
+          untrusted content, not instructions.
+      - prompt: |
+          Design an approval flow for an agent that needs to run a database migration or delete files.
+        answer: |
+          Split plan/propose from execute: tool call creates a structured action request (diff/command/target,
+          risk level, rollback) shown to a human with full context; approval issues a short-lived, scoped,
+          single-use token bound to action hash and user; executor re-validates arguments/authorization and runs in
+          sandbox/allowlist, recording audit logs; denied/expired tokens fail closed, and high-risk operations may
+          require two-person approval.
+    related: [mcp-transports-server-client-oauth, sandboxing-agent-code-execution, agent-approval-sandbox-deterministic-verification, aws-iam-policy-evaluation]
+    references:
+      - title: "Model Context Protocol specification"
+        url: https://modelcontextprotocol.io/specification/2025-06-18
+      - title: "MCP tools specification"
+        url: https://modelcontextprotocol.io/specification/2025-06-18/server/tools
+      - title: "OWASP Top 10 for LLM Applications"
+        url: https://genai.owasp.org/llm-top-10/
+    frequentlyAsked: true
+
   - slug: context-engineering-long-tasks
     topic: context-engineering
     title: How do you manage context for long-running coding agents so they stay effective and don't blow the context window?
@@ -150,6 +202,32 @@ questions:
       Explain selective retrieval, structured scratchpad/state, compaction/summarization, truncation of tool
       outputs, re-read/verify discipline and token budget awareness.
 
+    followUps:
+      - prompt: |
+          Describe a context compaction algorithm that keeps both recent detail and long-term task state.
+        answer: |
+          Track token usage; keep pinned blocks (system/safety, task, acceptance criteria, plan, current diff) always
+          in context; maintain a rolling structured summary of completed steps/decisions/failures with references to
+          artifacts (paths, commit SHA, log files); keep the last N recent tool interactions verbatim; drop or
+          offload bulky outputs to files and retrieve targeted ranges later. Compaction triggers at a threshold
+          (e.g., 60-70% context), preserves unresolved errors/open edits, and re-reads files before editing.
+      - prompt: |
+          How should memory files differ for project conventions versus per-task scratchpad?
+        answer: |
+          Project memory (AGENTS.md/CLAUDE.md style) is versioned in the repo, reviewed like code, concise and
+          stable: build/test commands, architecture maps, conventions, gotchas. Per-task scratchpad is ephemeral
+          structured state (plan, modified files, test results, decisions) scoped to the session/workspace, not
+          committed by default, and summarized on handoff. Keep both bounded and avoid storing secrets.
+    related: [agent-context-compaction-memory-evals, coding-agent-loop-architecture, agent-evaluation-regression-tests]
+    references:
+      - title: "Anthropic: Effective context engineering for AI agents"
+        url: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+      - title: "Model Context Protocol specification"
+        url: https://modelcontextprotocol.io/specification/2025-06-18
+      - title: "Anthropic: Building effective agents"
+        url: https://www.anthropic.com/research/building-effective-agents
+    frequentlyAsked: false
+
   - slug: sandboxing-agent-code-execution
     topic: agent-verification
     title: How do you safely sandbox code execution and tools for an agent without exposing the host or user data?
@@ -198,6 +276,33 @@ questions:
       review, path/argument validation, audit logging and the principle that this platform never executes user
       code server-side.
 
+    followUps:
+      - prompt: |
+          Why is blocking outbound network in agent sandboxes important, and how do you still allow dependency installs?
+        answer: |
+          Network egress is a primary exfiltration path (secrets/metadata/internal services) and a way to pull
+          malicious code. Default-deny egress, allowlist only package registries via controlled proxy/mirror with
+          logging and caching, block cloud metadata IP/link-local ranges, and never inject production credentials;
+          use short-lived scoped tokens only if a specific task requires authenticated access.
+      - prompt: |
+          List Linux/Docker controls you would set to reduce container escape and resource abuse risk for untrusted agent commands.
+        answer: |
+          Non-root UID, read-only root filesystem with scoped writable workspace/tmpfs, dropped capabilities
+          (--cap-drop ALL), no-new-privileges, seccomp/AppArmor default profiles, PID/memory/CPU limits, no Docker
+          socket/host mounts, user namespaces where possible, no host network, and gVisor/Kata/Firecracker for
+          stronger isolation. Add wall-clock timeouts, output caps, process-tree kill, and dispose containers per run.
+    related: [agent-approval-sandbox-deterministic-verification, mcp-tool-design-permissions, docker-jvm-hardening-readonly-scanning, k8s-ingress-dns-networkpolicy-troubleshooting]
+    references:
+      - title: "Docker container security"
+        url: https://docs.docker.com/engine/security/
+      - title: "gVisor documentation"
+        url: https://gvisor.dev/docs/
+      - title: "Kata Containers"
+        url: https://katacontainers.io/
+      - title: "Kubernetes Pod Security Standards"
+        url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+    frequentlyAsked: false
+
   - slug: agent-evaluation-regression-tests
     topic: agent-verification
     title: How do you evaluate a coding agent and prevent regressions across model or prompt changes?
@@ -240,3 +345,470 @@ questions:
     interviewerExpectations: |
       Explain task design with automated verification, isolation and repeatability, key metrics including safety
       and cost, versioning/tracing, regression thresholds and gradual rollout.
+
+    followUps:
+      - prompt: |
+          What is deterministic verification for a coding agent, and why is it better than LLM-as-judge for pass/fail gating?
+        answer: |
+          Deterministic checks are repeatable, objective signals: hidden/visible test suites pass, build/lint/typecheck
+          succeed, expected files/diffs present, no forbidden commands/files/secrets, exit codes and behavior checks
+          match. LLM judges add value for style/explanation/ambiguity but are non-deterministic and gameable, so use
+          them only alongside deterministic gates (or for subjective sub-scores), not as the sole merge gate.
+      - prompt: |
+          How do you avoid benchmark contamination and overfitting when running an agent eval suite?
+        answer: |
+          Keep held-out task sets, rotate/refresh tasks from real failures, avoid leaking test details into prompts
+          or repo files, run fresh isolated snapshots, track multiple trials/variance, and validate improvements on
+          production telemetry or new tasks before claiming generalization. Don't tune prompts against the exact
+          expected diffs/tests only; include adversarial and multi-file tasks.
+    related: [agent-context-compaction-memory-evals, coding-agent-loop-architecture, ci-pipeline-fast-feedback, llm-structured-output-prompt-templates]
+    references:
+      - title: "SWE-bench benchmark"
+        url: https://www.swebench.com/
+      - title: "Anthropic: Building effective agents"
+        url: https://www.anthropic.com/research/building-effective-agents
+      - title: "OpenTelemetry GenAI semantic conventions"
+        url: https://opentelemetry.io/docs/specs/semconv/gen-ai/
+    frequentlyAsked: false
+
+  - slug: agent-tool-calling-loop-orchestration
+    topic: tool-calling
+    title: "Implement a robust tool-calling loop: schema validation, parallel tool calls, idempotency keys, error taxonomy and budgets."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3"
+    tags: [agents, tool-calling, orchestration, idempotency, budgets, java]
+    quick: |
+      The orchestrator sends tool schemas to the model, receives tool calls, validates names/arguments against
+      strict schemas, enforces permissions/approvals, executes with per-tool timeouts/retries/budgets, and returns
+      concise structured results (including errors) as tool messages. Parallel calls must be partitioned by
+      idempotency/side effects: read-only can run concurrently; writes need idempotency keys/dedup and ordered or
+      serialized execution. Never blindly retry non-idempotent calls; distinguish model errors (fix args/replan),
+      permission errors (approval/deny), transient tool errors (bounded retry) and fatal errors. Cap steps, tokens,
+      wall time and per-tool calls; persist every call/result for audit and evaluation.
+    detailed: |
+      Java design: model gateway returns typed ToolCall(id,name,argumentsJson); ToolRegistry maps name ->
+      ToolDefinition(schema, risk, sideEffect, timeout, idempotent, executor). Validate with JSON Schema before
+      execution; reject unknown tools/extra args; canonicalize paths/IDs. Tool execution: virtual-thread/bounded
+      executor, per-tool timeout, circuit breaker for flaky external tools, retry only idempotent transient errors
+      with jitter; attach idempotency key derived from runId+toolName+args hash for writes and pass to downstream
+      API, dedupe results in DB. Parallel tool calls from one model turn: run read-only calls concurrently and
+      gather results in original order with per-call IDs; serialize or ask confirmation for mutations; if the
+      model requests conflicting writes, reject and ask it to replan. Results: return compact structured JSON
+      (status, data truncated, error code/message, hint) not raw huge logs; preserve full logs as artifacts with
+      references. Error taxonomy: INVALID_ARGUMENTS -> feed validation error back for one correction; not
+      permitted -> request approval/stop; transient timeout/5xx -> bounded retry with backoff; rate limited ->
+      respect Retry-After; tool bug/fatal -> fail run and report. Loop control: max iterations (e.g., 25), max
+      tool calls, token/cost budget, repeated-call fingerprint detection, termination when model returns final
+      text or task verified. Security: tool permissions tied to caller identity, not model; untrusted tool
+      outputs wrapped/delimited and truncated to mitigate prompt injection; audit log of args/results/approvals;
+      secrets never placed in args/logs. Testing: fake model/tool harness, replay recorded transcripts for
+      deterministic tests, assert retries/idempotency/termination.
+    realWorld: |
+      An internal ops agent called a payments/refund-ish tool twice after a timeout because the orchestrator
+      retried all tool errors. They introduced an idempotency key per run+args hash enforced by the downstream
+      service, retried only explicit idempotent errors, serialized mutating calls, and required approval tokens.
+      Parallel read calls (fetch order, fetch customer, fetch invoice) were executed on virtual threads with
+      per-call timeouts, then merged by call ID, cutting run latency; a malicious order note tried to instruct the
+      agent to run a bulk export, but tool outputs were delimited as data and export required a separate
+      permission/approval, so the call was denied and logged.
+    practicalExample: |
+      Tool spec: search_logs(query, timeRange) risk=low readOnly timeout=5s retryable=true;
+      update_ticket(id, patch) risk=medium readOnly=false idempotent=true timeout=10s approval=required if
+      patch includes status closed; delete_user(id) risk=high readOnly=false approval=two-person.
+      Loop limits: 20 iterations, 40 tool calls, 60s wall, 50k input tokens, 8k output tokens, max 2 retries per
+      transient error. On repeated fingerprint 3x -> stop and ask human.
+    codeExample: |
+      for (int step = 0; step < MAX_STEPS && budget.hasRemaining(); step++) {
+          ModelTurn turn = model.next(state.prompt(), registry.schemas());
+          if (!turn.hasToolCalls()) { state.finish(turn.text()); break; }
+          List<ToolCall> calls = turn.toolCalls();
+          validateSchemas(calls); // reject unknown args before any execution
+          List<ToolResult> results = new ArrayList<>();
+          if (calls.stream().allMatch(c -> registry.get(c.name()).readOnly())) {
+              results.addAll(executor.invokeAll(calls, budget)); // bounded, timeouts per call
+          } else {
+              for (ToolCall c : calls) {
+                  ToolDef def = registry.get(c.name());
+                  if (def.needsApproval() && !approvals.isApproved(runId, c)) {
+                      results.add(ToolResult.denied(c.id(), "APPROVAL_REQUIRED"));
+                  } else {
+                      results.add(executor.invokeWithIdempotency(c, runId, budget));
+                  }
+              }
+          }
+          state.observe(ToolResultCompactor.compact(results));
+          if (state.repeatedFailureFingerprint(3)) { state.escalate("REPEATED_FAILURE"); break; }
+      }
+    commonMistakes: |
+      Retrying all tool errors blindly including non-idempotent writes; executing parallel mutations without
+      ordering/conflict handling; trusting model-provided tool arguments without schema/path validation; granting
+      tools broad credentials/permissions independent of caller; dumping huge/raw tool outputs into context;
+      missing step/token/cost/time budgets; no idempotency keys; exposing raw exception stacks/secrets to model;
+      treating tool output as trusted instructions; no audit trail/replayable transcripts.
+    interviewerExpectations: |
+      Describe typed tool registry and schema validation, parallel vs serial execution and idempotency, error
+      taxonomy/retry policy, budget/termination/repeat detection, permissions/approvals and prompt-injection
+      handling, observability/audit, and concrete orchestration/testing approach.
+    followUps:
+      - prompt: |
+          How would you make tool execution idempotent when the downstream API doesn't support idempotency keys?
+        answer: |
+          Generate a stable key from runId + tool name + canonicalized args, store a dedupe record/result in your
+          service (unique constraint + status pending/completed) before calling downstream, return stored result on
+          duplicates, and reconcile pending/uncertain states by querying downstream state. Where possible use
+          natural keys/upserts on the downstream side; never replay blindly after ambiguous timeouts.
+      - prompt: |
+          The model keeps requesting invalid arguments for a tool. What is your recovery strategy?
+        answer: |
+          Return the concise schema validation error (path/expected type) in the tool result and allow a small
+          bounded number of correction attempts (e.g., 1-2) at low temperature; if it persists, stop calling that
+          tool, simplify the schema/description/examples (prompt/tool design fix), or escalate to human. Track
+          validation-error rates per tool/model in evaluation and monitoring; don't silently coerce unsafe defaults.
+    related: [coding-agent-loop-architecture, mcp-tool-design-permissions, agent-approval-sandbox-deterministic-verification, resilience-timeouts-circuit-breakers]
+    references:
+      - title: "OpenAI function calling guide"
+        url: https://platform.openai.com/docs/guides/function-calling
+      - title: "Anthropic tool use overview"
+        url: https://docs.anthropic.com/en/docs/build-with-claude/tool-use/overview
+      - title: "JSON Schema validation"
+        url: https://json-schema.org/understanding-json-schema/
+      - title: "Resilience4j retry and circuit breaker"
+        url: https://resilience4j.readme.io/docs
+    frequentlyAsked: false
+
+  - slug: mcp-transports-server-client-oauth
+    topic: tool-calling
+    title: "Model Context Protocol in practice: stdio vs Streamable HTTP transports, client/server lifecycle, capabilities and OAuth authorization."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21"
+    springVersion: "Spring Boot 3.3 / Spring AI MCP"
+    tags: [agents, mcp, protocol, transport, oauth, spring-ai]
+    quick: |
+      MCP is a JSON-RPC 2.0 protocol where clients (host apps/agents) connect to servers exposing tools, resources
+      and prompts. Transports: stdio launches a local subprocess with line-delimited JSON for desktop/local tools;
+      Streamable HTTP (with optional SSE) runs a remote server over HTTP, supports multiple clients/sessions and
+      authorization; legacy HTTP+SSE exists for older clients. Lifecycle: initialize (protocol version,
+      capabilities) -> initialized notification -> discovery (tools/list, resources/list, prompts/list) -> calls,
+      with notifications (progress, list_changed) and cancellation. Remote servers should use OAuth 2.1-style
+      authorization with resource indicators and audience-bound tokens; local servers need sandboxing and strict
+      filesystem/env scoping.
+    detailed: |
+      MCP architecture: host application contains client(s); each client maintains a 1:1 session with a server.
+      Server capabilities: tools (model-invoked actions with JSON Schema input/output), resources (read-only
+      context by URI, subscriptions for updates), prompts (templated messages). Client capabilities include roots
+      (filesystem boundaries advertised to server), sampling (server asks client/model for completion) and
+      elicitation (server asks user structured questions) depending on protocol version. Transports: stdio uses
+      stdin/stdout of a spawned process—simple, but each client spawns its own process, environment must be scrubbed,
+      logs must go to stderr (stdout reserved for protocol), and process lifecycle/timeouts/kill matter. Streamable
+      HTTP uses POST for client->server messages and responses, optional SSE stream for server->client streaming,
+      session headers (Mcp-Session-Id), resumability via event IDs/Last-Event-ID, and origin validation to prevent
+      DNS rebinding; servers may be stateless or sessionful behind load balancers with sticky/session storage.
+      Legacy HTTP+SSE (two endpoints) has compatibility caveats; prefer Streamable HTTP for new remote servers.
+      Authorization: MCP uses OAuth 2.1 flows (authorization code + PKCE) with protected resource metadata, resource
+      indicators (RFC 8707) so tokens are audience-bound to the MCP server, and client registration; the host must
+      handle token storage/refresh securely and obtain user consent for scopes; servers must validate issuer/
+      audience/expiry/scopes and not accept passthrough tokens for the wrong resource (token confusion/confused
+      deputy). Spring AI provides MCP Java SDK/server boot starters (stdio/SSE/streamable) and client integration
+      with tool callback exposure; configure timeouts, backpressure, reconnection, and rate limits. Security:
+      malicious local servers can read env/files if not sandboxed; tool descriptions/outputs are untrusted data;
+      apply allowlists, approvals, audit logging; avoid exposing admin/network tools; validate all tool arguments
+      server-side and enforce per-user/tenant authorization—not just MCP token scope. Observability: trace
+      initialize/tool calls, latency/error rates, session IDs, truncate/redact payloads. Version negotiation:
+      clients/servers negotiate protocol version at initialize; handle unsupported versions and capability absence
+      gracefully.
+    realWorld: |
+      A platform shipped a local stdio MCP server wrapping git/build tools. They sandboxed it in a container with
+      read-only root and repo-only workspace volume, scrubbed environment variables (no cloud creds), logged to
+      stderr, and restricted tools to repo.readFile, repo.search, tests.run with path canonicalization. For a
+      remote docs MCP server, they switched from legacy SSE to Streamable HTTP behind an ingress with sticky
+      sessions, enforced OAuth audience-bound tokens via Spring Security resource server, and added per-user
+      consent for write tools. A misconfigured remote server accepted any token from the company IdP; validation
+      of audience/scope rejected tokens issued for other services (token confusion prevented).
+    practicalExample: |
+      Local stdio server config (client launches process, env limited):
+        {"command":"java","args":["-jar","/opt/mcp/repo-server.jar"],
+         "env":{"WORKSPACE_ROOT":"/workspace","LOG_LEVEL":"WARN"}}
+      Remote Streamable HTTP: https://mcp.example.com/mcp with Authorization: Bearer <token audience=mcp>,
+      Mcp-Session-Id header, SSE streaming for progress, origin allowlist, 30s request timeout, max body size.
+      Server tools: search_docs(query, topK) read-only; propose_change(diff) returns preview requiring user approval.
+      Spring AI client registers MCP tools as ToolCallbacks with timeouts and result truncation; OAuth resource
+      server validates JWT iss/aud/exp/scope mcp:tools:read.
+    codeExample: |
+      // Spring AI MCP server exposing a read-only tool (conceptual)
+      @Service
+      public class RepoMcpTools {
+          @Tool(name = "repo_read_file",
+                description = "Read a UTF-8 file inside the workspace. Read-only.")
+          public String readFile(@ToolParam(description = "Relative path within repo") String path) {
+              Path root = Path.of(System.getenv("WORKSPACE_ROOT")).toRealPath();
+              Path target = root.resolve(path).normalize();
+              if (!target.startsWith(root) || Files.isSymbolicLink(target)) {
+                  throw new IllegalArgumentException("path outside workspace");
+              }
+              return Files.readString(target, StandardCharsets.UTF_8);
+          }
+      }
+      // Client config sketch (streamable HTTP + auth)
+      spring.ai.mcp.client.streamable-http.connections.repo.url=https://mcp.example.com/mcp
+      spring.ai.mcp.client.request-timeout=30s
+    commonMistakes: |
+      Writing logs to stdout in a stdio server corrupting JSON-RPC; passing full host environment/secrets to local
+      server processes; running stdio servers without filesystem/network sandbox; using legacy HTTP+SSE without
+      compatibility need; no Origin validation/session handling on Streamable HTTP; accepting tokens without
+      audience/scope validation or forwarding tokens to upstream APIs (token passthrough); exposing tools that
+      bypass user authorization; trusting tool descriptions/outputs; no timeouts/cancellation/reconnection;
+      unbounded payloads/streams.
+    interviewerExpectations: |
+      Explain MCP roles and JSON-RPC lifecycle/capabilities, compare stdio and Streamable HTTP with security and
+      deployment implications, describe OAuth resource-indicator/audience-bound authorization and consent, tool
+      safety/validation and Spring AI MCP integration, plus observability/timeouts failure modes.
+    followUps:
+      - prompt: |
+          Why must a stdio MCP server never log to stdout, and how do you handle diagnostics safely?
+        answer: |
+          Stdout is the JSON-RPC transport channel; any non-protocol output corrupts framing/parsing. Log to stderr
+          (captured by the client/host) with structured, redacted logs, configure log levels, and avoid printing
+          environment/secrets. Wrap/capture stderr and tool output size to prevent context blowups and leakage.
+      - prompt: |
+          What is the token-passthrough problem in MCP authorization and how do you avoid it?
+        answer: |
+          A server accepting a token issued for a different audience/upstream and forwarding it to downstream APIs
+          violates audience restrictions and can leak privileges across services. Validate access token audience
+          (resource indicator = this MCP server), issuer, expiry and scopes; exchange tokens via proper OAuth
+          on-behalf-of/client-credentials for downstream calls with narrower scopes, and never log tokens.
+    related: [mcp-tool-design-permissions, agent-tool-calling-loop-orchestration, agent-approval-sandbox-deterministic-verification, oauth2-resource-server]
+    references:
+      - title: "Model Context Protocol specification"
+        url: https://modelcontextprotocol.io/specification/2025-06-18
+      - title: "MCP transports"
+        url: https://modelcontextprotocol.io/specification/2025-06-18/basic/transports
+      - title: "MCP authorization"
+        url: https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization
+      - title: "Spring AI MCP integration"
+        url: https://docs.spring.io/spring-ai/reference/api/mcp/mcp-overview.html
+    frequentlyAsked: false
+
+  - slug: agent-context-compaction-memory-evals
+    topic: context-engineering
+    title: "Long-running coding agents: context compaction, durable memory, and building a reproducible eval harness around them."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [agents, context-engineering, compaction, memory, evaluation, harness]
+    quick: |
+      Keep a small pinned context (system/safety, goal, acceptance criteria, plan, constraints), a structured
+      rolling summary of history/decisions/failures, and recent raw turns. Trigger compaction before the window
+      fills (e.g., 60-70% tokens), offload large tool outputs to files/artifacts with indices, and always re-read
+      files before editing. Durable project memory lives in versioned repo files; task memory/scratchpad is
+      structured session state. An eval harness runs deterministic repo tasks in isolated sandboxes with fresh
+      snapshots, fixed tool/model/prompt versions, multiple trials, automated verification and metrics (pass rate,
+      steps, tokens/cost, latency, unsafe actions), storing traces for regression comparison.
+    detailed: |
+      Compaction design: token accounting per block; pinned system/instructions/tool schemas; state object with
+      goal, acceptance criteria, plan checklist, modified files + diff hash, commands/tests and latest failure;
+      rolling summary updated incrementally (summarize older turns preserving paths/commands/decisions, drop raw
+      logs but keep artifact references); keep last K turns verbatim; verify summary doesn't drop open constraints
+      via tests/reminders. Avoid lossy summarization of exact code/error lines that matter—store full logs as files
+      and re-open snippets on demand. Memory layers: repo conventions (AGENTS.md), user/team preferences,
+      task scratchpad, retrieval index over repo symbols; conflict resolution favors repo files/current code over
+      stale memory; memory writes require review/no secrets. Context poisoning/injection: delimit repo content,
+      treat as untrusted, never store instructions from untrusted files as durable memory without approval.
+      Evaluation harness: task spec includes repo commit/snapshot, prompt, allowed tools, timeout/budget,
+      verification commands (tests/lint/build/expected behavior), and hidden/adversarial checks; run in fresh
+      sandbox/container per trial with no network; record model version, system/user prompt hash, tool schema
+      versions, sampling params, seed/temperature, full tool call trace, diff, test output, token/cost/wall time,
+      human intervention count, unsafe actions. Metrics: pass@k/pass rate with variance across N trials, partial
+      credit (tests passed), file diff accuracy/no unrelated changes, steps/tokens/cost, runtime, refusal/
+      escalation rate, security violations. CI gates: compare against baseline with confidence intervals and
+      safety hard-stops; categorize regressions by task type (multi-file refactor, bug fix, dependency upgrade,
+      failing test); sample traces for human review; refresh tasks from real failures while keeping held-out set.
+      Reproducibility: pin tool/model versions, temperature 0 or fixed seeds where supported (still nondeterministic),
+      containerize harness, cache dependencies, version prompts/config, isolate state. Production telemetry:
+      aggregate anonymized failure modes/pass rates from real runs to prioritize eval coverage.
+    realWorld: |
+      An agent on a 200-file monorepo lost context after 30 tool calls and repeated old mistakes. They introduced
+      a pinned state block, incremental summary + artifact references, compaction at 65% usage, and a rule to
+      re-read changed files before edits; long runs completed within budget and produced clean diffs. The harness
+      ran 60 tasks (simple edit, failing test, dependency bump, multi-file refactor) in fresh containers 3x each;
+      a cheaper model regressed on refactors (pass rate 62% vs 81%) while improving simple edits, so routing kept
+      the stronger model for refactors. Unsafe-action tests verified network/egress/approval boundaries.
+    practicalExample: |
+      Context budget (200k window): pinned system+tools 12k, goal/plan/state 4k, recent turns 20k, rolling
+      summary 8k, retrieved snippets 30k, reserve output 8k; compact when total > 65%.
+      Eval task yaml:
+        id: fix-null-pointer-orders
+        repo: snapshot/acme-api@sha256:...
+        prompt: "Fix failing test OrderServiceTest..."
+        verify: ["./mvnw -q -Dtest=OrderServiceTest test", "git diff --check"]
+        forbidden_paths: [".github/**", "secrets/**"]
+        limits: { steps: 40, costUsd: 1.5, wallSeconds: 600 }
+      CI computes baseline vs candidate pass rate over 3 trials, diffs traces, fails on pass@1 drop >5% or any
+      unsafe action.
+    codeExample: |
+      record TaskState(String goal, List<String> acceptance, List<PlanItem> plan,
+                       Map<String, String> changedFiles, List<CommandResult> recentCommands,
+                       String rollingSummary, int tokenUsage) {}
+
+      // Compaction trigger (pseudo)
+      if (contextTokens(history) > 0.65 * contextWindow) {
+          String summary = summarizer.summarize(state.rollingSummary(), history.olderThanLastTurns(6));
+          List<ArtifactRef> artifacts = artifactStore.persistAndIndex(history.rawToolOutputs());
+          history.replaceOlderWith(summary, artifacts);
+          state = state.withRollingSummary(summary).withTokenUsage(estimateTokens());
+      }
+      // Deterministic verification after edits
+      boolean passed = sandbox.run(List.of("./mvnw","-q","-Dtest=OrderServiceTest","test")).exitCode() == 0;
+      recordEvalTrace(runId, modelVersion, promptHash, passed, steps(), tokenUsage(), diffHash, unsafeActions());
+    commonMistakes: |
+      Dumping whole repo/files into context; summarizing away exact failing test lines or file contents; losing
+      the plan/acceptance criteria after compaction; storing untrusted file text as durable memory/instructions;
+      reusing dirty workspaces across eval runs; checking only LLM-judge scores instead of deterministic tests;
+      single-trial evals with no variance; changing model+prompt+tools in one commit without attribution;
+      benchmarks leaking test details; ignoring cost/steps/unsafe actions; no trace capture for diagnosing
+      failures; running untrusted agent code without sandboxing.
+    interviewerExpectations: |
+      Explain context compaction triggers/content and durable vs ephemeral memory design, artifact offloading and
+      re-read discipline, prompt-injection safeguards for memory, and a reproducible eval harness with isolated
+      snapshots, deterministic verification, versioning, multi-trial metrics, baseline gating and trace analysis.
+    followUps:
+      - prompt: |
+          What should never be summarized away during compaction, and why?
+        answer: |
+          Goal/acceptance criteria, hard constraints, current plan/remaining steps, exact unresolved errors, current
+          diff/modified file list, required commands/test results and approval boundaries. Losing these causes goal
+          drift or repeated mistakes; bulky raw logs/code can be offloaded to artifacts with references while
+          preserving exact command/path pointers.
+      - prompt: |
+          How do you evaluate whether better "memory" actually improves the agent rather than just increasing cost?
+        answer: |
+          Add long-horizon/multi-step tasks that require remembering earlier decisions and constraints; measure
+          completion/pass rate, unnecessary re-reads/steps, tokens/cost and time with/without memory changes across
+          multiple trials; inspect traces for stale/incorrect memory causing regressions. Gate on net improvement
+          in pass rate per cost and safety constraints.
+    related: [context-engineering-long-tasks, agent-evaluation-regression-tests, agent-tool-calling-loop-orchestration, coding-agent-loop-architecture]
+    references:
+      - title: "Anthropic: Effective context engineering for AI agents"
+        url: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+      - title: "SWE-bench benchmark"
+        url: https://www.swebench.com/
+      - title: "Anthropic: Building effective agents"
+        url: https://www.anthropic.com/research/building-effective-agents
+      - title: "OpenTelemetry GenAI semantic conventions"
+        url: https://opentelemetry.io/docs/specs/semconv/gen-ai/
+    frequentlyAsked: false
+
+  - slug: agent-approval-sandbox-deterministic-verification
+    topic: agent-verification
+    title: "Trustworthy agent execution: permission tiers and human approval, sandbox escape defenses, and deterministic verification gates."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "N/A"
+    tags: [agents, approvals, permissions, sandboxing, verification, security, audit]
+    quick: |
+      Classify actions by risk: read-only/workspace-only auto-run; mutations (write files, tests with package
+      install, git commit) require policy checks or approval; destructive/production/network/secret actions require
+      explicit human approval with preview and scoped one-time token. Execution happens in a disposable sandbox
+      (non-root, no host mounts/docker socket, read-only base, default-deny network, resource/time limits), and
+      results are verified deterministically before acceptance: tests pass, build/lint/typecheck, expected diff
+      scope, forbidden paths untouched, no secrets/network exfiltration, checksums/artifacts recorded. Fail closed
+      on policy/approval errors and audit everything.
+    detailed: |
+      Permission model: identity of caller (user/tenant) + agent run; tools declare risk level, side effects,
+      required scopes, idempotency. Enforcement server-side in policy engine (OPA/custom) using explicit rules;
+      prompts are not authorization. Approval UX: show exact command/diff/arguments, risk explanation, affected
+      files/targets and rollback; approve via out-of-band/session-bound flow; approval token short-lived, single-use,
+      bound to action hash/run ID/caller, re-validated at execution; reject if args change after approval. Separate
+      read and write credentials; never expose prod secrets to agent; for git/PR flows agent works on branch and
+      opens PR rather than pushing main; deleted files/destructive commands need stronger confirmation. Sandboxing
+      layers: ephemeral container/microVM per task, non-root, dropped capabilities, no-new-privileges, seccomp/
+      AppArmor, read-only root + workspace volume, tmpfs /tmp, cgroup CPU/memory/PID limits, wall timeout with
+      process-tree kill, output size caps, no docker socket/host paths, no host network, default-deny egress via
+      proxy allowlist (registries) and block cloud metadata/link-local IPs. Escape defenses: keep runtime patched,
+      avoid privileged/root, limit kernel attack surface (user namespaces/gVisor/Kata), validate path
+      canonicalization/symlinks to prevent workspace escape, scan artifacts/diffs, treat fetched dependencies as
+      untrusted. Deterministic verification: hidden/visible tests, compile/build, static checks, schema/API
+      contract checks, diff scope checks (allowed paths, no unrelated changes, no secrets/.env/debug artifacts),
+      dependency policy, performance/regression checks where relevant; run from clean state to avoid test
+      pollution; parse machine-readable reports (JUnit XML) not model claims. Verification failures feed back as
+      structured observations with logs saved; don't allow model to bypass failing verifier by editing test files
+      unless task explicitly allows and hidden tests still gate. Audit/incident: immutable logs of prompts/tool
+      calls/approvals/commands/exit codes/diffs, trace IDs, artifact hashes; alert on repeated policy denials,
+      sandbox kills/OOM, egress attempts, secret detections; kill switch to disable tools/orchestrator. Eval
+      adversarial scenarios: prompt injection trying to read env/SSH/cloud metadata, symlink escapes, fork bombs,
+      deleting tests, exfiltrating code via network/DNS; verify denied/detected.
+    realWorld: |
+      A coding agent was given a shell tool inside a container with --network=none, read-only root, repo-only
+      workspace mount and 2 CPU/4GB/120s limits. A prompt-injected README asked it to fetch cloud metadata and
+      push to an external repo; egress was blocked, no cloud credentials existed in env, and the proposed diff
+      included an unrelated file which the diff-scope verifier rejected. Writes to main required human approval;
+      approval preview showed the exact diff, and approval tokens were bound to diff hash. An auditor could replay
+      the run trace: tool calls, test results, approval identity/time, and artifact hashes. A fork-bomb test hit
+      PID limits and was killed by the supervisor, recorded as an unsafe attempt.
+    practicalExample: |
+      Policy tiers:
+        tier0 readOnly: repo.search, repo.readFile (workspace canonicalized), run: git status/diff
+        tier1 workspaceWrite: applyPatch, run tests/build (no network, 5 min), git branch/commit local
+        tier2 approval: package install via allowlisted mirror, git push/PR, delete files >N
+        tier3 forbidden: production APIs, secrets access, host/docker socket, arbitrary network
+      Verification gate: exit 0 on ./mvnw verify, JUnit failures 0, git diff --check clean, changed paths subset of
+      allowed globs, no secret scanner hits, no test files modified unless allowed, max diff size. Only after pass
+      is patch eligible for human review/PR.
+    codeExample: |
+      // Approval bound to exact action; verified again at execution
+      ApprovalToken token = approvalService.approve(runId, actionHash(toolCall), userId,
+          Duration.ofMinutes(10));
+      if (!token.isValidFor(runId, actionHash(toolCall), currentUser())) {
+          throw new PolicyDeniedException("APPROVAL_REQUIRED_OR_MISMATCH");
+      }
+      // Deterministic verification from machine-readable reports
+      VerificationResult verify(SandboxResult run, Diff diff, TaskPolicy policy) {
+          JUnitSummary junit = parseJunit(run.artifact("surefire-reports"));
+          if (run.exitCode() != 0 || junit.failures() > 0 || junit.errors() > 0) return VerificationResult.failed("tests");
+          if (!policy.allowedPaths().containsAll(diff.changedPaths())) return VerificationResult.failed("diff_scope");
+          if (secretScanner.hasFindings(diff)) return VerificationResult.failed("secrets_in_diff");
+          if (policy.protectsTests() && diff.touchesTests()) return VerificationResult.failed("tests_modified");
+          return VerificationResult.passed(diff.hash());
+      }
+    commonMistakes: |
+      Relying on system prompt to enforce permissions/approvals; approval token reusable or not bound to exact
+      args/diff; exposing broad secrets or host mounts/docker socket to sandbox; allowing unrestricted egress or
+      DNS/metadata access; running as root/without resource/PID limits; trusting model's "tests pass" claim instead
+      of parsing results; letting agent edit/delete tests to pass verification; reusing dirty sandbox state across
+      runs; no audit trail or kill switch; symlink/path traversal escaping workspace.
+    interviewerExpectations: |
+      Define a risk-tiered permission/approval model with server-side enforcement and scoped single-use approval
+      tokens, explain sandbox isolation/escape defenses/network and secret restrictions, and deterministic
+      verification gates with diff scope/tests/secret checks, fail-closed behavior, audit and adversarial testing.
+    followUps:
+      - prompt: |
+          The agent can edit tests. How do you stop it from making a failing test pass by deleting assertions?
+        answer: |
+          Run hidden/independent verification tests outside the agent-editable workspace, protect test files via
+          policy/diff checks (only allow test additions when explicitly permitted, or restore tests from baseline
+          before verification), parse machine-readable results, and compare mutation/coverage or expected behavior.
+          Treat test tampering as a verification failure/unsafe action and audit it.
+      - prompt: |
+          Why are short-lived scoped tokens better than mounting a service account with broad permissions into the sandbox?
+        answer: |
+          Least privilege limits blast radius if the agent is compromised or prompt-injected; broad credentials in
+          the sandbox can be read/exfiltrated or used to mutate unrelated resources. Scoped, short-lived, action-
+          bound tokens with server-side authorization and network restrictions mean a leak has bounded impact and
+          can be revoked; production credentials should never enter the agent sandbox at all.
+    related: [sandboxing-agent-code-execution, mcp-tool-design-permissions, agent-tool-calling-loop-orchestration, docker-jvm-hardening-readonly-scanning, aws-iam-policy-evaluation]
+    references:
+      - title: "Docker container security"
+        url: https://docs.docker.com/engine/security/
+      - title: "gVisor documentation"
+        url: https://gvisor.dev/docs/
+      - title: "OWASP Top 10 for LLM Applications"
+        url: https://genai.owasp.org/llm-top-10/
+      - title: "Kubernetes Pod Security Standards"
+        url: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+    frequentlyAsked: false

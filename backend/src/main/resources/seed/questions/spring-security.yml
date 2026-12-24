@@ -50,6 +50,13 @@ questions:
     references:
       - title: "Spring Security - OAuth2 Resource Server JWT"
         url: https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html
+    followUps:
+      - prompt: "What should happen when a JWT is expired or invalid inside a security filter?"
+        answer: "Do not let the exception escape as a 500. Catch JwtException/validation errors, clear the SecurityContext and delegate to the AuthenticationEntryPoint for a JSON 401, without logging the raw token."
+      - prompt: "How do you revoke or rotate stateless JWT access tokens?"
+        answer: "Use short-lived access tokens plus refresh-token rotation, or a jti denylist/state for immediate revocation. For multi-service verification prefer asymmetric keys with JWKS rotation; sharing an HS256 secret complicates rotation."
+    related: [oauth2-resource-server, jwt-resource-server-customization, password-storage-and-auth-hardening, method-security-roles-permissions]
+    frequentlyAsked: true
 
   - slug: csrf-cors-rest-api
     topic: authorization
@@ -92,6 +99,13 @@ questions:
     interviewerExpectations: |
       Distinguish CSRF vs CORS vs XSS, connect the choice to cookie vs bearer auth, and show correct Spring
       Security configuration and origin allowlisting.
+    followUps:
+      - prompt: "Why is disabling CSRF usually safe only for Authorization-header token APIs?"
+        answer: "Browsers do not automatically attach Authorization: Bearer headers cross-site, so malicious sites cannot ride authenticated state changes. Cookie-based auth is sent automatically, so disabling CSRF there reopens CSRF attacks."
+      - prompt: "Why can CORS not simply use Allow-Origin: * with credentials?"
+        answer: "The CORS spec forbids combining wildcard origin with credentials and browsers reject it. Configure an explicit trusted origin allowlist, allow only needed methods/headers, and ensure OPTIONS preflight passes the security chain."
+    related: [cors-csrf-cookie-hardening, method-security-roles-permissions, jwt-stateless-security-filter-chain, password-storage-and-auth-hardening]
+    frequentlyAsked: true
 
   - slug: method-security-roles-permissions
     topic: authorization
@@ -138,6 +152,13 @@ questions:
     interviewerExpectations: |
       Explain @EnableMethodSecurity, pre/post annotations, custom authorization beans, 401 vs 403 handling, and
       defense-in-depth with tests.
+    followUps:
+      - prompt: "Why does @PreAuthorize do nothing on a self-invoked or private method?"
+        answer: "Method security uses AOP proxies; only calls through the proxy are intercepted. Self-invocation bypasses the proxy and private/final methods cannot be advised, so move the secured method to another bean or call through the proxy."
+      - prompt: "When should a denied request return 404 instead of 403?"
+        answer: "Return 404 when revealing existence of the resource would leak information to unauthorized users; use 403 when the user is authenticated and the resource exists but permission is missing. Be consistent across the API."
+    related: [method-security-authorization-manager, jwt-stateless-security-filter-chain, csrf-cors-rest-api, transactional-proxy-self-invocation]
+    frequentlyAsked: false
 
   - slug: oauth2-resource-server
     topic: oauth2-security
@@ -184,6 +205,13 @@ questions:
     interviewerExpectations: |
       Explain authorization code + PKCE, resource server validation with JWKS, scope/claim mapping, audience
       checks, service-to-service auth and BFF token storage trade-offs.
+    followUps:
+      - prompt: "Why is audience validation important even when the token signature is valid?"
+        answer: "A token issued for another API by the same issuer can still have a valid signature. Validating aud along with issuer and expiry prevents token reuse across services and closes privilege-confusion attacks."
+      - prompt: "When should a backend use token relay versus client credentials?"
+        answer: "Token relay forwards the user token when downstream needs user identity/scopes, only to trusted services. Client credentials uses the service machine identity with least-privilege scopes for service-to-service calls without user context."
+    related: [jwt-stateless-security-filter-chain, jwt-resource-server-customization, method-security-roles-permissions, method-security-authorization-manager]
+    frequentlyAsked: false
 
   - slug: password-storage-and-auth-hardening
     topic: authentication-jwt
@@ -224,3 +252,295 @@ questions:
     interviewerExpectations: |
       Discuss adaptive hashing, salting, encoder migration, generic error responses, rate limiting, HTTPS and
       reset-token security.
+    followUps:
+      - prompt: "How does DelegatingPasswordEncoder support migrating password hashes?"
+        answer: "It stores an algorithm prefix like {bcrypt} or {argon2} and delegates verification; new hashes use the default encoder. On successful login you can detect old hashes and re-encode with the current algorithm, migrating gradually without locking users out."
+      - prompt: "Why is password hashing cost a security trade-off?"
+        answer: "Higher cost slows offline cracking but also increases CPU/memory per login, enabling login denial-of-service. Tune cost to production hardware, allow long passphrases while capping input size, and rate-limit login attempts."
+    related: [password-encoder-migration, jwt-stateless-security-filter-chain, csrf-cors-rest-api, iam-least-privilege-secrets-cost]
+    frequentlyAsked: false
+
+  - slug: jwt-resource-server-customization
+    topic: authentication-jwt
+    title: "How do you configure and harden a Spring Security OAuth2 Resource Server for multi-tenant JWTs?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, jwt, resource-server, jwks, multi-tenant]
+    quick: |
+      Configure issuer-uri or jwk-set-uri and let Spring validate signature, exp/nbf and issuer; add audience
+      validation and map claims to authorities with JwtAuthenticationConverter. Use JWK caching/key rotation and a
+      JSON 401 entry point. For multiple tenants, map each allowed issuer to its decoder/JWK set strictly—never
+      trust an unverified iss claim to fetch arbitrary URLs.
+    detailed: |
+      NimbusJwtDecoder validates signature and timestamps; DelegatingOAuth2TokenValidator combines default issuer
+      validation with an audience validator (JwtClaimValidator) and optional clock skew. Pin signing algorithms via
+      withJwkSetUri(...).jwsAlgorithm(...) and use asymmetric keys for multi-service verification. Configure
+      oauth2ResourceServer.jwt with the decoder and a JwtAuthenticationConverter whose JwtGrantedAuthoritiesConverter
+      maps bounded claims (scope, permissions, roles) consistently; avoid role prefix mistakes. Multi-tenant setups
+      need an allowlisted issuer-to-decoder mapping or trusted-issuer resolver, per-issuer JWKS caching, audience
+      checks per API and tenant claim validation, with monitoring for JWKS fetch failures and unknown kid refresh.
+      Customize AuthenticationEntryPoint for JSON 401 with WWW-Authenticate, do not leak token contents, validate
+      access-token type (not ID tokens) and test wrong audience/issuer/expired/rotated-key cases. Prefer per-service
+      internal authorization with @PreAuthorize scope checks.
+    realWorld: |
+      A multi-tenant API accepted a validly signed token issued for another tenant/API because it skipped audience
+      and issuer allowlisting. Adding per-tenant decoder mapping, audience validation and claim-to-authority mapping
+      fixed the cross-tenant access. They also warmed JWKS caches and added alerts/timeouts when the IdP JWKS endpoint
+      slowed down.
+    practicalExample: |
+      Build a JwtDecoder with issuer validation plus an audience validator, map permissions claim to authorities,
+      and add a multi-tenant IssuerAwareJwtDecoder that only accepts configured issuers.
+    codeExample: |
+      @Bean
+      JwtDecoder jwtDecoder(OAuth2ResourceServerProperties props) {
+          NimbusJwtDecoder decoder = NimbusJwtDecoder.withIssuerLocation(
+              props.getJwt().getIssuerUri()).build();
+          OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(
+              JwtValidators.createDefaultWithIssuer(props.getJwt().getIssuerUri()),
+              new JwtClaimValidator<List<String>>("aud",
+                  aud -> aud != null && aud.contains("orders-api")));
+          decoder.setJwtValidator(validator);
+          return decoder;
+      }
+      @Bean
+      Converter<Jwt, AbstractAuthenticationToken> jwtAuthenticationConverter() {
+          var authorities = new JwtGrantedAuthoritiesConverter();
+          authorities.setAuthoritiesClaimName("permissions");
+          authorities.setAuthorityPrefix("");
+          var converter = new JwtAuthenticationConverter();
+          converter.setJwtGrantedAuthoritiesConverter(authorities);
+          return converter;
+      }
+    commonMistakes: |
+      Skipping audience validation; trusting claims/issuer before signature verification; sharing an HS secret across
+      services; resolving arbitrary JWKS URLs from untrusted token claims; missing JWKS timeout/cache; role prefix
+      mismatch; accepting ID tokens as API access tokens; allowing exceptions to become 500 instead of 401.
+    interviewerExpectations: |
+      Explain decoder validation chain, JWK caching/rotation, audience/issuer enforcement, claim-to-authority
+      mapping, multi-tenant strategy and 401/error handling.
+    followUps:
+      - prompt: "How does Spring handle JWK rotation without restarting the service?"
+        answer: "NimbusJwtDecoder caches the JWK set and can refresh it when it encounters an unknown kid, subject to rate limits/cache configuration. Keep the JWKS endpoint reachable and monitored with sensible timeouts; avoid hardcoding one static public key."
+      - prompt: "Why is resolving a JWKS URL from the token's unverified iss claim dangerous?"
+        answer: "The iss claim is attacker-controlled until the signature is verified, so fetching a URL from it enables SSRF and acceptance of attacker-supplied keys. Use an allowlisted mapping from known issuer to decoder/JWK URI, then strictly validate signature, issuer and audience."
+    references:
+      - title: "Spring Security - OAuth2 Resource Server JWT"
+        url: https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html
+      - title: "Spring Security - Multitenancy"
+        url: https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/multitenancy.html
+    related: [jwt-stateless-security-filter-chain, oauth2-resource-server, method-security-authorization-manager, password-encoder-migration]
+    frequentlyAsked: false
+  - slug: method-security-authorization-manager
+    topic: authorization
+    title: "How do you build reusable domain authorization with @EnableMethodSecurity and AuthorizationManager?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, method-security, authorization-manager, domain-authorization]
+    quick: |
+      Enable @EnableMethodSecurity and protect service methods with @PreAuthorize/@PostAuthorize calling a
+      dedicated authorization bean or custom AuthorizationManager for ownership/tenant rules;
+      @AuthenticationPrincipal injects the user and meta-annotations package common checks. Prefer capability
+      checks over scattered role strings, return 403 consistently, and remember AOP proxies bypass self-invocation.
+    detailed: |
+      Request matchers handle coarse route protection; method security adds defense-in-depth for domain rules.
+      Spring Security 6 method interceptors use AuthorizationManager (Before/After) and expose SpEL with parameter
+      references like #docId, authentication and custom beans (@PreAuthorize("@docAuthz.canEdit(authentication.name,
+      #docId)")). @PostAuthorize can filter results; @PreFilter/@PostFilter operate on collections but should not
+      trigger per-element DB queries. Avoid duplicating long SpEL; centralize rules in an AuthorizationService/
+      AuthorizationManager with tests. Enforce tenant predicates in repository queries as well as guards, and
+      return 404 for resources whose existence should not be disclosed. Method security is AOP: self-invocation,
+      private/final methods bypass it, and advice ordering versus @Transactional should be understood. Test with
+      @WithMockUser/@WithUserDetails and real filter-chain integration for 401 vs 403 behavior.
+    realWorld: |
+      An API checked only role at the controller, letting any user fetch another tenant's document by id. Adding
+      @PreAuthorize("@docAuthz.canEdit(authentication.name, #docId)") backed by a tenant-aware repository lookup
+      stopped the IDOR. The team also found a self-invoked helper skipped checks and moved the boundary to the
+      public service method, adding denied-path regression tests.
+    practicalExample: |
+      Expose a DocumentAuthorization bean used from @PreAuthorize, inject the principal with @AuthenticationPrincipal,
+      and cover allowed, denied and anonymous cases in integration tests.
+    codeExample: |
+      @Configuration
+      @EnableMethodSecurity
+      class MethodSecurityConfig {}
+
+      @Component("docAuthz")
+      class DocumentAuthorization {
+          private final DocumentRepository docs;
+          boolean canEdit(String username, long docId) {
+              return docs.findByIdAndOwnerUsername(docId, username).isPresent();
+          }
+      }
+      @Service
+      class DocumentService {
+          @PreAuthorize("@docAuthz.canEdit(authentication.name, #docId)")
+          @Transactional
+          public void rename(long docId, String name) { /* ... */ }
+      }
+    commonMistakes: |
+      Role-only checks without ownership/tenant rules; duplicating complex SpEL across controllers; trusting
+      client-supplied tenant IDs; self-invocation/private methods bypassing security; hasRole prefix mismatch;
+      returning 500/200 instead of 401/403/404; no denied-path or anonymous tests; per-element authorization causing N+1.
+    interviewerExpectations: |
+      Explain @EnableMethodSecurity, SpEL/AuthorizationManager, domain authorization design, proxy caveats,
+      401/403/404 semantics, collection efficiency and testing strategy.
+    followUps:
+      - prompt: "How do you authorize a collection without causing N+1 queries?"
+        answer: "Filter at the repository/query level with owner/tenant predicates or bulk-load ACL data in one query, then apply a service guard for defense-in-depth. Avoid calling @PreAuthorize/@PostFilter per element with lazy DB lookups; only filter small in-memory lists."
+      - prompt: "Where does method security run relative to @Transactional, and why should you care?"
+        answer: "Both are proxy advices; security interceptors normally run before transaction advice so denied calls do not open transactions/connections. Verify ordering if adding custom advisors, and keep authorization checks cheap; self-invocation bypasses both."
+    references:
+      - title: "Spring Security - Method Security"
+        url: https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html
+      - title: "Spring Security - Authorization Architecture"
+        url: https://docs.spring.io/spring-security/reference/servlet/authorization/architecture.html
+    related: [method-security-roles-permissions, jwt-stateless-security-filter-chain, spring-transaction-propagation, jwt-resource-server-customization]
+    frequentlyAsked: false
+  - slug: cors-csrf-cookie-hardening
+    topic: oauth2-security
+    title: "How do CORS, CSRF, cookies and security headers fit together when hardening a browser-facing API?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, cors, csrf, cookies, security-headers]
+    quick: |
+      CORS is a browser policy enforced through preflight and response headers; configure an explicit origin
+      allowlist and credentials rules. CSRF protects cookie-authenticated state-changing requests with a
+      synchronizer token (Spring Security default or cookie repository + XSRF header); stateless Bearer-only APIs
+      without cookies can disable CSRF. Harden cookies with HttpOnly/Secure/SameSite and add HSTS/CSP/frame headers.
+    detailed: |
+      Spring Security CORS integrates via CorsConfigurationSource/configurer before authorization, and OPTIONS
+      preflight must pass the chain. Never combine wildcard origin with credentials; avoid reflecting arbitrary
+      Origin headers; set allowed methods/headers/maxAge tightly; note proxies/CDNs can duplicate or strip headers.
+      CSRF is needed whenever the browser automatically sends credentials (session/cookies). SPAs using session
+      cookies can use CookieCsrfTokenRepository.withHttpOnlyFalse() and send X-XSRF-TOKEN, or fetch a token
+      endpoint. SameSite=Lax/Strict mitigates but does not replace CSRF; SameSite=None requires Secure and faces
+      third-party cookie restrictions. XSS defeats CSRF tokens, so CSP/escaping matter. Spring Security's default
+      headers include X-Content-Type-Options, frame options, cache control and HSTS when HTTPS is detected; tune
+      CSP/frame-ancestors/referrer policy. Stateless Bearer tokens in Authorization headers are not ambient
+      credentials so CSRF can be disabled—but if you store tokens in cookies, keep CSRF. Test browser-like preflight
+      and missing/invalid token cases; verify CORS at edge vs app doesn't duplicate headers.
+    realWorld: |
+      A SPA moved from localStorage Bearer tokens to an HttpOnly session cookie via a BFF and forgot CSRF, leaving
+      state-changing requests vulnerable. Enabling CookieCsrfTokenRepository, X-XSRF-TOKEN forwarding,
+      SameSite=Lax and a strict CORS allowlist fixed it; preflight initially failed because OPTIONS wasn't permitted
+      before authentication. Another incident had duplicate Access-Control-Allow-Origin headers from a CDN.
+    practicalExample: |
+      Configure a CorsConfigurationSource bean from environment origins and a SecurityFilterChain with
+      cors + CookieCsrfTokenRepository + secure session cookie; permit only preflight OPTIONS without auth.
+    codeExample: |
+      @Bean
+      SecurityFilterChain web(HttpSecurity http) throws Exception {
+          http
+            .cors(c -> c.configurationSource(corsConfigurationSource()))
+            .csrf(csrf -> csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+            .authorizeHttpRequests(a -> a
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                .anyRequest().authenticated());
+          return http.build();
+      }
+      @Bean
+      CorsConfigurationSource corsConfigurationSource(@Value("${app.cors.origins}") List<String> origins) {
+          var cfg = new CorsConfiguration();
+          cfg.setAllowedOrigins(origins);
+          cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE"));
+          cfg.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN"));
+          cfg.setAllowCredentials(true);
+          var source = new UrlBasedCorsConfigurationSource();
+          source.registerCorsConfiguration("/api/**", cfg);
+          return source;
+      }
+    commonMistakes: |
+      Wildcard origin with credentials or reflecting any Origin; disabling CSRF while using cookie auth;
+      SameSite=None without Secure; forgetting preflight OPTIONS through the security chain; duplicate CORS headers
+      at proxy/CDN; no CSP/XSS protection with CSRF cookie readable by JS; treating CORS as server-side auth.
+    interviewerExpectations: |
+      Distinguish CORS vs CSRF vs XSS, choose token vs cookie model, configure Spring Security correctly, and
+      explain browser/proxy production failure modes and cookie/header hardening.
+    followUps:
+      - prompt: "Why is CORS not a security control protecting APIs from non-browser clients?"
+        answer: "CORS is enforced by browsers only; curl, scripts and compromised clients ignore it. APIs must authenticate and authorize every request server-side; CORS merely controls which web origins may make credentialed browser requests and read responses."
+      - prompt: "What happens if an auth cookie uses SameSite=None without Secure?"
+        answer: "Browsers reject or refuse to send the cookie in cross-site contexts, breaking login/SSO. It must be Secure and paired with CSRF protection, and third-party cookie policies may block it anyway; prefer first-party/BFF architectures."
+    references:
+      - title: "Spring Security - CSRF"
+        url: https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html
+      - title: "Spring Security - CORS"
+        url: https://docs.spring.io/spring-security/reference/servlet/exploits/cors.html
+      - title: "Spring Security - Security Headers"
+        url: https://docs.spring.io/spring-security/reference/servlet/exploits/headers.html
+    related: [csrf-cors-rest-api, jwt-stateless-security-filter-chain, password-storage-and-auth-hardening, oauth2-resource-server]
+    frequentlyAsked: false
+  - slug: password-encoder-migration
+    topic: authentication-jwt
+    title: "How do you upgrade password hashing algorithms and parameters in Spring Security without locking users out?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: SCENARIO
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, passwords, bcrypt, argon2, migration]
+    quick: |
+      Use DelegatingPasswordEncoder with {bcrypt}/{argon2} prefixed hashes so stored values are self-describing;
+      set the strongest encoder as default while retaining legacy encoders during migration. On successful login,
+      detect old hashes with upgradeEncoding() and re-encode with the current algorithm. Tune cost for production
+      latency/DoS, never log raw passwords, and remember BCrypt truncates input after 72 bytes.
+    detailed: |
+      PasswordEncoderFactories.createDelegatingPasswordEncoder() stores values like {bcrypt}$2a$... and delegates
+      matches to the prefix. Custom maps can combine Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8() and a
+      tuned BCryptPasswordEncoder(12) with the default id set to the new algorithm; legacy un-prefixed hashes can
+      be handled via setDefaultPasswordEncoderForMatches during a short migration window. On login, after
+      authentication succeeds, check encoder.upgradeEncoding(storedHash) and persist the new encoded hash (Spring's
+      DaoAuthenticationProvider can use UserDetailsPasswordService for this). Roll out both old and new encoders
+      before creating new hashes; dormant users need a reset/force-expiry strategy. Argon2 is memory-hard but costs
+      CPU/RAM per login, so benchmark, cap input size/length, rate-limit authentication and bound request
+      concurrency. Validate BCrypt's 72-byte truncation for Unicode passphrases; prefer byte-length checks or Argon2.
+      Test old-hash login, rehash update and concurrent-login scenarios.
+    realWorld: |
+      A service migrated from BCrypt cost 10 to Argon2id. They deployed a DelegatingPasswordEncoder accepting
+      {bcrypt} and creating {argon2}, rehashed on successful login, and monitored remaining bcrypt hashes; inactive
+      accounts were forced to reset after the migration window. They also discovered BCrypt 72-byte truncation
+      conflicted with their Unicode passphrase validation, so validation switched to byte-length and Argon2.
+    practicalExample: |
+      Configure a DelegatingPasswordEncoder bean with argon2 default and bcrypt legacy, then rehash on successful
+      login when upgradeEncoding returns true.
+    codeExample: |
+      @Bean
+      PasswordEncoder passwordEncoder() {
+          String idForEncode = "argon2";
+          Map<String, PasswordEncoder> encoders = Map.of(
+              "argon2", Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8(),
+              "bcrypt", new BCryptPasswordEncoder(12));
+          return new DelegatingPasswordEncoder(idForEncode, encoders);
+      }
+      // After successful authentication:
+      if (encoder.upgradeEncoding(storedHash)) {
+          userRepository.updatePasswordHash(userId, encoder.encode(rawPassword));
+      }
+    commonMistakes: |
+      Storing bare hashes without algorithm id/version; removing legacy encoders before all users rehash; assuming
+      BCrypt supports arbitrary length; choosing excessive Argon2 cost causing login DoS; logging passwords; updating
+      hash without transaction/concurrency care; using fast SHA/MD5 for new passwords.
+    interviewerExpectations: |
+      Explain DelegatingPasswordEncoder/prefixed formats, upgrade-on-login/UserDetailsPasswordService, cost and DoS
+      tuning, BCrypt length constraints, rollout compatibility and test coverage.
+    followUps:
+      - prompt: "How can you upgrade a legacy user's hash without storing the raw password?"
+        answer: "During successful login the submitted raw password is available briefly; if upgradeEncoding is true, encode it with the new default and persist the new hash (via UserDetailsPasswordService or repository update), then discard the raw value. Dormant users need reset/expiry handling."
+      - prompt: "Why does BCrypt truncate after 72 bytes, and how should validation handle it?"
+        answer: "Many BCrypt implementations ignore input beyond 72 bytes, so longer Unicode passphrases can collide unexpectedly. Validate byte length explicitly (not only character count), reject or document overly long inputs, or choose Argon2/PBKDF2, and test Unicode passphrases."
+    references:
+      - title: "Spring Security - Password Storage"
+        url: https://docs.spring.io/spring-security/reference/features/authentication/password-storage.html
+      - title: "Spring Security - DelegatingPasswordEncoder Javadoc"
+        url: https://docs.spring.io/spring-security/site/docs/current/api/org/springframework/security/crypto/password/DelegatingPasswordEncoder.html
+    related: [password-storage-and-auth-hardening, jwt-stateless-security-filter-chain, method-security-roles-permissions, csrf-cors-rest-api]
+    frequentlyAsked: false

@@ -1,0 +1,1473 @@
+subject: system-design
+questions:
+  - slug: requirements-capacity-estimation
+    topic: hld-fundamentals
+    subtopic: capacity-estimation
+    title: "A product owner asks for a 'Twitter-like feed' for 10M DAU. How do you clarify requirements and produce a defensible capacity estimate?"
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: SCENARIO
+    frequentlyAsked: true
+    tags: [system-design, requirements, capacity-estimation, qps, storage]
+    quick: |
+      Do not start drawing boxes. Pin down functional scope (post, follow, read feed, media?), non-functional targets
+      (p99, availability, consistency, retention) and traffic assumptions, then write the arithmetic down: read/write
+      QPS from DAU x actions/day, peak factor, storage = writes x size x retention x replication, bandwidth and cache
+      working set. The exact number matters less than showing which assumption drives the architecture.
+    detailed: |
+      Clarify in three passes. Functional: actors, core use cases, explicit out-of-scope (ranking, search, DMs),
+      media support, max post size. Non-functional: read:write ratio, consistency (a feed may be seconds stale, but a
+      user's own post should appear immediately), availability (99.9% is ~43 min/month downtime), p99 read latency
+      (<200ms), retention (30 days hot, 2 years archive), regions and compliance.
+      Estimate with explicit assumptions: 10M DAU, each opens the app twice and reads 20 posts/session => 400M feed
+      reads/day => 400M / 86,400 ≈ 4,630 QPS average; peak factor 3x => ~14k QPS. Assume 0.5 posts and 2 likes per
+      user/day => 5M posts + 20M likes/day ≈ 58 posts/sec average, ~175/sec peak. Storage: 1KB per post of text and
+      metadata => 5GB/day raw, ~1.8TB/year; x3 replicas ≈ 5.5TB/year. Media goes to object storage, not the DB.
+      Feed payload: 14k QPS x 20KB ≈ 280MB/s at peak, which drives CDN/compression and cache sizing.
+      Cache: if the hot working set is feeds for 1M active users x 20KB = 20GB, a 24GB Redis cluster with headroom is
+      plausible; 20% of users generate 80% of reads. State the conclusion: fan-out-on-write for normal users, pull
+      for celebrities, PostgreSQL/MySQL for posts, Redis for timelines, object storage for media. Say what would
+      change the design: 10x write traffic, strict read-after-write, or global active-active.
+    realWorld: |
+      In a design review the candidate jumped to "use Cassandra and Kafka" without numbers. When asked for storage
+      per year and peak write QPS, the estimate (5M posts/day, ~1.8TB/year text) showed a single partitioned Postgres
+      plus Redis timelines was enough for v1, and the complexity budget belonged in feed fan-out instead.
+    practicalExample: |
+      Write a one-page estimate with assumptions, formulas and a conclusion sentence: "At 14k peak read QPS and
+      20KB payloads, we need a CDN and a 20-30GB hot cache; writes are only ~175/sec so fan-out is feasible."
+    codeExample: |
+      # Capacity worksheet (state every assumption)
+      DAU = 10_000_000
+      feed_reads_per_day = DAU * 2 * 20          # 400M
+      read_qps = 400e6 / 86400                   # ~4,630
+      peak_read_qps = read_qps * 3               # ~13,900
+      posts_per_day = DAU * 0.5                  # 5M
+      write_qps_peak = posts_per_day / 86400 * 3 # ~174
+      storage_per_year = posts_per_day * 1KB * 365 # ~1.8TB raw
+      # Sanity check with Little's Law: concurrency ≈ QPS * latency
+      concurrency = peak_read_qps * 0.05         # ~700 in-flight requests at 50ms
+    commonMistakes: |
+      Reciting memorized numbers without assumptions; forgetting peak factor, replication, media, indexes and
+      metadata; jumping to database/cache choices before estimating; ignoring the consistency requirement that
+      actually changes the feed design. Also treating DAU as QPS.
+    interviewerExpectations: |
+      You drive the clarification, label assumptions, do arithmetic out loud, sanity-check units, and translate each
+      number into a design consequence (cache size, shard count, fan-out strategy). You explicitly say what you
+      would validate with real traffic data.
+    followUps:
+      - prompt: |
+          Your estimate says 14k read QPS, but the PM now says 100M DAU. What changes first?
+        answer: |
+          Recompute: 10x reads => ~140k peak QPS and 100GB+ hot cache. The CDN and read replicas/caches become the
+          primary cost, writes are ~1,750/sec. Feed fan-out on write becomes expensive (100M users x followers), so
+          hybrid fan-out and precomputed timelines with pagination matter; storage grows to ~55TB/year with replicas.
+          I would also question whether 100M DAU is realistic and split by region.
+      - prompt: |
+          Which assumption would you validate first with production data before committing to a design?
+        answer: |
+          The read/write ratio and hot-set concentration. If reads are 100:1 and 80% of traffic hits 1% of users,
+          caching and fan-out design dominate. I would instrument DAU actions, payload sizes, and cache hit rate
+          during a pilot or load test rather than trust the whiteboard.
+      - prompt: |
+          How does the availability target affect this design?
+        answer: |
+          99.9% allows ~43 minutes/month of downtime, which a single-region active-passive setup can meet with
+          health-checked failover. 99.99% (~4.3 min/month) pushes toward multi-region active-active, which adds
+          consistency and conflict-handling complexity that must be justified by the business.
+    references:
+      - title: "The System Design Primer (capacity estimation)"
+        url: https://github.com/donnemartin/system-design-primer
+      - title: "AWS Well-Architected Framework"
+        url: https://aws.amazon.com/architecture/well-architected/
+    related:
+      - url-shortener-rate-limiter-design
+      - sharding-hot-keys-resharding
+      - caching-strategy-design
+
+  - slug: cap-pacelc-consistency-idempotency
+    topic: hld-fundamentals
+    subtopic: consistency-tradeoffs
+    title: "Walk through CAP/PACELC for a payment ledger and a social feed. Where do read-your-writes and idempotency fit?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    frequentlyAsked: false
+    tags: [cap, pacelc, consistency, idempotency, read-your-writes]
+    quick: |
+      CAP says during a network partition you choose consistency or availability; PACELC adds that even without
+      partitions you trade latency against consistency. A payment ledger chooses CP for the write path (single
+      leader, quorum, or a strongly consistent database) and pays latency; a social feed chooses PA/EL with
+      eventual consistency. Read-your-writes is a session guarantee layered on top (sticky routing, version tokens,
+      leader reads), and idempotency is what makes retries safe when the client cannot tell if a write committed.
+    detailed: |
+      Be precise: CAP's "C" is linearizability, not "ACID". Most real systems are not simply CA or AP; they pick per
+      operation. Ledger: a double-entry write must not be applied twice or lost, so a partition affecting the
+      leader means rejecting or queuing writes (CP, availability sacrificed) rather than accepting conflicting
+      balances. PACELC: even in normal operation, synchronous cross-region replication adds latency (PC/EC); an
+      asynchronous replica gives lower latency and read-your-writes risk (PA/EL).
+      Feed: accepting a post and showing it a few seconds later is fine; during a partition, serving a slightly
+      stale feed is better than an error (PA/EL). Reads can hit replicas, timelines are cached and rebuilt.
+      Read-your-writes: after a user writes, the next read must see it. Options: route the user's reads to the
+      leader for N seconds, pass a write LSN/version token and wait for a replica to catch up, or store the user's
+      own recent writes in a session cache and merge them into the read. Monotonic reads and consistent prefix
+      reads matter too (don't go backward in time on reconnect).
+      Idempotency: client generates an Idempotency-Key per logical operation; server stores (key, request hash,
+      status, response) under a unique constraint in the same transaction as the effect. Retry with the same key
+      returns the stored response or 409 if the payload differs; a concurrent duplicate hits the unique constraint
+      and waits/polls. This converts at-least-once delivery into effectively-once business effect. Pair with a state
+      machine (PENDING -> SUCCEEDED/FAILED) and reconciliation for outcomes that are genuinely unknown after timeout.
+    realWorld: |
+      A checkout API accepted a card authorization, then the client timed out waiting for the response and retried.
+      Without an idempotency key the customer was charged twice. The fix added an idempotency_keys table unique on
+      (merchant_id, key), recorded request hash and response, and made the authorization call a state machine step
+      that is reconciled with the PSP instead of blindly retried.
+    practicalExample: |
+      For each API decide and document: consistency model (linearizable on the account balance, read-your-writes on
+      the user's own profile), retry semantics (idempotency key on all POSTs), and conflict policy for concurrent
+      updates (optimistic version column, last-writer-wins with merge for preferences).
+    codeExample: |
+      -- Idempotency record and business effect in one transaction
+      CREATE TABLE idempotency_keys (
+        merchant_id   BIGINT NOT NULL,
+        idem_key      TEXT NOT NULL,
+        request_hash  TEXT NOT NULL,
+        status        TEXT NOT NULL,          -- IN_PROGRESS | SUCCEEDED | FAILED
+        response_body JSONB,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (merchant_id, idem_key)
+      );
+
+      INSERT INTO idempotency_keys (merchant_id, idem_key, request_hash, status)
+      VALUES ($1, $2, $3, 'IN_PROGRESS')
+      ON CONFLICT (merchant_id, idem_key) DO NOTHING;
+      -- 0 rows => duplicate: load existing row, verify hash, return stored response or 409/409-in-progress
+      -- 1 row  => perform ledger insert + update status in the SAME transaction
+    commonMistakes: |
+      Saying "we chose CA" as if partitions don't happen; treating CAP as a global system label instead of per
+      operation; confusing consistency with ACID; assuming idempotency is just "retry on 500" without storing keys
+      atomically with the effect; ignoring concurrent duplicate requests; promising read-your-writes while reading
+      from an asynchronous replica with no token or sticky route.
+    interviewerExpectations: |
+      Correct CAP definition and PACELC's latency/consistency extension; concrete per-operation choices for a ledger
+      vs a feed; read-your-writes mechanisms with their costs; and an idempotency design that is enforced by a unique
+      constraint, not application best-effort, plus how to handle unknown outcomes.
+    followUps:
+      - prompt: |
+          How would you implement read-your-writes for a profile update when reads are served by five replicas?
+        answer: |
+          Track a write version (e.g., commit LSN or a per-user version number) and return it in the write
+          response. The read path carries the version; the service either waits for a replica whose applied LSN >=
+          version or falls back to the leader for that request. A cheaper option is sticky-to-leader for 5-10s after
+          a write, or serving the user's own profile from a short-lived session cache. Each adds code and edge cases;
+          pick based on how visible staleness is.
+      - prompt: |
+          What happens if the idempotency key is stored but the downstream PSP call times out?
+        answer: |
+          Do not mark it SUCCEEDED or FAILED blindly. Record the operation as PENDING with the PSP request ID and
+          return 202/409-in-progress to the client so it retries with the same key. A background reconciler queries
+          the PSP or consumes its webhook and finalizes the state exactly once. Re-authorizing a new charge on retry
+          is the bug we are avoiding.
+      - prompt: |
+          When would you deliberately choose AP for the payment ledger?
+        answer: |
+          Only for non-authoritative side effects like analytics, notifications, or feed updates of a transaction.
+          Accepting the payment write itself as AP risks conflicting balances and requires compensation later. A
+          common compromise is accepting the request durably into a partitioned log/queue (available) while the
+          ledger consumer applies it serially per account (consistent).
+    references:
+      - title: "CAP Twelve Years Later: How the 'Rules' Have Changed"
+        url: https://www.infoq.com/articles/cap-twelve-years-later-how-the-rules-have-changed/
+      - title: "Making retries safe with idempotent APIs (AWS Builders' Library)"
+        url: https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/
+    related:
+      - saga-outbox-reliable-messaging
+      - lld-payment-state-machine-idempotency
+      - data-storage-selection-sql-nosql-search
+      - url-shortener-rate-limiter-design
+
+  - slug: url-shortener-rate-limiter-design
+    topic: design-case-studies
+    title: "Design a URL shortener with a rate limiter: API, data model, ID generation, sharding, cache and failure modes."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    frequentlyAsked: true
+    tags: [url-shortener, rate-limiter, sharding, caching, system-design]
+    quick: |
+      Clarify writes/day, read:write ratio, link lifetime, custom aliases and analytics. API: POST /links returns a
+      7-char base62 code (301/302 to original), GET /{code} redirects, per-API-key rate limit. Store code as primary
+      key with original URL, owner, expiry; generate codes with a segment/ID allocator or Snowflake + base62 and
+      check collisions, shard by code hash. Cache hot redirects in Redis (cache-aside, TTL + negative cache), do
+      click analytics asynchronously to Kafka, and protect with token-bucket rate limiting.
+    detailed: |
+      Requirements: 100M new links/day (~1.2k writes/sec avg, ~3.5k peak) and 10:1 reads (~35k QPS peak), links live
+      5 years, some custom aliases, 99.99% redirect availability, p99 < 50ms at the edge.
+      Code space: 7 base62 chars = 62^7 ≈ 3.5 trillion, ample for 5 years x 100M/day ≈ 182B links (load factor ~5%).
+      Generation: avoid hashing URL with random collisions; use a distributed ID allocator (e.g., PostgreSQL
+      sequence chunks of 1000 or Snowflake-like IDs) then base62-encode, or pre-generate random codes and rely on
+      INSERT ... ON CONFLICT for uniqueness. A monotonic base62 sequence produces guessable codes; if privacy or
+      scraping is a concern, add a random-looking permutation or use random codes with collision retries.
+      Data model: links(code CHAR(7) PK, original_url TEXT NOT NULL, owner_id, expires_at, created_at, custom
+      BOOLEAN) with index on owner_id; click_events appended to Kafka and batched into an analytics store (no
+      synchronous write on redirect path). Shard by hash(code) across PostgreSQL/MySQL shards (or use a distributed
+      KV such as DynamoDB with code partition key) because lookups are pure key reads; 182B rows at ~200 bytes is
+      ~36TB, so ~12 shards of ~3TB. Routing: hash(code) % N with a lookup table/consistent hashing for resharding.
+      Cache: cache-aside Redis mapping code -> original URL. Hot links skew heavily (a few viral codes). Use a local
+      Caffeine L1 (10k entries, 1-5 min TTL) plus Redis L2 (TTL 1h + jitter), negative-cache misses for 30-60s,
+      single-flight on cache miss to avoid DB stampede. For viral links, keep them in L2/L1 and consider serving
+      redirects at CDN/edge.
+      Rate limiting: token bucket per API key/IP, e.g. 100 link creations/min and 1,000 reads/min anonymous. Redis
+      Lua script does atomic decrement/refill in one round trip; a local bucket can absorb bursts but is per-pod
+      and inaccurate globally. Decide fail-open (availability) vs fail-closed (abuse protection) per endpoint:
+      reads fail-open, writes fail-closed or degrade to conservative local limits. Return 429 with Retry-After and
+      X-RateLimit-* headers. Also limit by cost, not just request count (large payloads, expensive custom domains).
+      Redirects: 302 (temporary) so clicks hit your service for analytics and you can change/expire the target;
+      301 caches forever in browsers, losing analytics and expiry control. Ensure cache headers are short.
+      Failure modes: Redis down -> fall back to DB with bounded concurrency (don't cascade); hot key -> local cache
+      and replication; ID allocator down -> pre-allocated ranges per pod (e.g., 10k IDs) so writes survive; DB failover
+      -> retry with idempotency; analytics backlog -> drop/sample or buffer, never block redirects.
+    realWorld: |
+      A marketing campaign created one link that hit 200k QPS. Redis cluster hot-key caused a single shard to
+      saturate while the DB saw a stampede when the key expired. Adding a short-TTL local Caffeine cache, jittered
+      TTLs, and single-flight refresh kept the redirect path stable and pushed the hot link to edge caching. Rate
+      limiting for anonymous creation moved from per-node counters to a Redis Lua token bucket and stopped abuse
+      bursts without blocking normal tenants.
+    practicalExample: |
+      Walk an interview through: API contract (POST /links 201 vs 200 idempotent, GET /{code} 302/404/410 with
+      Expires-At header), schema, sharding math, Redis key layout (link:{code} -> url, ETag/version, negative
+      marker), rate-limit key and Lua script, plus what happens during Redis/DB failover and hot-link spikes.
+    codeExample: |
+      -- Core table (sharded by hash(code))
+      CREATE TABLE links (
+        code         VARCHAR(7) PRIMARY KEY,
+        original_url TEXT NOT NULL,
+        owner_id     BIGINT,
+        expires_at   TIMESTAMPTZ,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX links_owner_idx ON links(owner_id, created_at DESC);
+
+      -- Redis Lua token bucket (atomic, uses Redis server TIME)
+      -- KEYS[1] = rl:{apiKey}:{windowStart}
+      -- ARGV[1] = capacity, ARGV[2] = refillPerSec, ARGV[3] = nowMillis
+      local tokens = tonumber(redis.call('HGET', KEYS[1], 'tokens'))
+      local ts = tonumber(redis.call('HGET', KEYS[1], 'ts'))
+      local cap = tonumber(ARGV[1])
+      local rate = tonumber(ARGV[2])
+      local now = tonumber(ARGV[3])
+      if tokens == nil then tokens = cap; ts = now end
+      tokens = math.min(cap, tokens + (now - ts) / 1000.0 * rate)
+      local allowed = 0
+      if tokens >= 1 then tokens = tokens - 1; allowed = 1 end
+      redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+      redis.call('EXPIRE', KEYS[1], 120)
+      return allowed
+
+      -- API surface
+      POST /links            { "url": "...", "alias": "optional", "expiresAt": "..." }  -> 201 { "code", "shortUrl" }
+      GET  /{code}           -> 302 Location: original_url | 404 | 410 Gone
+      Idempotency-Key header on POST prevents duplicate codes on client retry.
+    commonMistakes: |
+      Using a hash of the URL as the code without handling collisions; sequential IDs that enumerate links;
+      writing click analytics synchronously on the redirect path; unbounded Redis cache with no negative caching;
+      one global rate-limit counter that creates a hotspot or a local counter that allows N pods x limit; returning
+      301 for links that expire or need click tracking; forgetting custom aliases and abuse/own-domain validation
+      (SSRF/open redirect).
+    interviewerExpectations: |
+      A complete end-to-end design with explicit traffic numbers, code-space math, collision strategy, schema and
+      shard key, cache-aside with stampede/hot-key handling, rate-limit algorithm and atomicity, async analytics,
+      and concrete failure behavior. Also expect security (open redirect, abuse) and expiry/status semantics.
+    followUps:
+      - prompt: |
+          How do you guarantee two concurrent requests for the same custom alias don't create duplicates?
+        answer: |
+          Put a UNIQUE constraint on code and attempt INSERT ... ON CONFLICT DO NOTHING, returning 409 if the alias
+          already exists. For generated codes, retry on conflict a bounded number of times. The database constraint
+          is the source of truth; a pre-check SELECT is only a fast path and races under concurrency.
+      - prompt: |
+          Redis is unavailable for 2 minutes. What happens to redirects and rate limiting?
+        answer: |
+          Redirects fall back to the database with request coalescing and bounded concurrency; latency rises and
+          p99 may breach, but availability holds. Negative caching is skipped, and we alert. Rate limiting on reads
+          fails open (or falls back to a conservative per-pod local bucket) to avoid taking down all traffic; link
+          creation can fail closed or use local limits because abuse protection matters more there. Pre-allocated
+          ID ranges keep writes working during a brief outage if the allocator is also down.
+      - prompt: |
+          Why not use a 301 redirect and cache aggressively at the CDN?
+        answer: |
+          Permanent redirects are cached indefinitely by browsers, so expiry, target changes and analytics break.
+          A 302 (or 307) with short cache-control still lets the CDN serve hot links while keeping control. If you
+          need CDN offload, cache at your edge with a short TTL and purge by code on update.
+    references:
+      - title: "System Design Primer: design a URL shortener"
+        url: https://github.com/donnemartin/system-design-primer
+      - title: "Stripe: Scaling your API with rate limiters"
+        url: https://stripe.com/blog/rate-limiters
+    related:
+      - requirements-capacity-estimation
+      - sharding-hot-keys-resharding
+      - caching-strategy-design
+      - api-gateway-multi-region-failover
+  - slug: lld-parking-lot-booking-concurrency
+    topic: lld-oop-design
+    subtopic: lld-concurrency
+    title: "Model a parking lot or seat-booking system in Java: classes, invariants and concurrency-safe allocation."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    tags: [lld, oop, concurrency, parking-lot, booking]
+    quick: |
+      Start with nouns and responsibilities: ParkingLot, Level, Spot (id, type, status), Vehicle (type, plate),
+      Ticket (id, spotId, entryTime, status), AllocationStrategy and PricingPolicy interfaces. Invariants are the
+      real question: a spot has at most one ACTIVE ticket, a ticket points to exactly one valid spot and vehicle, and
+      capacity never goes negative. Enforce them with a DB unique partial index / conditional update (source of
+      truth), CAS or per-spot locking in memory, and an idempotency key for the allocation request.
+    detailed: |
+      Class model: model state, not just getters. SpotStatus {FREE, HELD, OCCUPIED, OUT_OF_SERVICE}; VehicleType
+      {MOTORCYCLE, CAR, TRUCK}; SpotType with size compatibility; ParkingAssignment as its own entity/table with
+      UNIQUE(spot_id) WHERE released_at IS NULL. AllocationStrategy (nearest-free, EV-first, level-balanced) and
+      PricingPolicy (hourly, weekend, lost-ticket) are strategy interfaces so pricing rules don't leak into the
+      gate/entry service. Reservation holds have expiresAt; a sweeper or conditional expiry releases stale holds.
+      Concurrency: never rely on an in-memory map across pods. In PostgreSQL, reserve with:
+      UPDATE parking_spots SET status='HELD', hold_expires_at = now() + interval '5 min', hold_token=$2
+      WHERE id = (SELECT id FROM parking_spots WHERE status='FREE' AND type=$1 ORDER BY level, distance LIMIT 1
+      FOR UPDATE SKIP LOCKED) RETURNING id;
+      or use INSERT into assignments guarded by a unique partial index. SKIP LOCKED lets concurrent requests pick
+      different spots instead of queueing behind one row. For single-node or tests, an in-memory version can use
+      ConcurrentHashMap.compute or a per-level ReentrantLock, but state must still be reconciled with the DB.
+      Double-booking risks: check-then-act in two transactions, stale cache showing a spot free, retries creating a
+      second ticket, and clock-based expiry races. Fixes: make the allocation+hold one atomic DB statement with a
+      unique constraint, pass Idempotency-Key, include hold_token in the release/confirm SQL (fencing), and have
+      clients confirm within the hold window. Failure modes: process crash after payment but before confirm ->
+      force release only after hold expiry and reconciliation, never by client; hold expiry while payment is slow
+      -> extend via conditional update or allow grace; multi-level capacity -> per-type counters with constraints
+      or recompute from spot rows. Test invariants with property-based/concurrent tests and DB constraint tests, not
+      only unit tests with mocks.
+    realWorld: |
+      A cinema/seat-booking service showed double-booked seats under load because allocation did SELECT then UPDATE
+      in separate transactions. Moving selection into one UPDATE ... FOR UPDATE SKIP LOCKED, adding a unique
+      constraint on active holds per seat, and making the booking request idempotent eliminated the race. A sweeper
+      releases expired holds and emits an event so seats return to inventory promptly.
+    practicalExample: |
+      In an interview, present: (1) entities and interfaces, (2) three invariants and where each is enforced,
+      (3) allocation SQL/Java, (4) payment/confirm and expiry flow, (5) multi-node and failure handling. Then write
+      one concrete method (reserveSpot) that compiles and handles the no-spot case and duplicate request.
+    codeExample: |
+      public enum SpotStatus { FREE, HELD, OCCUPIED, OUT_OF_SERVICE }
+
+      public interface AllocationStrategy {
+          Optional<Spot> choose(List<Spot> candidates, Vehicle vehicle);
+      }
+      public interface PricingPolicy {
+          Money price(Ticket ticket, Instant exitTime);
+      }
+
+      // In-process version for a single node: atomic state transition per spot or per level
+      public Optional<Ticket> reserve(String requestId, VehicleType type) {
+          return spots.values().stream()
+              .filter(s -> s.type().supports(type) && s.status() == SpotStatus.FREE)
+              .findFirst()
+              .flatMap(s -> {
+                  if (!s.compareAndSet(SpotStatus.FREE, SpotStatus.HELD)) return Optional.empty();
+                  try {
+                      Ticket t = ticketRepo.save(Ticket.hold(requestId, s.id(), Instant.now().plusSeconds(300)));
+                      return Optional.of(t);
+                  } catch (RuntimeException e) {
+                      s.set(SpotStatus.FREE); // keep invariant on failed persistence
+                      throw e;
+                  }
+              });
+      }
+
+      -- PostgreSQL: atomic selection + hold, safe under concurrency
+      UPDATE parking_spots SET status = 'HELD', hold_token = $2,
+             hold_expires_at = now() + interval '5 minutes'
+      WHERE id = (
+        SELECT id FROM parking_spots
+        WHERE status = 'FREE' AND spot_type = $1
+        ORDER BY level, distance_from_entry
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      ) RETURNING id;
+      -- Prevent duplicate active tickets even if application logic is wrong:
+      CREATE UNIQUE INDEX one_active_ticket_per_spot
+        ON tickets(spot_id) WHERE status IN ('HELD', 'ACTIVE');
+    commonMistakes: |
+      Doing SELECT id WHERE status='FREE' followed by a separate UPDATE without locking/CAS; keeping allocation
+      state only in a local map in a multi-pod deployment; using a global synchronized lock (throughput collapse);
+      treating expiry as a fixed client-side timer without fencing; ignoring payment-before-exit invariant;
+      forgetting insufficient-capacity and vehicle-to-spot compatibility cases; not testing concurrency.
+    interviewerExpectations: |
+      Clean responsibilities and extensible strategy interfaces without over-engineering; explicit invariants;
+      atomic allocation with a concrete DB or Java concurrency mechanism; explanation of multi-node safety,
+      idempotency, hold expiry and failure recovery. They expect you to say where state lives and how you keep
+      memory and DB consistent, not just draw class boxes.
+    followUps:
+      - prompt: |
+          Why FOR UPDATE SKIP LOCKED instead of a plain SELECT ... FOR UPDATE on the free-spot list?
+        answer: |
+          FOR UPDATE locks every row scanned or the chosen row; concurrent requests serialize on the same first row,
+          causing lock queues and timeouts. SKIP LOCKED lets each transaction skip rows already locked and pick a
+          different free spot, giving near-linear concurrency. The trade-off is that ordering can be slightly
+          non-deterministic under contention, which is fine for nearest-free allocation but should be documented.
+      - prompt: |
+          How do you release a seat if the user abandons payment?
+        answer: |
+          Holds have hold_expires_at and hold_token. A scheduled job runs a conditional UPDATE releasing rows where
+          status='HELD' AND hold_expires_at < now(). Confirm/release SQL includes hold_token so a late payment for an
+          expired hold cannot overwrite a new booking; the payment is then refunded or retried. The conditional
+          update is fenced by status/token, so races resolve to one winner.
+      - prompt: |
+          What changes if this must run in a single JVM only?
+        answer: |
+          You can use AtomicReference/CAS per spot or ConcurrentHashMap.compute for a per-spot atomic transition,
+          plus a per-level lock only if strategy requires global ordering. Still record state transitions with
+          invariants and test with many threads; avoid one global lock unless throughput is trivially small. The
+          hard part is still deciding whether to mark HELD before payment and how expiry races resolve.
+    references:
+      - title: "PostgreSQL: Explicit Locking (FOR UPDATE SKIP LOCKED)"
+        url: https://www.postgresql.org/docs/current/explicit-locking.html
+      - title: "Java Concurrency: Atomic variables and CAS"
+        url: https://docs.oracle.com/en/java/javase/21/core/atomic-variables.html
+    related:
+      - lld-payment-state-machine-idempotency
+      - cap-pacelc-consistency-idempotency
+      - optimistic-vs-pessimistic-locking
+      - deadlock-diagnose-and-prevent
+
+  - slug: lld-payment-state-machine-idempotency
+    topic: lld-oop-design
+    subtopic: lld-concurrency
+    title: "Design the order/payment state machine and locking so retries never double-charge or corrupt state."
+    difficulty: EXPERT
+    experienceLevel: LEAD
+    questionType: CODING
+    tags: [lld, state-machine, payments, idempotency, locking]
+    quick: |
+      Make states explicit (CREATED, PAYMENT_PENDING, AUTHORIZED, CAPTURED, FAILED, CANCELLED, REFUNDED) and only
+      allow transitions in a table; encode them as guarded updates `UPDATE ... WHERE status = :expected AND
+      version = :v`. Put the idempotency key unique constraint in the same database as the order, and never call
+      the PSP inside a DB transaction. Unknown outcomes stay PENDING and are reconciled with the provider, not
+      retried blindly. External calls and state changes are linked via an outbox/events.
+    detailed: |
+      Separate three things: domain state (order/payment status), attempted operations (idempotency keys and
+      attempts), and external provider state (PSP charge id/status). Transition table maps (currentState, event) ->
+      nextState; any other event throws IllegalTransition. Example: CREATED + PAYMENT_INITIATED -> PAYMENT_PENDING;
+      PAYMENT_PENDING + PROVIDER_AUTHORIZED -> AUTHORIZED; AUTHORIZED + CAPTURE_REQUESTED -> CAPTURE_PENDING ->
+      CAPTURED; PAYMENT_PENDING + PROVIDER_DECLINED -> FAILED; AUTHORIZED/CAPTURED + REFUND -> REFUNDED. Persist the
+      state machine version (e.g., status + version) and update with WHERE status = old AND version = oldVersion;
+      if 0 rows, re-read and either treat as duplicate event (idempotent) or reject. For concurrency on the same
+      order, optimistic locking avoids long DB locks; for short critical sections (e.g., allocating a redemption
+      code), SELECT ... FOR UPDATE or advisory lock is fine—but lock ordering must be consistent across code paths
+      (e.g., always order/customer/lock keys sorted) to avoid deadlocks.
+      Idempotency: client sends Idempotency-Key on create/charge. Store (merchant_id, idempotency_key) unique with
+      request_hash, state, and response; same key + same payload returns the same result; different payload returns
+      409. Concurrent duplicates: second insert conflicts and waits/polls or returns 409 in-progress. For PSP
+      calls: generate your own attempt ID and send it as an idempotency key to the PSP if supported; if the HTTP
+      call times out, you do not know whether the charge succeeded. Write an attempt row (PENDING) before the call,
+      then mark SUCCESS/FAILED only from a definitive response or PS query/webhook. Retry the PSP call with the same
+      key, or query by attempt ID. Never create a new charge attempt for the same logical payment unless the first is
+      definitively failed/voided. Money: store minor units (long) or BigDecimal with explicit scale, never double.
+      Events/outbox: write order state + outbox row in one transaction; relay publishes PaymentCaptured to Kafka;
+      consumers (inventory, email, ledger) are idempotent by event ID/aggregate version. Compensation for failures
+      after authorization: void/refund with its own state machine; reconciliation job compares local PENDING/AUTHORIZED
+      rows with PSP settlement reports and fixes drift. Failure modes: retry storm on PSP timeout, webhook arriving
+      before the synchronous response, duplicate webhooks, partial capture, stale state overwriting newer state
+      (lost update), DB failover mid-transaction (auto-rollback then retry safe due to idempotency).
+    realWorld: |
+      A payment service retried HTTP timeouts with a new request ID, producing duplicate captures on a provider that
+      didn't deduplicate. Fixes: an attempts table with our own idempotency key sent to the PSP, guarded state updates
+      with optimistic version, and a reconciler that polls PSP status for PENDING attempts older than 2 minutes.
+      Duplicate webhook deliveries became harmless because the handler does `UPDATE ... WHERE status='PAYMENT_PENDING'`
+      and records processed event IDs.
+    practicalExample: |
+      Ask for code: an enum + transition map, a guarded transition method, and the idempotent create/charge flow.
+      Draw the timeline: insert order + idempotency row -> call PSP outside tx -> apply result via conditional
+      transition -> emit outbox event -> reconciler. Explicitly show what happens if the process dies after the PSP
+      call but before the DB update (attempt stays PENDING; reconciliation resolves it).
+    codeExample: |
+      public enum PaymentState { CREATED, PAYMENT_PENDING, AUTHORIZED, CAPTURE_PENDING, CAPTURED,
+                                 FAILED, CANCELLED, REFUNDED }
+
+      private static final Map<PaymentState, Set<PaymentState>> ALLOWED = Map.of(
+          CREATED, Set.of(PAYMENT_PENDING, CANCELLED),
+          PAYMENT_PENDING, Set.of(AUTHORIZED, FAILED, CANCELLED),
+          AUTHORIZED, Set.of(CAPTURE_PENDING, REFUNDED, CANCELLED),
+          CAPTURE_PENDING, Set.of(CAPTURED, FAILED),
+          CAPTURED, Set.of(REFUNDED),
+          FAILED, Set.of(), CANCELLED, Set.of(), REFUNDED, Set.of());
+
+      public boolean transition(long orderId, PaymentState from, PaymentState to, int version) {
+          if (!ALLOWED.get(from).contains(to)) throw new IllegalTransition(from, to);
+          int rows = jdbc.update("""
+              UPDATE payments SET status = ?, version = version + 1, updated_at = now()
+              WHERE id = ? AND status = ? AND version = ?""",
+              to.name(), orderId, from.name(), version);
+          return rows == 1; // false => concurrent transition; caller reloads and decides idempotently
+      }
+
+      -- Idempotent request guard (same DB as order)
+      CREATE TABLE payment_requests (
+        merchant_id    BIGINT NOT NULL,
+        idem_key       TEXT NOT NULL,
+        request_hash   TEXT NOT NULL,
+        order_id       BIGINT,
+        response_status TEXT NOT NULL DEFAULT 'IN_PROGRESS',
+        response_body  JSONB,
+        PRIMARY KEY (merchant_id, idem_key)
+      );
+      -- Attempts link local state to PSP idempotency key; written before the network call
+      CREATE TABLE psp_attempts (
+        id BIGSERIAL PRIMARY KEY,
+        payment_id BIGINT NOT NULL REFERENCES payments(id),
+        psp_key TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL,              -- PENDING | SUCCEEDED | FAILED | UNKNOWN
+        psp_charge_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    commonMistakes: |
+      Calling the PSP inside a @Transactional DB method and holding locks across a slow network call; storing money
+      as double; status strings mutated without guarded updates (lost updates); retrying a timeout with a fresh
+      request/charge ID; treating webhook and sync response as mutually exclusive; marking FAILED on timeout
+      (unknown != failed); no reconciliation for stuck PENDING; putting idempotency store in Redis only (eviction
+      loses the guarantee); updating order status from both payment and webhook paths without conditional checks.
+    interviewerExpectations: |
+      Explicit states and legal transitions, guarded/optimistic (or carefully scoped pessimistic) locking, idempotency
+      enforced by a unique constraint and carried to the PSP, separation of DB transaction from network call, unknown
+      outcome handling with retries/reconciliation, outbox events, and awareness of money/deadlock details.
+    followUps:
+      - prompt: |
+          Where do you put the row lock, and why not just use SELECT ... FOR UPDATE for the whole payment?
+        answer: |
+          FOR UPDATE is reasonable for a short local critical section, but holding it while calling the PSP ties
+          up a DB connection and blocks webhook/other operations, and connection pool exhaustion becomes an outage.
+          Prefer optimistic version-guarded UPDATEs for state transitions; use short pessimistic locks only for
+          local invariants (e.g., reserving a promo balance) with consistent ordering and lock_timeout. The external
+          call happens outside the transaction, with attempt state persisted before and reconciled after.
+      - prompt: |
+          A PSP webhook arrives before the synchronous HTTP response. What happens?
+        answer: |
+          Both are valid triggers to move PAYMENT_PENDING -> AUTHORIZED/CAPTURED. The first guarded UPDATE succeeds
+          and increments version; the second sees rows=0, reloads, and treats it as a duplicate/no-op. The webhook
+          handler must deduplicate on provider event ID as well. Outbox event is written by whichever transition
+          won, so exactly one PaymentAuthorized is published.
+      - prompt: |
+          How do you detect and fix a payment stuck in PAYMENT_PENDING for an hour?
+        answer: |
+          The reconciler selects PENDING attempts older than a threshold (e.g., 2 minutes) and queries the PSP by our
+          idempotency key/charge ID. If the PSP has a charge, transition to AUTHORIZED/CAPTURED; if not, retry with
+          the same key or mark FAILED after a defined TTL. Alert if the PENDING count or age exceeds SLO, and expose
+          it on an ops dashboard. All fixes go through the same guarded transitions and emit outbox events.
+    references:
+      - title: "AWS Builders' Library: Making retries safe with idempotent APIs"
+        url: https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/
+      - title: "Stripe API: Idempotent requests"
+        url: https://docs.stripe.com/api/idempotent_requests
+    related:
+      - cap-pacelc-consistency-idempotency
+      - saga-outbox-reliable-messaging
+      - optimistic-vs-pessimistic-locking
+      - postgres-deadlocks-locks
+
+  - slug: data-storage-selection-sql-nosql-search
+    topic: data-storage-design
+    title: "How do you choose between PostgreSQL, a NoSQL store and a search engine? Reason from access patterns, not hype."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    tags: [database, sql, nosql, elasticsearch, access-patterns]
+    quick: |
+      Enumerate access patterns first: point lookup by key, range queries, joins, full-text/facets, transactions,
+      write rate, item size, consistency and retention. PostgreSQL is the default when you need transactions, joins
+      and flexible queries at moderate scale. A NoSQL key-value/document store fits known key-based access at high
+      scale and single-partition transactions, at the cost of denormalization and limited ad-hoc queries. A search
+      engine is a derived read model for text/relevance/facets—never the source of truth. Polyglot persistence is
+      synced by outbox/CDC, not dual writes.
+    detailed: |
+      Use a decision matrix, not brand loyalty. PostgreSQL: ACID, foreign keys, rich SQL, partial/expression/GIN
+      indexes, JSONB for semi-structured fields, strong ecosystem. Vertical scaling is large (hundreds of GB to a few
+      TB per node; tens of thousands of simple point reads/sec on good hardware, less with writes/joins), and Citus
+      or partitioning extends it; watch connection counts, vacuum, and single-leader write ceiling. Choose it for
+      orders/payments, users/auth, inventory, anything where invariants and joins matter and access patterns may
+      evolve.
+      NoSQL (DynamoDB, Cassandra, Redis as KV): design the table around queries; single-partition access is fast and
+      predictable, scaling is horizontal. DynamoDB: item <= 400KB, partition throughput ~3,000 RCU / 1,000 WCU
+      (with adaptive capacity and on-demand mode), strong or eventual reads, LSIs/GSIs; hot partitions are the
+      failure mode. Cassandra: partition key + clustering columns, avoid unbounded partitions (keep under ~100MB /
+      ~100k rows), tunable quorum (R+W>N), no joins, tombstones and compaction to operate. Pick when access patterns
+      are stable, write volume is high, and per-key isolation/elastic scale matter more than ad-hoc queries.
+      Search (OpenSearch/Elasticsearch): inverted index for text, relevance scoring, fuzzy search, facets,
+      aggregations. Near-real-time (refresh interval ~1s), not transactional, not strongly consistent, memory-hungry.
+      Use as a read model for product search, logs, or admin search; keep the source of truth in Postgres and sync
+      via Debezium/CDC or transactional outbox + idempotent consumer. Index mappings and reindexing/blue-green index
+      swaps are part of the design.
+      Combined example: product catalog source of truth in PostgreSQL; search index in OpenSearch via CDC; feed or
+      session data in Redis; event/history in a Kafka-backed store or S3. Guardrails: one writer per store, outbox
+      or CDC with replay, versioned events so rebuilds work, lag monitoring, and a documented staleness budget.
+      Failure modes: dual writes where DB commit succeeds but search index write fails (or vice versa); treating
+      search as authoritative and losing writes it hasn't indexed; unbounded partitions/hot keys in NoSQL; using
+      Postgres as a queue or analytics warehouse; schema changes without index rebuild strategy.
+    realWorld: |
+      An e-commerce team put product listings in Elasticsearch as the primary store and added a second write to
+      Postgres for checkout. The two drifted; out-of-stock products still appeared in search for hours. They made
+      Postgres the source of truth, published product events through an outbox, and rebuilt OpenSearch as a
+      disposable read model with versioned documents. Checkout correctness improved and the search index could be
+      rebuilt from scratch after mapping changes.
+    practicalExample: |
+      For an interview prompt like "product catalog + search + inventory", reason table-first: queries per screen,
+      which need transactions, which tolerate staleness. Then propose Postgres (catalog/inventory) + OpenSearch
+      (search read model) + Redis (hot cache), with CDC/outbox and lag alerting. State what you would not put in
+      search and why.
+    codeExample: |
+      -- PostgreSQL source of truth with indexes shaped by access patterns
+      CREATE TABLE products (
+        id          BIGINT PRIMARY KEY,
+        sku         TEXT NOT NULL UNIQUE,
+        category_id BIGINT NOT NULL,
+        name        TEXT NOT NULL,
+        price_cents BIGINT NOT NULL,
+        attrs       JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX products_category_price ON products(category_id, price_cents) WHERE price_cents >= 0;
+
+      -- DynamoDB single-table style: PK/SK chosen from queries, not entities
+      -- PK = "PRODUCT#<id>", SK = "META"            -> product detail
+      -- GSI1PK = "CATEGORY#<cat>", GSI1SK = "PRICE#<price>#<id>" -> category listing sorted by price
+
+      -- Sync Postgres -> OpenSearch via outbox + CDC consumer (no dual write in app code)
+      CREATE TABLE outbox (
+        id BIGSERIAL PRIMARY KEY,
+        aggregate_id BIGINT NOT NULL,
+        event_type TEXT NOT NULL,
+        payload JSONB NOT NULL,
+        published_at TIMESTAMPTZ
+      );
+    commonMistakes: |
+      Starting with "we'll use microservices with Mongo, Elasticsearch and Kafka" before listing queries; using
+      search as source of truth; dual-writing to DB and index in application code; ignoring partition/key design in
+      NoSQL and discovering hot partitions in production; treating DynamoDB/Cassandra like a relational DB and
+      adding scans/joins; using a relational DB for full-text at scale without a real search requirement; forgetting
+      index rebuild and schema migration operations.
+    interviewerExpectations: |
+      You derive the choice from access patterns, consistency and scale numbers; describe limitations and failure
+      modes of each store; separate source of truth from derived read models; explain sync via outbox/CDC with
+      idempotency and replay; and give a concrete schema/key/index for the main query. Mention operational cost and
+      team familiarity as real factors.
+    followUps:
+      - prompt: |
+          When would you reject Elasticsearch even though the product needs search?
+        answer: |
+          If the requirement is simple prefix/exact/filter queries on a moderate dataset, PostgreSQL trigram/GIN or
+          tsvector indexes avoid another stateful cluster, mapping changes and sync lag. Choose ES when relevance,
+          facets, typo tolerance, language analyzers, or high-volume log/aggregation queries are core. Even then it
+          is a derived index, not the system of record.
+      - prompt: |
+          How do you handle a NoSQL hot partition?
+        answer: |
+          Change the key to spread writes (composite key with a random/tenant bucket suffix) and aggregate reads
+          across buckets; add write sharding for celebrity keys; use DynamoDB adaptive capacity/on-demand or
+          Cassandra vnodes with more nodes; cache reads; and rate-limit per key. If one tenant is huge, isolate it on
+          its own partition/table. Measure per-partition metrics, not just table averages.
+      - prompt: |
+          What consistency guarantee do you give for search results after a product update?
+        answer: |
+          Eventual with an explicit staleness budget: outbox commit -> CDC -> index update typically sub-second to a
+          few seconds. We show the DB state on product detail/checkout (authoritative), and search results may lag.
+          For urgent unpublish/out-of-stock, we can write a tombstone/update synchronously with retry, or hide the
+          item at render/checkout by validating against the DB. Monitor index lag and alert.
+    references:
+      - title: "PostgreSQL Documentation"
+        url: https://www.postgresql.org/docs/current/
+      - title: "AWS: DynamoDB best practices for designing and architecting"
+        url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/best-practices.html
+    related:
+      - sharding-hot-keys-resharding
+      - explain-analyze-slow-query
+      - composite-index-column-order
+      - rds-vs-dynamodb-tradeoffs
+  - slug: sharding-hot-keys-resharding
+    topic: data-storage-design
+    subtopic: sharding-partitioning
+    title: "You need to scale a multi-tenant table past one PostgreSQL node. How do you shard, handle hot keys and reshard safely?"
+    difficulty: EXPERT
+    experienceLevel: ARCHITECT
+    questionType: ARCHITECTURE
+    tags: [sharding, partitioning, hot-keys, resharding, multi-tenant]
+    quick: |
+      Choose the shard key from the dominant access pattern so most queries touch one shard and data is evenly
+      spread: tenant_id hash for many small tenants, composite/bucketed keys for huge tenants, directory routing for
+      B2B contracts. Avoid monotonic timestamps or celebrity keys. Plan resharding before you need it: consistent
+      hashing or a shard map, logical replication/CDC to new shards, throttled backfill, shadow reads, cutover behind
+      a flag, and rollback. Hot keys get salted/split, cached, coalesced and rate-limited.
+    detailed: |
+      Requirements: e.g., 5TB orders table, 20k writes/sec peak, 80k reads/sec, 50k tenants, one tenant is 30% of
+      traffic, queries are 95% by tenant_id + date range and 5% cross-tenant admin reports. Hash(tenant_id) gives
+      even shards for small tenants but puts the giant tenant on one shard (hot). Options: (a) composite key
+      (tenant_id, bucket = hash(order_id) % 16) spreads one tenant across 16 shards but makes tenant-wide range
+      queries scatter-gather; (b) isolate large tenants on dedicated shards via directory routing; (c) split the
+      giant tenant by time (monthly partitions/shards) because its queries are date-bounded. Choose per access
+      pattern and document the scatter-gather cost.
+      Strategies: hash sharding (even, no range scans, resharding changes modulo unless consistent hashing or shard
+      map); range sharding (good for time/tenant ranges, risk of hot tail on monotonic inserts; split on size);
+      directory lookup (flexible, lookup service is critical path and must be cached with fail-static); consistent
+      hashing with 100-256 virtual nodes per physical shard to reduce movement on membership change. Global unique
+      IDs: UUIDv7/Snowflake/sequence-with-shard-prefix so IDs don't need a central DB; keep time-ordered IDs to avoid
+      random B-tree insert bloat and index fragmentation.
+      Application concerns: avoid cross-shard transactions—use sagas/outbox, or keep related aggregates (order +
+      lines) on the same shard by sharding on order_id/tenant_id. Cross-shard joins become API composition or a
+      derived read model (search/warehouse) via CDC. Connection pools multiply per shard—use a pool per shard and
+      cap total connections, or PgBouncer/Citus. Distributed queries need timeouts and partial-failure handling;
+      pagination across shards uses per-shard cursors and merge, not OFFSET.
+      Hot keys: salting (`key#0..15`), splitting a hot tenant/partition, per-key rate limits, request coalescing,
+      local+Redis caching, batching writes, and queueing per key. For time-series/append-heavy tables, time-based
+      partitions plus hash of tenant avoid the newest-partition write hotspot; drop/archive old partitions instead
+      of mass DELETE (avoids bloat/vacuum storms).
+      Resharding safely: (1) add new shards and a versioned routing map; (2) enable logical replication or
+      Debezium CDC from old shard to new; (3) backfill historical rows in throttled batches (e.g., 1-5k rows,
+      checkpointed, off-peak, monitoring replication lag and DB CPU); (4) verify counts/checksums; (5) dual-write
+      to old+new with idempotent writes, or switch reads in shadow mode to compare; (6) cut writes/reads per shard
+      key range behind a feature flag, with a short pause or transactional fence; (7) monitor errors and roll back
+      routing if needed; (8) decommission old only after a soak period. Test the procedure on a staging snapshot and
+      time it; define who can abort.
+    realWorld: |
+      A SaaS orders table reached 4TB and a single enterprise tenant caused 40% of load on one shard. The team
+      moved to a directory-routed design: small tenants hashed across 16 shards, three large tenants isolated on
+      dedicated shards, and order ranges partitioned monthly. Resharding used Debezium into new shards, throttled
+      backfill, shadow reads for a week, then per-tenant routing cutover; no downtime and no lost orders.
+    practicalExample: |
+      Show the shard map, routing function and one hot-tenant mitigation, then narrate the reshard runbook with
+      metrics gates (replication lag < 1s, backfill rate cap, error rate < 0.1%) and a rollback trigger. Interviewers
+      want to hear "how do you know it's safe to cut over?" and "what breaks if routing is stale?"
+    codeExample: |
+      // App-side routing with a versioned shard map (cached, fail-static)
+      record ShardRoute(int shardId, String dsn, int version) {}
+
+      int shardFor(long tenantId, ShardMap map) {
+          // Large tenants are pinned by directory; the rest hash across the logical shard count
+          Integer pinned = map.pinnedShard(tenantId);
+          if (pinned != null) return pinned;
+          int logical = Math.floorMod(Long.hashCode(tenantId), map.logicalShardCount());
+          return map.physicalShard(logical); // consistent-hash ring or lookup table
+      }
+
+      -- Time partitioning + per-tenant hash bucket for a huge append-heavy table
+      CREATE TABLE orders (
+        tenant_id BIGINT NOT NULL,
+        bucket    SMALLINT NOT NULL,
+        order_id  BIGINT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        payload   JSONB,
+        PRIMARY KEY (tenant_id, bucket, order_id)
+      ) PARTITION BY RANGE (created_at);
+
+      -- Manual VACUUM is not needed when old time partitions are DETACHed/DROPped
+      ALTER TABLE orders DETACH PARTITION orders_2026_01;
+    commonMistakes: |
+      Sharding by `id % N` and discovering every node remaps on scale-out; choosing tenant_id for a table with
+      many giant tenants and no bucketing/isolation plan; ignoring cross-shard query costs and OFFSET pagination;
+      starting resharding without a backfill checkpoint/verification or rollback; forgetting ID generation and
+      connection-pool multiplication; mass DELETEs on huge tables causing bloat and replication lag; letting the
+      routing map become a single point of failure without caching/fail-static.
+    interviewerExpectations: |
+      You tie the shard key to real queries, handle the giant-tenant edge case explicitly, know the trade-off
+      between hash/range/directory, describe distributed ID and transaction consequences, and give a staged,
+      measurable, reversible resharding plan rather than "just use Citus". Mention operations (backfill load,
+      replication lag, cutover gates).
+    followUps:
+      - prompt: |
+          How would you split one tenant that is too big for a single shard without breaking tenant-wide queries?
+        answer: |
+          Bucket within the tenant: shard key (tenant_id, hash(order_id) % B) or (tenant_id, month) if queries are
+          time-bounded. Tenant-wide queries scatter-gather across B shards in parallel with a merge step; for list
+          screens, a derived read model/index (OpenSearch or a read replica) can serve the merged view. Keep the
+          bucket count small and fixed so routing remains stable.
+      - prompt: |
+          What goes wrong if a shard mapping change is picked up by half the pods?
+        answer: |
+          Requests for the same key can hit old and new shards simultaneously, causing stale reads, duplicate
+          inserts, or missing rows. Use a versioned shard map, dual-write during transition, and idempotent writes
+          keyed by aggregate ID. Cut over with monotonic map versions pushed via config/DB with a short cache TTL and
+          a read barrier/fence; if writes during transition can conflict, pause that key range briefly or route by
+          old map until all pods acknowledge the new version.
+      - prompt: |
+          Why prefer UUIDv7 or Snowflake over random UUIDv4 for sharded tables?
+        answer: |
+          UUIDv4 is random, causing random B-tree page writes and index bloat; UUIDv7/Snowflake is time-ordered,
+          keeping inserts in the right edge of indexes and improving cache locality. They also generate globally
+          unique IDs without a central sequence, which matters when shards are independent. Ensure clock skew
+          handling (worker IDs, sequence bits) or use a per-shard prefix.
+    references:
+      - title: "PostgreSQL: Table Partitioning"
+        url: https://www.postgresql.org/docs/current/ddl-partitioning.html
+      - title: "Citus Data: Sharding concepts and tenant isolation"
+        url: https://docs.citusdata.com/en/stable/get_started/concepts.html
+    related:
+      - data-storage-selection-sql-nosql-search
+      - url-shortener-rate-limiter-design
+      - zero-downtime-db-migrations-pipeline
+      - kafka-partitions-ordering
+
+  - slug: caching-strategy-design
+    topic: data-storage-design
+    title: "Design the caching layer for a read-heavy product catalog: patterns, TTLs, invalidation, stampede and consistency."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    tags: [caching, redis, cache-aside, invalidation, stampede]
+    quick: |
+      Clarify read/write ratio, staleness tolerance and hot-set size. Use cache-aside for reads (DB is source of
+      truth), TTL + jitter, explicit invalidation after commit, negative caching, and stampede protection
+      (single-flight/SET NX lock, probabilistic early refresh). Layer a small Caffeine L1 with short TTL over Redis
+      L2 only if you can tolerate or invalidate its staleness. Watch hit ratio, evictions, memory and latency, and
+      decide fail-open vs fail-closed.
+    detailed: |
+      Requirements example: catalog 10M products, 100k peak QPS, read:write 100:1, p99 <100ms, DB supports ~5k
+      QPS, updates must be visible within 30s and immediately for the writer (read-your-writes). Cache is not
+      optional—DB is 20x oversubscribed.
+      Pattern: cache-aside (lazy load): read cache; miss -> scalable stampede guard -> read DB -> populate cache
+      with TTL + jitter. Writes: update DB transaction, then invalidate/delete cache after commit (write-through
+      or write-behind adds complexity and risks losing writes on crash; use only with clear need, e.g., counters in
+      Redis with persistence/rebuild from DB). Why delete rather than update? Updates race with concurrent reads
+      that may write stale values back; delete after commit plus next read refills, or use versioned keys
+      (product:{id}:v{version}) so stale writes go to an abandoned key. To reduce read-after-delete race, use
+      "delete after commit" plus a delayed second delete (e.g., 500ms) or binlog/CDC-driven invalidation; versioned
+      keys are cleaner.
+      TTLs: Redis L2 TTL 10 min + random jitter 0-60s to avoid synchronized expiry; negative cache for missing IDs
+      30-60s; L1 Caffeine maxSize 10k, expireAfterWrite 30-60s (per-pod, so invalidation via pub/sub or accept
+      staleness). TTL is a safety net, not the primary invalidation mechanism for user-visible changes.
+      Stampede/avalanche/penetration: hot key expiry at 5k QPS -> all miss and hit DB. Mitigate with per-key
+      single-flight (Caffeine loading cache or local lock), distributed lock SET key:lock NX PX 5000 with a timeout
+      so one worker rebuilds while others return stale value or retry after 50ms; stale-while-revalidate for
+      non-critical data; probabilistic early expiration (XFetch) so one request refreshes before expiry; request
+      coalescing at the edge. Penetration: negative caching + Bloom filter + input validation. Avalanche: jittered
+      TTLs, circuit breakers on DB, pre-warming after deploy/restart, multi-key rebuild batching.
+      Sizing and ops: 10M products x ~2KB serialized ≈ 20GB; Redis cluster 3 primaries x 16GB with maxmemory 75%
+      (~36GB usable) and allkeys-lru or volatile-lru; monitor used_memory, evicted_keys, hit rate (target >95%),
+      p99 Redis latency, connection count, hot-key metrics (Redis 7 `redis-cli --hotkeys` requires LFU, or app
+      instrumentation). Use connection pooling (Lettuce shared connection is thread-safe), timeouts (e.g., 20-50ms
+      command timeout), and a circuit breaker; on Redis outage, fall back to DB with concurrency limits, or serve
+      stale local L1. Avoid caching in DB transaction (locks/cache inconsistent on rollback) and don't cache huge
+      result sets/pages that thrash memory.
+      Consistency: cache is eventually consistent; document staleness budget. For read-your-writes, update DB ->
+      delete cache -> return new value and bypass/patch cache for the writer's session; if using replicas, route
+      writer's reads to primary or carry LSN. Events via transactional outbox -> consumer deletes cache keys across
+      regions; duplicates are harmless (idempotent delete), ordering resolved with version keys.
+    realWorld: |
+      A product page cache used a 10-minute TTL and deleted after update, but a popular sale item with 8k QPS hit
+      the DB hard every 10 minutes (stampede), and a price update was overwritten by an in-flight stale read.
+      Versioned cache keys (`product:123:v42`), jittered TTLs, single-flight loading and a CDC-based invalidation
+      consumer fixed both; L1 TTL was cut to 30s with pub/sub invalidation for price changes.
+    practicalExample: |
+      Present the key schema, cache-aside read path with single-flight, write path with post-commit delete, TTLs
+      and jitter, Redis sizing, failure mode table (Redis down, hot key, avalanche, penetration, stale write) and
+      the metrics/alerts you would add. Mention what happens during deploy cold cache.
+    codeExample: |
+      // Two-level read path with per-key single-flight in L1
+      public Product get(long id) {
+          String key = "product:" + id;
+          return l1.get(key, k -> {
+              String cached = redis.get(k);
+              if (cached != null) return decode(cached);
+              return singleFlight.run(k, () -> {
+                  String again = redis.get(k);           // double-check after winning the lock
+                  if (again != null) return decode(again);
+                  Product p = db.findProduct(id);
+                  if (p == null) {
+                      redis.setex(k, 45, "NULL");        // negative cache, short TTL
+                  } else {
+                      redis.setex(k, 600 + ThreadLocalRandom.current().nextInt(60), encode(p));
+                  }
+                  return p;
+              });
+          });
+      }
+      // Write path: commit first, then invalidate (or bump version)
+      @Transactional
+      public void update(Product p) { db.update(p); }
+      public void afterCommit(Product p) {
+          redis.del("product:" + p.id());
+          cacheInvalidationPublisher.publish(p.id(), p.version()); // other pods clear L1
+      }
+      // Redis stampede lock: SET product:123:lock <token> NX PX 5000
+      // Config: maxmemory 75%, maxmemory-policy allkeys-lru (only if every key is safe to evict), 20-50ms command timeout
+    commonMistakes: |
+      Setting identical TTLs on all keys (avalanche); no jitter; cache stampede with no single-flight; updating
+      cache before DB commit or inside a transaction; caching without a size/TTL bound (OOM/evictions); using Redis
+      as source of truth without persistence/rebuild plan; ignoring negative caching; local L1 without any
+      invalidation and a long TTL; one Redis connection per request instead of a shared thread-safe client; no
+      timeout/fallback when Redis is slow; adding userId/sessionId to metric labels and blowing up cardinality.
+    interviewerExpectations: |
+      Clear source-of-truth statement, chosen pattern justified by read/write ratio, concrete TTL/jitter and
+      invalidation flow tied to commit/CDC, stampede/penetration/avalanche handling, memory sizing, consistency
+      semantics (read-your-writes) and failure behavior when cache is unavailable. Mention metrics and operational
+      tuning (eviction policy, hot keys, cold-start warmup).
+    followUps:
+      - prompt: |
+          Delete or update the cache on write? Why?
+        answer: |
+          Usually delete after the DB commit. Updating the cache is racy: a read that missed before your write can
+          write an older value after your update. Deleting lets the next read populate from the DB, and a delayed
+          second delete or CDC invalidation handles the race where an in-flight read refills stale data. If you can
+          version keys/values, conditional updates (compare version) work too.
+      - prompt: |
+          Redis is up but p99 Redis command latency rises to 200ms. What do you do?
+        answer: |
+          Your 20-50ms command timeout and circuit breaker should trip, falling back to local in-memory cache/DB
+          with bounded concurrency and load shedding, so the app doesn't hang on Redis. Investigate hot keys/slow
+          commands (`SLOWLOG`, `LATENCY`, `--hotkeys`, big keys `--bigkeys`), network/CPU on the Redis node, and
+          connection pool saturation; scale out or split the hot key. Never let cache latency extend request latency
+          unboundedly.
+      - prompt: |
+          How do you warm a cold cache after a deploy or Redis restart without killing the DB?
+        answer: |
+          Pre-warm top-N hot keys from analytics (e.g., top 100k products) in batches, enable single-flight and
+          per-key locks, rate-limit cache-miss DB reads via semaphore/queue, serve stale L1 where safe, and scale DB
+          read replicas or temporarily shed non-critical traffic. Monitor DB QPS and cache hit ratio; alert on a
+          sudden drop in hit rate. Accept a gradual warmup and make the SLO explicit.
+    references:
+      - title: "Redis: Client-side caching and patterns"
+        url: https://redis.io/docs/latest/develop/use/client-side-caching/
+      - title: "AWS Builders' Library: Caching challenges and strategies"
+        url: https://aws.amazon.com/builders-library/caching-challenges-and-strategies/
+    related:
+      - cache-aside-stampede
+      - cache-invalidation-consistency
+      - redis-eviction-persistence
+      - url-shortener-rate-limiter-design
+
+  - slug: saga-outbox-reliable-messaging
+    topic: messaging-resilience-design
+    title: "Design an order-to-payment-to-inventory workflow with an outbox and saga: how do you guarantee eventual completion?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    tags: [saga, outbox, kafka, eventual-consistency, idempotency]
+    quick: |
+      Never dual-write DB + Kafka. In one local transaction write the order state and an outbox row; a relay
+      (Debezium CDC or poller with SKIP LOCKED) publishes to Kafka. Each consumer is idempotent (dedupe on event ID
+      or business key). Orchestrate the saga with explicit states and timeouts; failures trigger compensating
+      actions (refund, release inventory), and a reconciler retries or resolves stuck steps. Delivery is
+      at-least-once; business effects are effectively once.
+    detailed: |
+      Requirement: order placement must reserve inventory, authorize payment, and confirm—across three services—
+      with 99.9% completion or clean compensation within 60s, under at-least-once messaging and service restarts.
+      Outbox: table outbox(id, aggregate_id, aggregate_type, event_type, payload, occurred_at, published_at,
+      attempts). Business transaction inserts order + outbox row atomically (`INSERT ... RETURNING`); no Kafka in
+      the transaction. Relay options: Debezium logical decoding for low latency and no polling load, or a poller
+      `SELECT ... WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` -> Kafka publish ->
+      mark published. At-least-once means duplicates possible (relay crash between publish and mark); consumers
+      dedupe. Ordering per aggregate: Kafka key = orderId, single producer per outbox? Multiple relay instances can
+      reorder events for the same order if they process in parallel; use partitioning by aggregate_id and either
+      single-flight per key or version checks on consumers; or rely on aggregate version to reject out-of-order
+      stale events.
+      Idempotent consumer: processed_events(event_id PK, consumer_group) inserted in the same DB transaction as the
+      business effect; on conflict, skip. Or natural idempotency (`UPDATE ... WHERE status = expected`) plus unique
+      constraint. Commit Kafka offset only after DB commit (at-least-once); Kafka transactions only help for
+      Kafka->Kafka, not DB+Kafka atomically.
+      Saga: orchestration state machine (OrderSaga) is easier to reason about than choreography for payments.
+      States: CREATED -> INVENTORY_RESERVING -> PAYMENT_AUTHORIZING -> CONFIRMING -> COMPLETED, with COMPENSATING ->
+      CANCELLED/REFUNDED. Each step is a command with timeout (e.g., 10s) and retry with exponential backoff +
+      jitter (max 3-5 attempts); after exhaustion trigger compensation. Semantic lock: reservation holds inventory
+      with expiry; payment authorization holds funds; confirm captures both. Compensations must be idempotent and
+      retryable too; refund/void may be asynchronous. Avoid "distributed transaction" 2PC across services—latency
+      and availability problems; keep the saga state durable and drive it from events/outbox.
+      Failure modes: outbox relay lags (Kafka down) -> outbox grows, alert on age/count; poison event -> DLQ with
+      original headers and replay tool; stuck saga -> reconciliation job scans states older than N minutes and
+      queries payment/inventory; duplicate commands -> idempotency keys; out-of-order events -> version check;
+      compensation fails -> manual ops queue with alert; lost Kafka event (rare, retention) -> outbox replay by
+      re-publishing unacknowledged rows or rebuilding from source of truth.
+      Observability: correlation_id/order_id in every message, saga state table with age metrics, per-step
+      success/latency, outbox lag, consumer lag, DLQ depth, dashboards and runbook. Test with chaos: kill relay
+      after publish, duplicate messages, delay inventory, expire holds.
+    realWorld: |
+      Orders service wrote to Postgres and published to Kafka in the request handler. During a broker outage the
+      DB commit succeeded but publish failed for ~12 minutes, leaving paid orders with no inventory reservation.
+      Moving to transactional outbox + Debezium and an orchestrated saga with reconciliation removed the gap;
+      compensating refunds handled the few orders where inventory ran out. Duplicate events from replay are
+      ignored by the processed_events table.
+    practicalExample: |
+      Whiteboard the happy path and three failure paths: (1) Kafka down when order commits, (2) payment service
+      times out after authorizing, (3) inventory reservation succeeds then payment declines. Show where each
+      compensation runs, what state is persisted before external calls, and what the reconciler looks for.
+    codeExample: |
+      -- Atomic business write + event; relay marks published with SKIP LOCKED
+      BEGIN;
+      INSERT INTO orders (id, customer_id, status, total_cents, version)
+      VALUES (42, 7, 'CREATED', 2599, 0);
+      INSERT INTO outbox (aggregate_id, aggregate_type, event_type, payload)
+      VALUES (42, 'ORDER', 'OrderCreated', '{"orderId":42,"items":[...]}');
+      COMMIT;
+
+      SELECT id, event_type, payload FROM outbox
+      WHERE published_at IS NULL
+      ORDER BY id
+      LIMIT 500
+      FOR UPDATE SKIP LOCKED;
+      -- publish to Kafka keyed by aggregate_id, then UPDATE outbox SET published_at = now() WHERE id = ANY($1);
+
+      -- Idempotent consumer: effect + dedupe in one transaction
+      INSERT INTO processed_events (consumer, event_id)
+      VALUES ('inventory-service', 'evt-9f2c')
+      ON CONFLICT DO NOTHING;
+      -- 0 rows => already handled, ack and skip
+      UPDATE inventory SET reserved = reserved + 1
+      WHERE sku = 'SKU-1' AND available >= 1 AND order_id IS DISTINCT FROM 42;
+    commonMistakes: |
+      Publishing to Kafka inside the DB transaction or after commit without an outbox (dual-write gap); assuming
+      exactly-once end-to-end when only Kafka transactions exist; non-idempotent consumers; committing offsets
+      before the DB commit (data loss) or after async processing without tracking; unbounded retries without
+      backoff/timeout; no compensation or reconciler for stuck intermediate states; ordering assumptions across
+      keys; outbox table never cleaned up; no DLQ/replay path; ignoring outbox relay lag monitoring.
+    interviewerExpectations: |
+      Transactional outbox with relay mechanics; at-least-once and idempotency handled in the same DB transaction;
+      explicit saga states, timeouts, retries with jitter and compensating actions; handling of out-of-order and
+      duplicate events; reconciliation and observability of stuck sagas; clear statement of consistency window and
+      what is not guaranteed. Also compare orchestration vs choreography and 2PC trade-offs.
+    followUps:
+      - prompt: |
+          Why not just use XA/2PC across the order, inventory and payment databases?
+        answer: |
+          XA holds locks/prepared transactions across the network; coordinator or participant failures block or
+          leave in-doubt transactions, throughput suffers, and many modern stores/managed services don't support
+          it well. Sagas trade immediate atomicity for eventual consistency with explicit compensations and
+          idempotency, which fits long-running business workflows. 2PC can be acceptable inside one tightly coupled
+          system with short transactions, not across microservices.
+      - prompt: |
+          How do you prevent two relays from publishing the same outbox event or publishing out of order?
+        answer: |
+          With FOR UPDATE SKIP LOCKED each batch row is locked by one relay, so duplicate publish only happens if
+          the relay crashes after publish before marking (at-least-once). That's fine because consumers dedupe by
+          event ID. Out-of-order for the same aggregate is mitigated by Kafka partition key = aggregate_id with a
+          single producer ordering, or by concurrency control per aggregate (only one relay handles an aggregate at
+          a time) and consumer-side aggregate version checks; CDC solutions also preserve WAL commit order per
+          partition.
+      - prompt: |
+          An order is stuck in PAYMENT_AUTHORIZING for 30 minutes. What does the system do?
+        answer: |
+          A reconciler scans saga states with updated_at older than a threshold and asks the payment service for
+          the current status using the saga/step idempotency key. If authorized, it advances to CONFIRMING; if not
+          found, it retries the command with the same key (safe) up to a limit; if still unresolved, it triggers
+          compensation and raises an alert/ops task. The key is never guessing the outcome or charging again with a
+          new key.
+    references:
+      - title: "microservices.io: Pattern: Saga"
+        url: https://microservices.io/patterns/data/saga.html
+      - title: "microservices.io: Pattern: Transactional outbox"
+        url: https://microservices.io/patterns/data/transactional-outbox.html
+    related:
+      - lld-payment-state-machine-idempotency
+      - cap-pacelc-consistency-idempotency
+      - saga-pattern-outbox
+      - kafka-delivery-semantics-exactly-once
+  - slug: api-gateway-multi-region-failover
+    topic: messaging-resilience-design
+    title: "Design the edge: API gateway, load balancing and active-active multi-region failover with clear RTO/RPO."
+    difficulty: EXPERT
+    experienceLevel: ARCHITECT
+    questionType: ARCHITECTURE
+    tags: [api-gateway, load-balancing, multi-region, failover, disaster-recovery]
+    quick: |
+      Start from RTO/RPO, data residency and budget. Edge: GeoDNS/Anycast -> regional L7 gateway (ALB/Envoy/
+      Kong/Spring Cloud Gateway) for TLS, auth/JWT, routing, rate limits, timeouts, size limits and circuit
+      breaking. Keep services stateless behind the LB, with health checks and outlier ejection. Failover is DNS/
+      health-check (30-60s TTL) or global accelerator; data is the hard part: active-passive async replication has
+      seconds of RPO, while active-active needs a conflict strategy or single-writer per key (home region).
+    detailed: |
+      Clarify: RTO 15 minutes and RPO 1 minute for a commerce API, 99.99% availability, EU data stays in EU, two
+      regions. Active-passive (warm standby) is simplest: primary serves writes, async replica is seconds behind
+      (Aurora Global Database RPO ~1s, RTO ~1min; Postgres streaming async typically sub-second lag, RPO > 0 on
+      region loss). On primary failure, promote replica and switch DNS/edge; guard against split brain with a
+      quorum/leader lock (e.g., consensus-based failover or managed service) and fence old primary. Capacity:
+      standby must run at N+1 or be able to scale quickly; provision each active region for ~60-70% to absorb
+      failover surge, otherwise the surviving region collapses under doubled traffic. Test the failover with game
+      days and measure actual detection + switch time (DNS caching can exceed TTL across resolvers/mobiles).
+      Active-active requires data ownership: either partition users/tenants by home region with global routing
+      (single writer per key, easiest consistency), or allow multi-region writes with CRDT/conflict-free data or
+      last-writer-wins with explicit lost-update acceptance (bad for balances, acceptable for preferences). Read
+      local; write to home region; cross-region async replication; idempotency keys are globally unique and
+      deduplicated in the writer region. For payments, avoid active-active multi-master ledgers; use active-passive
+      or partitioned accounts. Session/auth: JWT verification with JWKS cached locally avoids a central session
+      lookup on each hop; revocation lists need a short-TTL cache and pub/sub or version.
+      Edge/load balancing: L4 anycast/GeoDNS to regional L7 gateway; gateway does TLS termination, auth, route
+      matching, rate limiting (per key/IP/tenant), request size caps, timeouts, limited retries only for idempotent
+      requests, circuit breaking per upstream, canary routing, and returns 429/503 with Retry-After. Connect
+      timeout 500ms-1s, read timeout per route 2-5s, total budget decreasing down the chain; retries max 1-2 with
+      full jitter and budget <=10-20% of traffic; no retry on timeout if the upstream may have committed without
+      idempotency. Health checks: shallow readiness (dependencies critical) vs deep liveness avoided to prevent
+      restart storms; LB unhealthy threshold 2-3 failures, interval 5-10s, plus outlier ejection from passive
+      errors (5xx/timeouts). Connection draining / deregistration delay 30-60s, preStop sleep, graceful shutdown
+      to avoid 502s during deploys. Static assets/edge cache via CDN.
+      Failure modes: DNS failover slow due to client caching; health check feedback loops (a region marked unhealthy
+      that recovers but stays drained); retry storms on failover; thundering herd on cache cold start; cross-region
+      replication lag causing stale reads after failover (read-your-writes violated); asymmetric capacity; config
+      drift between regions; shared global control plane outage taking both regions down—keep data plane
+      independent. Observability: per-region SLOs, synthetic canaries from multiple geographies, replication lag,
+      failover runbooks with decision owners and rollback.
+    realWorld: |
+      A company ran active-active in two regions with a shared PostgreSQL primary. A region outage didn't lose data
+      because writes went to the primary, but all traffic in both regions failed when the primary region went down.
+      They moved to a managed multi-region database with a warm standby and automated failover for writes, and put
+      read-only features (catalog, search) into local read replicas. Failover game days reduced RTO from ~20 minutes
+      of manual DNS edits to ~3 minutes via health-checked global traffic manager.
+    practicalExample: |
+      Present an architecture and a failover runbook: detection (health checks + synthetic), traffic shift (global
+      LB/DNS TTL), data promotion/fencing, verification (error rate, lag, write probes), communication, and
+      fallback. State RTO/RPO per component and the capacity headroom assumption. Mention what is read-only during
+      degraded mode.
+    codeExample: |
+      # Spring Cloud Gateway route with timeouts and a circuit breaker (illustrative)
+      spring:
+        cloud:
+          gateway:
+            httpclient:
+              connect-timeout: 1000
+              response-timeout: 3s
+            routes:
+              - id: orders
+                uri: lb://orders
+                predicates:
+                  - Path=/api/orders/**
+                filters:
+                  - name: CircuitBreaker
+                    args:
+                      name: ordersCB
+                      fallbackUri: forward:/fallback/orders
+                  - name: Retry
+                    args:
+                      retries: 1
+                      methods: GET
+                      backoff:
+                        firstBackoff: 100ms
+                        maxBackoff: 500ms
+                        factor: 2
+                        jitter: 0.5
+      resilience4j.circuitbreaker.instances.ordersCB:
+        slidingWindowSize: 100
+        failureRateThreshold: 50
+        slowCallDurationThreshold: 2s
+        slowCallRateThreshold: 60
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 10
+
+      # Health-check failover sketch (global traffic manager / Route 53 style)
+      # primary:   health check /ready every 10s, 3 failures => unhealthy, TTL 30s
+      # secondary: serves reads continuously; promoted to writer only via fencing + consensus/managed failover
+      # capacity: each region sized for 60-70% of peak so one region can absorb ~2x after failover
+    commonMistakes: |
+      Promising active-active without saying how concurrent writes to the same key are resolved; ignoring capacity
+      headroom so the surviving region melts; blindly retrying POSTs during failover; DNS-only failover with long
+      TTLs and no synthetic verification; running both regions from one control plane or one database primary;
+      health checks that restart pods on dependency blips; forgetting stale reads after failover (RPO); no
+      connection draining during deploys; no game days to validate the runbook.
+    interviewerExpectations: |
+      You clarify RTO/RPO early, separate stateless edge from the hard data layer, give concrete gateway policies
+      (timeouts, retry budget, circuit breaker, rate limits, draining), explain failover detection/fencing and
+      split-brain prevention, quantify capacity headroom, and address data conflict/staleness explicitly. You
+      should also cover observability, runbooks and regular failover testing.
+    followUps:
+      - prompt: |
+          How do you prevent split brain when the primary region comes back after failover?
+        answer: |
+          Fence the old primary before promoting the standby: use a consensus-backed leader lease (etcd/Consul,
+          managed DB failover, or quorum-based witness) so only the holder of a higher epoch can accept writes. The
+          old primary on recovery rejoins as a replica and must resync; it is never allowed to serve writes with an
+          older epoch. Application idempotency keys and monotonic versioning catch stray writes that slip through
+          during the transition.
+      - prompt: |
+          A region fails over and users complain their just-saved settings disappeared. Why?
+        answer: |
+          Async replication means RPO > 0; writes not yet replicated are lost on failover, and the old primary may
+          have acknowledged them. For settings that matter, either replicate synchronously within a quorum across
+          regions (higher latency) or route writes to the home region with local read caching and warn on
+          degraded mode. Document the RPO and make the UX/behavior explicit; don't promise zero data loss with
+          async replication.
+      - prompt: |
+          Where do you put rate limiting and auth in a multi-region setup?
+        answer: |
+          Verify JWT/API keys at the regional gateway using cached JWKS or a local token introspection cache with
+          TTL; a central auth call per request becomes a cross-region dependency. Rate limits are enforced locally
+          per region/tenant with a globally coordinated counter only where exactness matters (e.g., Redis with
+          regional replication or leases dividing quota across regions); otherwise approximate global limits with
+          per-region quota slices and allow a small burst. Keep auth/rate-limit failures fail-closed for writes and
+          configurable for reads.
+    references:
+      - title: "AWS Well-Architected: Reliability Pillar"
+        url: https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/welcome.html
+      - title: "Spring Cloud Gateway: CircuitBreaker filter"
+        url: https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway/gatewayfilter-factories/circuitbreaker-filter-factory.html
+    related:
+      - resilience-timeouts-circuit-breakers
+      - api-gateway-service-discovery
+      - url-shortener-rate-limiter-design
+      - slo-error-budget-alerting
+
+  - slug: observability-operability-by-design
+    topic: messaging-resilience-design
+    title: "What do you bake into a new service design so a 3 a.m. incident is diagnosable in minutes?"
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    tags: [observability, operability, slo, tracing, runbooks]
+    quick: |
+      Design operability in: SLIs/SLOs per user journey; RED metrics per endpoint plus USE for resources; structured
+      logs with trace/span/request IDs and no PII; OpenTelemetry traces propagated across HTTP and Kafka; health/
+      readiness probes and graceful shutdown; symptom-based alerts with burn-rate windows; dashboards, runbooks
+      linked from alerts; feature flags/kill switches, rate limits, bulkheads, DLQ visibility; and a tested
+      on-call handoff. If you can't answer "is it broken, where, and what do I do?" in 5 minutes, the design is
+      incomplete.
+    detailed: |
+      SLIs/SLOs: availability (non-5xx / valid requests), latency p99, freshness/queue lag for async. Example: 99.9%
+      of order-create requests succeed <500ms over 30 days; error budget = 43.2 min/month (30d). Alert on burn rate
+      rather than raw thresholds: fast burn (14.4x over 5m/1h) pages; slow burn (6x over 6h) tickets. Don't page on
+      CPU alone unless it predicts user impact; alert on symptoms (error rate, latency, queue age) with resource
+      metrics as context.
+      Metrics: Micrometer -> Prometheus/OTel; RED (rate, errors, duration histogram) per route, plus saturation:
+      thread pools, DB pool active/pending, queue depth, GC, CPU throttling, Kafka lag. Control cardinality: no
+      userId/orderId/raw URL labels; use route templates and bounded status codes. Use percentiles from histograms
+      (buckets configured for SLO: e.g., 50ms-5s), not averaged timers.
+      Tracing: W3C traceparent injected into outbound HTTP, Kafka record headers, and scheduled/async jobs;
+      baggage/correlation ID in logs; span per dependency call and DB query (with sanitized statement name, not
+      full SQL/PII); 100% errors/slow tail sampling, 1-5% baseline. Ensure context propagation across
+      @Async/CompletableFuture/thread pools and Kafka consumers (produce/consume links); otherwise async flows are
+      blind spots.
+      Logs: JSON structured, consistent fields (timestamp, level, service, env, trace_id, span_id, request_id,
+      tenant_id hashed, event), no secrets/PII, errors with stack traces sampled/rate-limited, correlation to
+      trace. Retention: 7-30 days hot searchable, archive to cheaper storage; log volume budget and sampling for
+      high-volume debug.
+      Health/lifecycle: liveness only for truly unrecoverable states (deadlock, corrupted state), readiness checks
+      critical dependencies with short timeout and cached result; startup probe for slow JVM; graceful shutdown
+      (preStop sleep + Spring graceful shutdown + LB deregistration delay) to avoid 502s; fail-fast config
+      validation at startup.
+      Resilience/operability levers: timeouts and retry budgets per dependency, circuit breakers, bulkheads
+      (separate pools/connections for critical vs batch), rate limits, load shedding returning 429/503 with
+      Retry-After, feature flags/kill switches for risky paths, DLQ/retry topic visibility and replay tool, idempotent
+      admin operations, backups/restore drills (untested backup is not a backup), runbooks with exact commands/
+      dashboards/owners, escalation and comms templates, and game days/chaos tests.
+      Failure modes: dashboards that show infrastructure but not user journeys; alerts without runbook links;
+      cardinality explosions from user IDs; trace gaps at async boundaries; missing readiness causing traffic to
+      broken pods; restart storms from aggressive liveness; dead-letter queue no one watches; missing ownership.
+    realWorld: |
+      During a Kafka consumer incident, the team could see consumer lag but not which upstream order or trace was
+      stuck because trace headers weren't propagated through the producer. They added W3C header injection in the
+      outbox relay and consumer, a lag-age alert, and a DLQ dashboard; triage dropped from hours to minutes. A
+      later deploy caused zero 502s thanks to a verified preStop + deregistration sequence.
+    practicalExample: |
+      In an interview, pick one request flow and trace it through metrics, logs and spans; then answer: "How does
+      the on-call know it's broken, find the failing dependency, mitigate, and verify recovery?" Name the
+      dashboards, alert thresholds, kill switches and runbook steps. Mention a concrete SLO and error budget.
+    codeExample: |
+      # Application signals (Spring Boot Actuator/Micrometer + OpenTelemetry)
+      management:
+        endpoints.web.exposure.include: health,info,metrics,prometheus
+        endpoint.health.probes.enabled: true
+        health.readiness-state.enabled: true
+        metrics.distribution.percentiles-histogram.http.server.requests: true
+      server.shutdown: graceful
+      spring.lifecycle.timeout-per-shutdown-phase: 30s
+      logging.pattern.correlation: "[%X{traceId:-},%X{spanId:-}]"
+
+      # Symptom-based multi-window burn-rate alert (SLO 99.9%, 30d)
+      # fast burn: 14.4x error budget consumption over 1h and 5m
+      sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+        / sum(rate(http_server_requests_seconds_count[5m])) > (14.4 * 0.001)
+      # slow burn (ticket): 6x over 6h
+      # queue freshness: max(kafka_consumergroup_lag_age_seconds) > 300
+
+      # Kubernetes lifecycle: don't route traffic until ready, drain before exit
+      readinessProbe: { httpGet: { path: /actuator/health/readiness, port: 8080 }, periodSeconds: 5, failureThreshold: 2 }
+      lifecycle:
+        preStop: { exec: { command: ["sh","-c","sleep 10"] } }
+      terminationGracePeriodSeconds: 60
+    commonMistakes: |
+      Only adding dashboards after an incident; alerting on every cause (CPU, GC) instead of user symptoms; unbounded
+      metric labels/user IDs; logs without correlation IDs or with secrets/PII; assuming tracing works across async
+      executors/Kafka without verifying propagation; liveness checking dependencies and causing cascading restarts;
+      no graceful shutdown/deregistration; DLQ with no alert or replay tool; runbooks that are outdated; no
+      restore/failover drills.
+    interviewerExpectations: |
+      You treat observability as a design requirement, define SLIs/SLOs and symptom-based alerting with burn rates,
+      cover metrics/logs/traces including async propagation, and discuss lifecycle/probes/graceful shutdown,
+      operational levers (flags, rate limits, bulkheads, DLQ), cardinality/cost, and incident readiness (runbooks,
+      ownership, game days). Concrete examples and numbers matter more than tool names.
+    followUps:
+      - prompt: |
+          Why alert on burn rate instead of "error rate > 1%"?
+        answer: |
+          Fixed thresholds either page on harmless blips or miss slow burns that exhaust the monthly budget; they
+          also ignore how much budget remains. Multi-window burn rates (e.g., 14.4x over 5m/1h for fast burn, 6x
+          over 6h for slow) tie alerting directly to the SLO and error budget, reduce noise, and give severity
+          proportional to user impact. Use page for fast burn, ticket for slow burn.
+      - prompt: |
+          How do you keep tracing working across Kafka and @Async?
+        answer: |
+          Ensure the framework instruments the async boundary: for Kafka, inject the current trace context into
+          record headers on produce and extract it on consume (Spring Kafka/OTel instrumentation can do this);
+          for @Async/CompletableFuture/executors, propagate the context via TaskDecorator or ContextSnapshot.
+          Create spans for consume/process and link to the producer span; then verify on a test message that a
+          single trace shows produce -> topic -> consume -> DB. Log trace IDs too so logs can be joined.
+      - prompt: |
+          What is the difference between liveness and readiness here, and how do misconfigured probes cause outages?
+        answer: |
+          Readiness gates traffic: fail readiness when the app can't serve (e.g., DB pool exhausted, warmup not
+          done) and Kubernetes removes the pod from endpoints without restarting it. Liveness decides restart:
+          if it checks a shared dependency and the DB blips, every pod restarts simultaneously, causing a restart
+          storm and cold caches. Keep liveness shallow (process/event loop alive), readiness dependency-aware with
+          short timeout/caching, and add a startup probe for slow JVMs.
+    references:
+      - title: "Google SRE Book: Monitoring Distributed Systems"
+        url: https://sre.google/sre-book/monitoring-distributed-systems/
+      - title: "OpenTelemetry: Context propagation"
+        url: https://opentelemetry.io/docs/concepts/context-propagation/
+    related:
+      - slo-error-budget-alerting
+      - actuator-health-kubernetes-probes
+      - spring-boot-graceful-shutdown
+      - k8s-requests-limits-jvm-memory
+
+  - slug: chat-notification-system-design
+    topic: design-case-studies
+    title: "Design a real-time chat or notification system end to end: connections, fan-out, presence, delivery guarantees and storage."
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    frequentlyAsked: true
+    tags: [chat, notification, websocket, fan-out, kafka]
+    quick: |
+      Clarify 1:1 vs groups (max size), online/offline delivery, ordering, multi-device, history retention and
+      push requirements. Use stateless WebSocket gateways with a connection registry (Redis mapping userId ->
+      gateway/connection, TTL + heartbeat), a chat/notification service with durable per-conversation sequence
+      numbers, Kafka keyed by conversationId for ordered fan-out, push fallback (APNs/FCM) for offline users, and
+      storage keyed by (conversation_id, seq) with idempotent client message IDs. Large channels switch to
+      fan-out-on-read; reconnect resumes from last seq.
+    detailed: |
+      Scope example: 10M concurrent connections, 500M messages/day (~6k/sec avg, ~20k/sec peak), groups up to
+      1,000 (plus broadcast channels to 1M with fan-out-on-read), delivery at-least-once with client dedupe,
+      ordering per conversation, history 90 days hot / 1 year archive, multi-device sync.
+      Connection layer: WebSocket (or SSE) terminates at regional gateway nodes; auth with JWT at handshake and
+      periodic revalidation (token expiry closes socket); each node holds ~50k-100k mostly idle connections using
+      Netty/NIO (10M / 50k = 200 gateway nodes, horizontally scaled; memory per connection matters). Register
+      connectionId + node + userId + deviceId in Redis with TTL 60s refreshed by heartbeat every 20-30s; on
+      node crash entries expire and clients reconnect. Don't keep authoritative connection state only in a node
+      map if messages can arrive at another node; route via registry or a gateway pub/sub. Presence: Redis key with
+      TTL (online if heartbeat fresh), but don't broadcast presence to huge rosters; compute on demand/subscribe
+      per visible contacts, and debounce transitions.
+      Message send flow: client sends {clientMessageId (UUID), conversationId, body} over WS with ACK timeout and
+      retry same clientMessageId. Chat service validates membership and rate limit, checks dedupe unique
+      (conversation_id, client_message_id), allocates a monotonic per-conversation sequence number (e.g.,
+      UPDATE conversation SET next_seq = next_seq + 1 RETURNING, or Snowflake/time-ordered IDs plus per-conv
+      ordering via Kafka partition; a DB sequence per conversation is simple at moderate rates), persists message,
+      writes outbox event in the same transaction, publishes to Kafka keyed by conversationId. Fan-out workers
+      read the partition in order, look up recipients' connections in Redis, and push to the right gateway nodes
+      (via RPC or per-node Kafka/Redis stream); for offline or no-ACK devices enqueue push notification (APNs/FCM)
+      with collapse keys and per-device token management. Store per-user delivery/read cursors (lastDeliveredSeq,
+      lastReadSeq) for unread counts and multi-device sync. Query history: GET /conversations/{id}/messages?
+      afterSeq=... LIMIT 50 (cursor pagination, never OFFSET). Reconnect: client sends lastSeq per conversation;
+      server returns missed messages from DB in order, then resumes stream; sequence gaps trigger backfill from
+      the store. Multi-device: each device has its own connection; every device gets events or syncs from cursor.
+      Fan-out strategy: small groups (<=1,000) fan-out on write to each member's inbox/connections; huge broadcast
+      channels (1M followers) fan-out on read—publish to channel stream, clients pull or workers deliver only to
+      active subscribers; avoid writing 1M rows per message. Notification variant: accept request -> persist
+      notification with idempotency key -> outbox -> Kafka -> channel workers (email/push/SMS) with provider
+      rate limits, retries+jitter, per-user preferences/quiet hours, dedupe/collapse, DLQ, delivery status and
+      receipt webhooks. Separate priorities into queues/topics (OTP/urgent vs marketing) for bulkheads.
+      Storage: messages table (conversation_id, seq, message_id, sender_id, body/attachment refs, created_at,
+      PK(conversation_id, seq), UNIQUE(conversation_id, client_message_id)); shard by conversation_id; width/big
+      bodies in object storage; hot store (Cassandra/DynamoDB/Postgres) then archive to S3; retention/TTL per
+      conversation; encryption at rest/in transit, abuse/reporting, access control.
+      Failure modes: reconnect storm after gateway deploy/network blip (exponential backoff + jitter, stagger);
+      thundering herd on a celebrity channel (fan-out-on-read + rate limits); duplicate delivery on worker retry
+      (client dedupe by message_id/client_message_id); out-of-order events across retries (per-conversation
+      ordering, seq gap detection); Redis registry outage (fallback reconnect, connection routing via consistent
+      hashing to gateway nodes, or broadcast pub/sub); Kafka lag (prioritize chat over presence/analytics, alert
+      on lag age); lost push (retry with provider, fallback, don't block message persistence); slow consumer
+      (bounded per-connection outbound queue, drop/disconnect slow clients, send cursor to resync).
+    realWorld: |
+      A chat product pushed every group message to all member connections from the sending service, which melted
+      when a 200k-member announcement channel sent a message. They moved large channels to fan-out-on-read and
+      bounded per-connection outbound queues; reconnect storms after deploys were fixed with jittered backoff and
+      draining gateways before shutdown. Notification delivery used per-channel Kafka topics with DLQs, provider
+      rate limiting and idempotent send keys so OTPs were prioritized over marketing blasts.
+    practicalExample: |
+      Walk the full path for "Alice sends a message in a group": auth, validation, dedupe, sequence allocation,
+      persistence + outbox, Kafka partition key, fan-out workers, registry lookup, push to gateways, client ACK,
+      delivery/read cursors, offline push, and reconnect catch-up. Then state the group-size thresholds where the
+      fan-out strategy changes and the numbers behind gateway node count/memory.
+    codeExample: |
+      -- Message store: ordered per conversation, deduped per client id, sharded by conversation_id
+      CREATE TABLE messages (
+        conversation_id    BIGINT NOT NULL,
+        seq                BIGINT NOT NULL,
+        message_id         UUID NOT NULL,
+        client_message_id  UUID NOT NULL,
+        sender_id          BIGINT NOT NULL,
+        body               TEXT,
+        attachment_key     TEXT,
+        created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (conversation_id, seq),
+        UNIQUE (conversation_id, client_message_id)
+      );
+
+      -- Transactional send: allocate sequence, insert message, enqueue event atomically
+      BEGIN;
+      UPDATE conversations SET next_seq = next_seq + 1
+      WHERE id = $1 RETURNING next_seq;                -- serialize per conversation; consider bucketing if hot
+      INSERT INTO messages (conversation_id, seq, message_id, client_message_id, sender_id, body)
+      VALUES ($1, $seq, gen_random_uuid(), $clientMsgId, $senderId, $body)
+      ON CONFLICT (conversation_id, client_message_id) DO NOTHING;
+      INSERT INTO outbox (aggregate_id, event_type, payload)
+      VALUES ($1, 'MessageCreated', jsonb_build_object('conversationId',$1,'seq',$seq,'messageId',$msgId));
+      COMMIT;
+
+      // Gateway registry + push fan-out sketch
+      // SET conn:{userId}:{deviceId} -> "{nodeId}:{connectionId}" EX 60; heartbeat refreshes TTL
+      // Kafka producer: key = conversationId, value = MessageCreated(seq, recipients...)
+      // Fan-out worker: for each online recipient, RPC node.publish(connectionId, frame) with bounded outbound queue
+      // offline/large channel: enqueue push or let client pull after seq via cursor
+      GET /conversations/{id}/messages?afterSeq=1042&limit=50   // cursor, gap-free catch-up
+    commonMistakes: |
+      Keeping connection state only in local memory so any node can't deliver to a user; ignoring multi-device;
+      OFFSET-based history pagination; no per-conversation sequence/ordering; fan-out on write to million-member
+      channels; at-most-once assumptions with no client dedupe; unbounded per-connection queues that OOM gateways;
+      absence of reconnect/backoff strategy; treating presence as strongly consistent global state; writing push
+      inside the message DB transaction; no DLQ/retry policy for notification providers; forgetting auth/abuse
+      and attachment security.
+    interviewerExpectations: |
+      End-to-end data flow with numbers (connections per node, gateway count, QPS), a concrete connection registry
+      and sequence/ordering mechanism, at-least-once + idempotent client dedupe, offline push and multi-device
+      cursors, storage schema/partitioning and retention, fan-out hybrid thresholds, and failure modes (reconnect
+      storm, hot channel, slow consumer, Kafka lag, provider outage). Also discuss security and observability.
+    followUps:
+      - prompt: |
+          How do you guarantee messages are neither lost nor duplicated from the user's perspective?
+        answer: |
+          Persist before acknowledging; if the ACK is lost, the client retries with the same clientMessageId and the
+          unique constraint dedupes. Delivery is at-least-once over WebSocket/push; clients dedupe by message_id and
+          order by seq, request missing seq ranges from history after reconnect. Delivery/read receipts are updated
+          monotonically (max seq). "Exactly once" isn't claimed end-to-end; idempotency makes duplicates invisible.
+      - prompt: |
+          A gateway node crashes with 50k connected users. What happens?
+        answer: |
+          TCP connections drop; clients wait with jittered exponential backoff (e.g., 1s, 2s, 4s up to 30s) and
+          reconnect through the LB to healthy nodes, re-authenticating and syncing from lastSeq. Registry entries
+          expire via TTL; LB stops routing to the dead node via health checks. New capacity must exist so remaining
+          nodes aren't overloaded; use connection rate limits and staggering to avoid a synchronized reconnect storm.
+          Messages sent while offline remain durably stored and are fetched on catch-up.
+      - prompt: |
+          How does presence work without becoming a bottleneck for large groups?
+        answer: |
+          Presence is best-effort: per-user key with TTL refreshed by heartbeat, transitions debounced (e.g., mark
+          offline after 60s of missed heartbeats). For a group, the client subscribes only to the visible roster
+          (or fetches presence on open), and updates are batched/pushed via pub/sub per subscribed user set.
+          Never broadcast every heartbeat to every group member; derive online status from TTL at read time where
+          possible, and accept occasional false online/offline.
+    references:
+      - title: "WebSocket protocol (RFC 6455)"
+        url: https://datatracker.ietf.org/doc/html/rfc6455
+      - title: "Apache Kafka documentation: producer/consumer semantics"
+        url: https://kafka.apache.org/documentation/
+    related:
+      - url-shortener-rate-limiter-design
+      - saga-outbox-reliable-messaging
+      - kafka-partitions-ordering
+      - observability-operability-by-design

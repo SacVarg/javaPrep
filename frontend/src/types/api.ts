@@ -6,7 +6,9 @@ export type ExperienceLevel = 'JUNIOR' | 'MID' | 'SENIOR' | 'LEAD' | 'ARCHITECT'
 
 export interface User {
   id: number;
-  email: string;
+  email?: string | null;
+  username?: string | null;
+  active?: boolean;
   displayName: string;
   role: 'USER' | 'ADMIN';
   targetRole?: string | null;
@@ -59,6 +61,8 @@ export interface SubjectSummary {
   questionCount: number;
   attemptedCount: number;
   masteredCount: number;
+  frequentlyAskedCount?: number;
+  difficultyCounts?: Record<string, number>;
 }
 
 export interface SubtopicDto {
@@ -66,6 +70,9 @@ export interface SubtopicDto {
   slug: string;
   title: string;
   description?: string;
+  questionCount?: number;
+  attemptedCount?: number;
+  masteredCount?: number;
 }
 
 export interface TopicDto {
@@ -77,6 +84,8 @@ export interface TopicDto {
   questionCount: number;
   attemptedCount: number;
   masteredCount: number;
+  frequentlyAskedCount?: number;
+  difficultyCounts?: Record<string, number>;
   subtopics: SubtopicDto[];
 }
 
@@ -103,6 +112,7 @@ export interface QuestionSummary {
   status: ProgressStatus;
   bookmarked: boolean;
   hasNote: boolean;
+  frequentlyAsked?: boolean;
 }
 
 export interface QuestionDetail {
@@ -134,6 +144,7 @@ export interface QuestionDetail {
   progress: ProgressDto;
   bookmarked: boolean;
   note?: string;
+  frequentlyAsked?: boolean;
 }
 
 export interface CodingProblemSummary {
@@ -565,4 +576,146 @@ export interface SearchResults {
   totalPages: number;
   page: number;
   size: number;
+}
+
+
+export interface AdminUserView {
+  id: number;
+  username?: string | null;
+  email?: string | null;
+  displayName: string;
+  role: 'USER' | 'ADMIN';
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AdminQuestionSummary {
+  id: number;
+  slug: string;
+  title: string;
+  subjectId: number;
+  subjectTitle?: string;
+  topicId?: number;
+  topicTitle?: string;
+  subtopicId?: number;
+  subtopicTitle?: string;
+  difficulty: string;
+  experienceLevel: string;
+  questionType: string;
+  tags: string[];
+  publicationStatus: 'DRAFT' | 'PUBLISHED';
+  frequentlyAsked: boolean;
+  sourceResourceId?: number | null;
+  ingestionJobId?: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminQuestionDetail extends AdminQuestionSummary {
+  subjectSlug?: string;
+  topicSlug?: string;
+  javaVersion?: string;
+  springVersion?: string;
+  answers: { quick: string; detailed: string; realWorld: string };
+  practicalExample?: string;
+  codeExample?: string;
+  commonMistakes?: string;
+  interviewerExpectations?: string;
+  followUps: { prompt: string; answer: string }[];
+  references: { title: string; url: string }[];
+}
+
+export interface IngestionJobView {
+  id: number;
+  url: string;
+  status: string;
+  errorMessage?: string | null;
+  httpStatus?: number | null;
+  contentType?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  resourceId?: number | null;
+  requestedBy?: number | null;
+  createdAt: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  subjectId?: number | null;
+  subjectSlug?: string | null;
+  subjectTitle?: string | null;
+  topicLabel?: string | null;
+  generationStatus: string;
+  generationMessage?: string | null;
+  questionCount: number;
+  resourceTitle?: string | null;
+  resourceUrl?: string | null;
+  resourcePublicationStatus?: string | null;
+  hasExtractedContent: boolean;
+  updatedAt?: string | null;
+  approvedAt?: string | null;
+}
+
+export interface AdminResourceView {
+  id: number;
+  url: string;
+  title: string;
+  publisher?: string | null;
+  author?: string | null;
+  publicationDate?: string | null;
+  retrievedAt?: string | null;
+  subjectId?: number | null;
+  subjectTitle?: string | null;
+  topicLabel?: string | null;
+  summary?: string | null;
+  sourceType: string;
+  verified: boolean;
+  attribution?: string | null;
+  publicationStatus: 'DRAFT' | 'PUBLISHED';
+  extractedContent?: string | null;
+  ingestionJobId?: number | null;
+  createdBy?: number | null;
+  createdAt?: string | null;
+}
+
+export interface IngestionJobDetail {
+  job: IngestionJobView;
+  resource?: AdminResourceView | null;
+  questions: AdminQuestionSummary[];
+}
+
+export interface IngestResult {
+  jobId: number;
+  status: string;
+  duplicate: boolean;
+  resource?: ResourceView | null;
+  message: string;
+  generationStatus: string;
+  generationMessage?: string | null;
+  questionCount: number;
+  subjectSlug?: string | null;
+  topicLabel?: string | null;
+}
+
+export interface ResourceSummary {
+  id: number;
+  url: string;
+  title: string;
+  publisher?: string;
+  author?: string;
+  publicationDate?: string;
+  retrievedAt?: string;
+  subjectId?: number;
+  topicLabel?: string;
+  summary?: string;
+  sourceType: string;
+  verified: boolean;
+  attribution?: string;
+  publicationStatus: string;
+}
+
+export interface PublishResult {
+  message: string;
+  job?: IngestionJobView | null;
+  resource: AdminResourceView;
+  publishedQuestions: number;
 }

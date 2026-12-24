@@ -72,7 +72,7 @@ public class DashboardService {
         LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         Instant startOfToday = today.atStartOfDay(ZoneOffset.UTC).toInstant();
 
-        List<Question> questions = questionRepository.findAll();
+        List<Question> questions = questionRepository.findByPublicationStatus(QuestionService.PUBLISHED);
         Map<Long, Question> questionById = questions.stream().collect(Collectors.toMap(Question::getId, Function.identity()));
         Map<Long, Subject> subjects = subjectRepository.findAll().stream().collect(Collectors.toMap(Subject::getId, Function.identity()));
         List<Topic> topics = topicRepository.findAll();

@@ -48,12 +48,14 @@ public class QuestionController {
             @RequestParam(required = false) QuestionType type,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Boolean bookmarked,
+            @RequestParam(required = false) Boolean frequentlyAsked,
+            @RequestParam(required = false) Boolean scenario,
             @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "order") String sort) {
         return questionService.search(user.getId(), subject, topicId, subtopicId, difficulty, experienceLevel, type,
-                status, bookmarked, search, page, size, sort);
+                status, bookmarked, frequentlyAsked, scenario, search, page, size, sort);
     }
 
     @GetMapping("/questions/{idOrSlug}")

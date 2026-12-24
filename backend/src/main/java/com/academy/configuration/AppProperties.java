@@ -91,5 +91,6 @@ public class AppProperties {
         private int maxBytes = 524288;
         private int maxRedirects = 3;
         private int maxSummaryChars = 700;
+        private int maxContentChars = 20000;
     }
 }

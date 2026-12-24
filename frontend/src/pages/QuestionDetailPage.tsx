@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import type { ProgressDto, QuestionDetail } from '../types/api';
-import { DifficultyBadge, ErrorState, Loading, ProgressBar, RichText, StatusBadge, Tag, Tabs, Toast } from '../components/ui';
+import { DifficultyBadge, ErrorState, Loading, ProgressBar, RichText, StatusBadge, Tag, Toast } from '../components/ui';
 
 const RATING_LABELS: Record<number, string> = {
   1: 'Blank — could not answer',
@@ -21,7 +21,6 @@ export default function QuestionDetailPage() {
   const { idOrSlug = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [answerTab, setAnswerTab] = useState('quick');
   const [note, setNote] = useState('');
   const [noteSaved, setNoteSaved] = useState('');
   const [rating, setRating] = useState(0);
@@ -46,7 +45,6 @@ export default function QuestionDetailPage() {
   useEffect(() => {
     if (q) {
       setNote(q.note ?? '');
-      setAnswerTab('quick');
       setRating(0);
       setAnswerText('');
       setOpenFollowUp(0);
@@ -121,23 +119,18 @@ export default function QuestionDetailPage() {
     }
   };
 
-  const tabs = [
-    { key: 'quick', label: 'Quick answer' },
-    { key: 'detailed', label: 'Detailed' },
-    { key: 'realWorld', label: 'Real-world' },
-  ];
-
-  const answer = q.answers[answerTab as 'quick' | 'detailed' | 'realWorld'];
-
   return (
     <div className="mx-auto max-w-5xl">
       <div className="mb-4 flex items-center justify-between gap-3">
         <Link to={`/questions?subject=${q.subjectSlug}`} className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-indigo-500">
           <ArrowLeft className="h-3.5 w-3.5" /> {q.subjectTitle}
         </Link>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button onClick={toggleBookmark} className={`btn-secondary px-3 py-2 text-xs ${q.bookmarked ? 'text-amber-500' : ''}`}>
             <Bookmark className="h-3.5 w-3.5" fill={q.bookmarked ? 'currentColor' : 'none'} /> {q.bookmarked ? 'Bookmarked' : 'Bookmark'}
+          </button>
+          <button onClick={() => markStatus(q.progress.status === 'MASTERED' ? 'NEEDS_REVISION' : 'MASTERED')} className="btn-primary px-3 py-2 text-xs" title={q.progress.status === 'MASTERED' ? 'Mark this question for revision' : 'Mark this question completed'}>
+            {q.progress.status === 'MASTERED' ? <><Clock className="h-3.5 w-3.5" /> Mark for revision</> : <><CheckCircle2 className="h-3.5 w-3.5" /> Mark completed</>}
           </button>
         </div>
       </div>
@@ -150,6 +143,7 @@ export default function QuestionDetailPage() {
           <StatusBadge value={q.progress.status} />
           <Tag>{q.questionType}</Tag>
           <Tag>{q.experienceLevel}</Tag>
+          {q.frequentlyAsked && <span className="badge bg-rose-500/10 text-rose-600"><Sparkles className="h-3 w-3" /> Frequently asked</span>}
           {q.javaVersion && <Tag>Java {q.javaVersion}</Tag>}
           {q.springVersion && <Tag>Spring {q.springVersion}</Tag>}
         </div>
@@ -167,16 +161,32 @@ export default function QuestionDetailPage() {
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_300px]">
         <div className="space-y-5">
           <div className="card p-5 sm:p-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="flex items-center gap-2 text-sm font-bold"><Sparkles className="h-4 w-4 text-indigo-500" /> Model answers</h2>
-              <Tabs tabs={tabs} active={answerTab} onChange={setAnswerTab} />
+            <div className="mb-4 flex items-center gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-bold"><Sparkles className="h-4 w-4 text-indigo-500" /> Interview-ready answers</h2>
             </div>
-            <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
-              <RichText text={answer} />
+            <div className="space-y-4">
+              <section>
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Short answer</h3>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                  <RichText text={q.answers.quick} />
+                </div>
+              </section>
+              <section>
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Detailed technical explanation</h3>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                  <RichText text={q.answers.detailed} />
+                </div>
+              </section>
+              <section>
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Real-world answer</h3>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                  <RichText text={q.answers.realWorld} />
+                </div>
+              </section>
             </div>
             <div className="mt-4 flex items-start gap-2 text-[11px] text-slate-400">
               <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Use the quick answer for a 30-second opener, detailed for depth and real-world for trade-offs and evidence. Answers are reference material — practice recalling them in your own words.
+              Read the short answer first, then the depth and real-world trade-offs. Mark the question completed or for revision once you can explain it in your own words.
             </div>
           </div>
 
@@ -266,13 +276,20 @@ export default function QuestionDetailPage() {
             <h2 className="mb-3 text-sm font-bold">Your progress</h2>
             <div className="space-y-3 text-xs">
               <div>
-                <div className="mb-1 flex justify-between text-slate-500"><span>Status</span><StatusBadge value={q.progress.status} /></div>
-                <div className="mt-2 flex gap-1.5">
-                  {['LEARNING', 'NEEDS_REVISION', 'MASTERED'].map((st) => (
-                    <button key={st} onClick={() => markStatus(st)} className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[10px] font-semibold text-slate-500 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:text-slate-400">
-                      {st.replace('_', ' ')}
-                    </button>
-                  ))}
+                <div className="mb-2 flex justify-between text-slate-500"><span>Status</span><StatusBadge value={q.progress.status} /></div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button onClick={() => markStatus('MASTERED')} className={`rounded-lg border px-2 py-2 text-[10px] font-semibold transition ${q.progress.status === 'MASTERED' ? 'border-emerald-400 bg-emerald-500/10 text-emerald-600' : 'border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-600 dark:border-white/10 dark:text-slate-400'}`}>
+                    Completed
+                  </button>
+                  <button onClick={() => markStatus('NEEDS_REVISION')} className={`rounded-lg border px-2 py-2 text-[10px] font-semibold transition ${q.progress.status === 'NEEDS_REVISION' ? 'border-orange-400 bg-orange-500/10 text-orange-600' : 'border-slate-200 text-slate-500 hover:border-orange-300 hover:text-orange-600 dark:border-white/10 dark:text-slate-400'}`}>
+                    Needs revision
+                  </button>
+                  <button onClick={() => markStatus('LEARNING')} className={`rounded-lg border px-2 py-2 text-[10px] font-semibold transition ${q.progress.status === 'LEARNING' ? 'border-sky-400 bg-sky-500/10 text-sky-600' : 'border-slate-200 text-slate-500 hover:border-sky-300 hover:text-sky-600 dark:border-white/10 dark:text-slate-400'}`}>
+                    Learning
+                  </button>
+                  <button onClick={() => markStatus('NOT_STARTED')} className="rounded-lg border border-slate-200 px-2 py-2 text-[10px] font-semibold text-slate-500 transition hover:border-slate-400 dark:border-white/10 dark:text-slate-400">
+                    Reset
+                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-2 text-slate-500 dark:text-slate-400">
@@ -291,7 +308,7 @@ export default function QuestionDetailPage() {
           </div>
 
           <div className="card p-5">
-            <h2 className="mb-1 text-sm font-bold">Log a practice attempt</h2>
+            <h2 className="mb-1 text-sm font-bold">Practice & self-assess</h2>
             <p className="mb-3 text-[11px] leading-5 text-slate-500 dark:text-slate-400">Answer out loud or in writing, then rate yourself honestly. This drives your revision schedule.</p>
             <div className="mb-3">
               <label className="label">Self-rating</label>

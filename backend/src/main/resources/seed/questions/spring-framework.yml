@@ -48,6 +48,13 @@ questions:
     references:
       - title: "Spring Framework - Bean scopes"
         url: https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html
+    followUps:
+      - prompt: "Where does @Transactional proxy creation happen in the bean lifecycle?"
+        answer: "Infrastructure BeanPostProcessors such as AbstractAutoProxyCreator run in postProcessAfterInitialization and wrap the bean in an AOP proxy. The injected reference is the proxy, so calls through it apply advice while self-invocation on the target does not."
+      - prompt: "How do you safely inject a shorter-lived bean into a singleton?"
+        answer: "Use a scoped proxy or @Lazy/ObjectProvider so a proxy is injected rather than one eager instance, and avoid mutable request state in singletons. For prototypes use ObjectProvider, @Lookup or method injection."
+    related: [circular-dependencies-spring, transactional-proxy-self-invocation, bean-post-processors-and-scopes, singleton-best-way-java]
+    frequentlyAsked: true
 
   - slug: circular-dependencies-spring
     topic: ioc-beans
@@ -90,6 +97,13 @@ questions:
     interviewerExpectations: |
       Explain constructor vs setter cycle handling, Boot's default rejection, and concrete refactoring options such
       as extracting a collaborator or events.
+    followUps:
+      - prompt: "Why does constructor injection fail on a circular dependency while setter injection may work?"
+        answer: "With constructor injection neither bean can be instantiated until the other exists. Setter/field cycles can use an early reference and populate properties later, which is why constructor cycles fail fast and are preferable."
+      - prompt: "Why might @Lazy hide a circular dependency instead of fixing it?"
+        answer: "@Lazy injects a proxy that resolves the target on first use, so startup succeeds but the first call can trigger initialization and still fail or behave confusingly. It masks the design cycle rather than removing it."
+    related: [spring-bean-lifecycle-scopes, bean-post-processors-and-scopes, spring-transaction-propagation, jdk-proxy-vs-cglib]
+    frequentlyAsked: false
 
   - slug: spring-transaction-propagation
     topic: transactions
@@ -136,9 +150,13 @@ questions:
     followUps:
       - prompt: Why does catching an exception from a REQUIRED method still cause rollback?
         answer: The inner proxy marks the shared transaction rollback-only on runtime exception; catching it outside cannot clear that flag, so commit fails with UnexpectedRollbackException unless you restructure or use REQUIRES_NEW/NESTED.
+      - prompt: "When is NESTED preferable to REQUIRES_NEW?"
+        answer: "NESTED uses a JDBC savepoint inside the same transaction, so an inner failure can roll back inner work while the outer still commits; it does not consume a second connection or fight outer locks. It requires savepoint support and an active outer transaction."
     references:
       - title: "Spring Framework - Transaction propagation"
         url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html
+    related: [transactional-rollback-rules, transactional-proxy-self-invocation, transactional-isolation-and-db-semantics, optimistic-vs-pessimistic-locking]
+    frequentlyAsked: true
 
   - slug: transactional-rollback-rules
     topic: transactions
@@ -178,6 +196,13 @@ questions:
     interviewerExpectations: |
       Know default rollback rules, rollbackFor, readOnly, timeout, proxy limitations and the danger of swallowed
       exceptions and long transactions.
+    followUps:
+      - prompt: "Why does a caught exception still leave a transaction rollback-only?"
+        answer: "An inner REQUIRED method that throws a runtime exception marks the shared transaction rollback-only before propagating. Catching it in the caller prevents propagation but not the flag, so commit throws UnexpectedRollbackException."
+      - prompt: "What happens if you annotate a private method with @Transactional?"
+        answer: "Spring proxy-based AOP cannot intercept private methods or self-invoked calls, so the annotation is silently ineffective. Keep transactional methods public and invoked through the injected proxy."
+    related: [spring-transaction-propagation, transactional-proxy-self-invocation, transactional-isolation-and-db-semantics, checked-vs-unchecked-exceptions]
+    frequentlyAsked: false
 
   - slug: dispatcherservlet-request-flow
     topic: web-mvc
@@ -222,3 +247,276 @@ questions:
     interviewerExpectations: |
       Trace the path through front controller, mappings, adapters, argument resolvers, message converters and
       exception resolvers, and distinguish filters/interceptors/AOP.
+    followUps:
+      - prompt: "Where should authentication, CORS and JSON error responses be handled relative to DispatcherServlet?"
+        answer: "Security filters and CORS run in the filter chain before DispatcherServlet. Controller/business exceptions are handled after handler invocation by HandlerExceptionResolvers such as @RestControllerAdvice."
+      - prompt: "Why can reading @RequestBody in a servlet filter break later binding?"
+        answer: "The input stream is consumed once; after a filter reads it, message converters see an empty body. Wrap the request in a caching wrapper or avoid body parsing before argument resolution."
+    related: [spring-mvc-validation-exception-content-negotiation, method-security-roles-permissions, spring-boot-auto-configuration, spring-transaction-propagation]
+    frequentlyAsked: false
+
+  - slug: bean-post-processors-and-scopes
+    topic: ioc-beans
+    title: "How do BeanPostProcessor, BeanFactoryPostProcessor, scopes and prototype injection behave in a Spring context?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, ioc, bean-post-processor, scopes, prototype]
+    quick: |
+      BeanFactoryPostProcessors modify bean definitions before instantiation; BeanPostProcessors wrap/initialize
+      bean instances before and after init (AOP proxies, annotation handling). Singletons are one instance per
+      context; prototypes are new per lookup and their destroy callbacks are not called by Spring. Injecting a
+      prototype into a singleton captures one instance unless you use ObjectProvider, @Lookup or scoped proxies.
+    detailed: |
+      During context refresh, BeanFactoryPostProcessors (for example ConfigurationClassPostProcessor and property
+      placeholder support) inspect or modify BeanDefinitions before beans are created. BeanPostProcessors then run
+      on each instance: postProcessBeforeInitialization, then @PostConstruct/InitializingBean, then
+      postProcessAfterInitialization where AOP proxies are typically created. BPPs are registered early and have
+      special instantiation semantics; declaring one as a non-static @Bean can cause early initialization of other
+      beans before all BPPs are registered, so prefer static @Bean methods and keep BPPs minimal. Ordering uses
+      PriorityOrdered/Ordered. Web scopes request/session/application require a web context; a scoped proxy
+      (proxyMode) or ObjectProvider/@Lookup avoids injecting a stale shorter-lived instance into a singleton.
+      Prototypes are not tracked for destruction, so @PreDestroy is not invoked automatically; manage resources
+      explicitly. Singletons must be stateless/thread-safe, and eager init can be relaxed with @Lazy.
+    realWorld: |
+      A singleton service injected a prototype RequestContext once in its constructor and leaked one tenant's data
+      into another request. Switching to a request-scoped proxy or ObjectProvider fixed it. In another service, a
+      non-static @Bean BeanPostProcessor triggered early initialization warnings and AOP beans missed advice until
+      it was declared static and ordered correctly.
+    practicalExample: |
+      Use a static @Bean for a custom BeanPostProcessor, and inject a prototype/request bean via ObjectProvider or
+      @Scope(proxyMode = TARGET_CLASS) to get a per-use instance.
+    codeExample: |
+      @Component
+      @Scope(value = WebApplicationContext.SCOPE_REQUEST, proxyMode = ScopedProxyMode.TARGET_CLASS)
+      class RequestContext { private String tenantId; /* ... */ }
+
+      @Service
+      class TenantService {
+          private final ObjectProvider<RequestContext> context;
+          TenantService(ObjectProvider<RequestContext> context) { this.context = context; }
+          String tenant() { return context.getObject().tenantId(); }
+      }
+      @Bean
+      static BeanPostProcessor timingPostProcessor() { return new TimingBeanPostProcessor(); }
+    commonMistakes: |
+      Storing mutable state in singleton beans; injecting a prototype once and expecting a fresh instance per call;
+      expecting destroy callbacks on prototypes; declaring non-static @Bean BeanPostProcessors causing early
+      initialization; BPPs returning a different type/proxy that breaks injection; heavy I/O in @PostConstruct.
+    interviewerExpectations: |
+      Explain BPP vs BFPP roles/timing, lifecycle order, scoped proxies/ObjectProvider, prototype destruction,
+      ordering and early-instantiation pitfalls, plus singleton thread safety.
+    followUps:
+      - prompt: "Why are BeanPostProcessors special regarding early instantiation?"
+        answer: "They are created very early so they can process all other beans; dependencies of a BPP may be initialized before every BPP is registered, so those beans can miss post-processing such as AOP. Keep BPPs simple, declare them with static @Bean methods and avoid injecting regular beans where possible."
+      - prompt: "How do you safely clean up resources held by prototype-scoped beans?"
+        answer: "Spring does not automatically track prototype instances for destruction, so @PreDestroy is not invoked. Use try-with-resources or explicit cleanup/destroy callbacks at the caller, or a wrapper/lifecycle manager that owns and disposes instances."
+    references:
+      - title: "Spring Framework - Customizing Beans with BeanPostProcessor"
+        url: https://docs.spring.io/spring-framework/reference/core/beans/factory-nature.html
+      - title: "Spring Framework - Bean Scopes"
+        url: https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html
+    related: [spring-bean-lifecycle-scopes, circular-dependencies-spring, transactional-proxy-self-invocation, jdk-proxy-vs-cglib]
+    frequentlyAsked: false
+  - slug: transactional-proxy-self-invocation
+    topic: transactions
+    title: "How do @Transactional proxies, self-invocation, isolation and propagation pitfalls manifest in production?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, transactions, proxy, self-invocation, isolation]
+    quick: |
+      Spring wraps @Transactional beans in an AOP proxy; only calls entering through the proxy start or join
+      transactions. Self-invocation, private/final/static methods and objects created with new bypass it.
+      Isolation controls visibility between concurrent transactions, while propagation controls nesting. Long
+      transactions, remote calls inside transactions and catching rollback-only exceptions are classic outages.
+    detailed: |
+      The proxy (JDK or CGLIB) intercepts public method calls and opens a transaction via a PlatformTransactionManager.
+      Fix self-invocation by moving the method to another bean, injecting a self-reference/ObjectProvider, or using
+      TransactionTemplate. Isolation is passed to the JDBC connection and enforced by the database: PostgreSQL
+      defaults to READ_COMMITTED with MVCC; REPEATABLE_READ uses a snapshot; SERIALIZABLE adds SSI aborts requiring
+      retry. Spring does not implement isolation itself. REQUIRED joins an existing transaction, so an inner runtime
+      exception can mark it rollback-only even if caught; REQUIRES_NEW suspends the outer transaction, consumes a
+      second connection and can deadlock on rows held by the outer. Keep boundaries at public service methods,
+      never call HTTP while holding a transaction, set timeouts, and use readOnly deliberately. Verify proxy
+      behavior and rollback with integration tests against a real database.
+    realWorld: |
+      A saveOrder helper annotated @Transactional was called via this.saveOrder() from the same bean, so partial
+      writes committed when a later step failed; moving it to OrderWriter through injection fixed it. In another
+      incident, REQUIRES_NEW audit writes on a small connection pool deadlocked because outer transactions held
+      connections while waiting for a second one; replacing it with an outbox row in the same transaction solved it.
+    practicalExample: |
+      Keep @Transactional on a separate public service bean, use TransactionTemplate for dynamic boundaries, and
+      never mix remote calls or long-running work into a database transaction.
+    codeExample: |
+      @Service
+      class OrderFacade {
+          private final OrderWriter writer;
+          OrderFacade(OrderWriter writer) { this.writer = writer; }
+          void create(CreateOrder cmd) { writer.createAtomically(cmd); }
+      }
+      @Service
+      class OrderWriter {
+          @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 5)
+          public void createAtomically(CreateOrder cmd) { /* ... */ }
+      }
+    commonMistakes: |
+      Self-invocation, private/final methods, or new-ing a transactional service; expecting checked exceptions to
+      roll back by default; catching exceptions after a REQUIRED inner call marks rollback-only; REQUIRES_NEW
+      exhausting a small pool or deadlocking on outer locks; HTTP calls inside transactions; expecting isolation
+      changes on an inner REQUIRED method.
+    interviewerExpectations: |
+      Explain proxy interception conditions and self-invocation fixes, isolation vs propagation, connection/lock/
+      rollback hazards, and practical boundary/outbox patterns.
+    followUps:
+      - prompt: "Why can REQUIRES_NEW deadlock even with a single database and connection pool?"
+        answer: "The outer transaction holds one pool connection while the inner REQUIRES_NEW needs another; under load all connections can be held by outers waiting for a second connection. The inner write can also wait on row locks held by the outer. Keep transactions short and avoid nested independent transactions in hot paths."
+      - prompt: "How do you prove @Transactional actually intercepts a method?"
+        answer: "Run an integration test with a real Spring context, inject the bean and call through the proxy, then assert database commit/rollback including configured exceptions. If self-invocation is a risk, add a test for the facade/helper call path; plain unit tests bypass the proxy."
+    references:
+      - title: "Spring Framework - Using @Transactional"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html
+      - title: "Spring Framework - Transaction Propagation"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html
+    related: [spring-transaction-propagation, transactional-rollback-rules, transactional-isolation-and-db-semantics, bean-post-processors-and-scopes]
+    frequentlyAsked: false
+  - slug: spring-mvc-validation-exception-content-negotiation
+    topic: web-mvc
+    title: "How do validation, @RestControllerAdvice and content negotiation interact in Spring MVC?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: SCENARIO
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, mvc, validation, exception-handling, content-negotiation]
+    quick: |
+      Use @Valid on @RequestBody/@ModelAttribute for bean validation; @Validated enables groups and method validation
+      with constraints on @PathVariable/@RequestParam. Map validation and domain exceptions centrally in
+      @RestControllerAdvice to ProblemDetail/error DTOs. Content negotiation selects a response representation via
+      Accept and HttpMessageConverters; wrong types yield 415/406 and security filter errors bypass MVC advice.
+    detailed: |
+      Bean validation triggers before controller invocation: @Valid on a body raises MethodArgumentNotValidException
+      (BindException for form/model binding), while method validation on parameters raises ConstraintViolationException
+      or HandlerMethodValidationException in newer Spring versions. Handle each explicitly, collect field errors and
+      never leak stack traces or entity internals; use ProblemDetail (RFC 9457) with trace IDs. @ControllerAdvice
+      exception handlers are ordered by specificity; keep domain exceptions like NotFound/Conflict mapped to 4xx,
+      and don't catch Exception into 200/500 silently. Content negotiation uses the Accept header, produces/consumes
+      conditions and registered HttpMessageConverters (Jackson JSON/XML). 415 means unsupported request Content-Type,
+      406 means no acceptable response representation; error handlers must also be able to produce the negotiated
+      media type. Remember Spring Security filters run before DispatcherServlet, so 401/403 JSON needs
+      AuthenticationEntryPoint/AccessDeniedHandler rather than only @RestControllerAdvice.
+    realWorld: |
+      An API returned 500 when a @RequestParam @Min constraint failed because only MethodArgumentNotValidException
+      was handled. Adding handlers for method-validation/constraint exceptions to a ProblemDetail response gave
+      consistent 400s. Another client sent Accept: application/xml and got 406; the team documented JSON-only API
+      or registered an XML converter intentionally instead of silently ignoring Accept.
+    practicalExample: |
+      Validate boundary DTOs with @Valid, map MethodArgumentNotValidException and constraint violations to a 400
+      ProblemDetail with field errors, and configure separate JSON 401/403 handlers in SecurityFilterChain.
+    codeExample: |
+      @RestControllerAdvice
+      class ApiExceptionHandler {
+          @ExceptionHandler(MethodArgumentNotValidException.class)
+          ResponseEntity<ProblemDetail> invalid(MethodArgumentNotValidException ex) {
+              var pd = ProblemDetail.forStatus(HttpStatus.BAD_REQUEST);
+              pd.setTitle("Validation failed");
+              pd.setProperty("errors", ex.getBindingResult().getFieldErrors().stream()
+                  .collect(Collectors.toMap(FieldError::getField, FieldError::getDefaultMessage, (a, b) -> a)));
+              return ResponseEntity.badRequest().body(pd);
+          }
+          @ExceptionHandler(NotFoundException.class)
+          ResponseEntity<ProblemDetail> notFound(NotFoundException ex) {
+              return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                  .body(ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage()));
+          }
+      }
+    commonMistakes: |
+      Handling only MethodArgumentNotValidException and missing parameter/constraint violations; returning stack
+      traces or entity details; catching Exception and returning 200/500 indiscriminately; expecting
+      @RestControllerAdvice to format security filter 401/403 errors; ignoring Content-Type/Accept causing 415/406;
+      validating JPA entities instead of request DTOs.
+    interviewerExpectations: |
+      Distinguish @Valid/@Validated and exception types, design consistent ProblemDetail errors, explain content
+      negotiation/converters and the boundary between MVC exception handling and security filters.
+    followUps:
+      - prompt: "Why doesn't @RestControllerAdvice handle authentication failures from the security filter chain?"
+        answer: "Security filters execute before DispatcherServlet, so their exceptions never reach MVC handler resolution. Configure AuthenticationEntryPoint and AccessDeniedHandler for JSON 401/403 responses and reserve ControllerAdvice for MVC, validation and service exceptions."
+      - prompt: "What causes HTTP 415 vs 406, and how do you debug them?"
+        answer: "415 means the request Content-Type has no matching converter/consumes condition for @RequestBody; 406 means no converter can produce a response acceptable per Accept/produces. Check client headers, consumes/produces mappings, HttpMessageConverters and content negotiation configuration."
+    references:
+      - title: "Spring Framework - Validation"
+        url: https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html
+      - title: "Spring Framework - Exceptions"
+        url: https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-exceptionhandlers.html
+      - title: "Spring Framework - Content Negotiation"
+        url: https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-config/content-negotiation.html
+    related: [dispatcherservlet-request-flow, csrf-cors-rest-api, spring-boot-config-precedence, jwt-stateless-security-filter-chain]
+    frequentlyAsked: false
+  - slug: transactional-isolation-and-db-semantics
+    topic: transactions
+    title: "What does @Transactional isolation actually guarantee, and how do PostgreSQL isolation levels change your code?"
+    difficulty: EXPERT
+    experienceLevel: ARCHITECT
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, transactions, isolation, postgresql, mvcc]
+    quick: |
+      Spring passes isolation to the JDBC connection/transaction manager; the database defines the semantics.
+      PostgreSQL defaults to READ_COMMITTED with MVCC, so statements see committed data at statement start and
+      non-repeatable reads/phantoms are possible across statements, but dirty reads are not. REPEATABLE_READ uses
+      a transaction snapshot; SERIALIZABLE adds SSI aborts that must be retried. Enforce invariants with constraints,
+      atomic updates or versioning rather than isolation alone.
+    detailed: |
+      Isolation anomalies include dirty read, non-repeatable read, phantom read, lost update and write skew. Under
+      PostgreSQL READ_COMMITTED each statement takes a new snapshot: check-then-act read-modify-write can lose
+      updates unless you use optimistic @Version, SELECT FOR UPDATE or an atomic conditional UPDATE. REPEATABLE_READ
+      fixes one snapshot for the transaction, and concurrent conflicting updates can raise serialization failures.
+      SERIALIZABLE uses Serializable Snapshot Isolation and may abort transactions even without lock waits, requiring
+      bounded retry of the whole transaction (SQLState 40001) with idempotency. @Transactional(isolation=...) only
+      takes effect when a new transaction/connection is established; an inner REQUIRED call participates in the
+      existing isolation and Spring may ignore or reject conflicting settings. readOnly is a hint; timeout is
+      passed to the transaction manager/driver. Test concurrency against the real database (Testcontainers
+      PostgreSQL) rather than H2 or mocks, and design idempotent operations for retries.
+    realWorld: |
+      An inventory check read available quantity and saved decremented quantity under READ_COMMITTED, overselling
+      under concurrency. Switching to SERIALIZABLE surfaced bursts of 40001 failures without retry. The final design
+      used an atomic `UPDATE ... WHERE available >= :qty` with an idempotency key; SERIALIZABLE plus bounded retry
+      remained only for complex multi-row workflows.
+    practicalExample: |
+      Use atomic conditional updates or @Version for hot invariants; for multi-row complex invariants use
+      SERIALIZABLE with retry outside the transaction boundary on transient serialization exceptions.
+    codeExample: |
+      @Transactional(isolation = Isolation.SERIALIZABLE, timeout = 5)
+      public void transferTx(long from, long to, BigDecimal amount) {
+          // may throw transient serialization failure; caller retries a new transaction
+      }
+      @Retryable(retryFor = CannotSerializeTransactionException.class, maxAttempts = 3,
+                 backoff = @Backoff(delay = 50))
+      public void transfer(long from, long to, BigDecimal amount) { txService.transferTx(from, to, amount); }
+      // Hot path alternative:
+      @Query("update Inventory i set i.available = i.available - :qty where i.sku = :sku and i.available >= :qty")
+      int reserveAtomically(@Param("sku") String sku, @Param("qty") int qty);
+    commonMistakes: |
+      Assuming REPEATABLE_READ prevents lost updates; using SERIALIZABLE without retry causing user-visible errors;
+      changing isolation on an inner REQUIRED call expecting effect; trusting H2 to match PostgreSQL; doing
+      check-then-act without lock/version/atomic SQL; long transactions increasing conflicts and deadlocks.
+    interviewerExpectations: |
+      Explain database-specific isolation/MVCC behavior and anomalies, Spring's pass-through role, retry
+      requirements for serialization failures, and choosing atomic/optimistic/pessimistic/serializable strategies.
+    followUps:
+      - prompt: "Should a serialization failure be retried inside the same transaction?"
+        answer: "No. The transaction/session is aborted or marked failed, so retry only after the transaction interceptor exits and starts a new transaction with fresh state. Use bounded retries, jitter and an idempotent operation."
+      - prompt: "Why might @Transactional(isolation = ...) on a nested REQUIRED call be ignored?"
+        answer: "With REQUIRED the inner call joins the existing transaction and connection, whose isolation was already established; isolation cannot be changed mid-transaction. Use REQUIRES_NEW for a genuinely independent transaction, accepting extra connections and lock interaction."
+    references:
+      - title: "PostgreSQL Documentation - Transaction Isolation"
+        url: https://www.postgresql.org/docs/current/transaction-iso.html
+      - title: "Spring Framework - @Transactional Settings"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html
+    related: [spring-transaction-propagation, transactional-rollback-rules, optimistic-vs-pessimistic-locking, transaction-isolation-mvcc]
+    frequentlyAsked: false

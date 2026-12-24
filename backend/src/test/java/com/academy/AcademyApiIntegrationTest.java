@@ -1,5 +1,12 @@
 package com.academy;
 
+import com.academy.common.enums.*;
+import com.academy.question.*;
+import com.academy.resource.IngestionClassifier;
+import com.academy.resource.LearningResource;
+import com.academy.resource.LearningResourceRepository;
+import com.academy.resource.ResourceIngestionJob;
+import com.academy.resource.ResourceIngestionJobRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -10,6 +17,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -27,6 +36,30 @@ class AcademyApiIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private SubjectRepository subjectRepository;
+
+    @Autowired
+    private TopicRepository topicRepository;
+
+    @Autowired
+    private QuestionRepository questionRepository;
+
+    @Autowired
+    private QuestionAnswerRepository answerRepository;
+
+    @Autowired
+    private FollowUpQuestionRepository followUpRepository;
+
+    @Autowired
+    private ResourceIngestionJobRepository jobRepository;
+
+    @Autowired
+    private LearningResourceRepository resourceRepository;
+
+    @Autowired
+    private IngestionClassifier ingestionClassifier;
 
     private record TestUser(String email, String password, String token) {
     }
@@ -451,5 +484,443 @@ class AcademyApiIntegrationTest {
         JsonNode config = getJson("/api/admin/ai/config", adminToken);
         assertEquals("openai-compatible", config.get("providerName").asText());
         assertFalse(config.get("available").asBoolean());
+    }
+
+    @Test
+    void adminUserManagementAndUsernameLoginFlow() throws Exception {
+        String adminToken = loginAdmin();
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String username = "priya" + suffix;
+
+        JsonNode created = objectMapper.readTree(mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", username,
+                                "password", "TempPass123",
+                                "displayName", "Priya Candidate",
+                                "email", username + "@test.local"))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.username").value(username))
+                .andExpect(jsonPath("$.role").value("USER"))
+                .andExpect(jsonPath("$.active").value(true))
+                .andReturn().getResponse().getContentAsString());
+        long userId = created.get("id").asLong();
+
+        mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "username", username.toUpperCase(),
+                                "password", "TempPass123"))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("USERNAME_TAKEN"));
+
+        mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice" + suffix + "\",\"password\":\"onlyletters\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("WEAK_PASSWORD"));
+
+        String userToken = objectMapper.readTree(mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", username, "password", "TempPass123"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.username").value(username))
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andReturn().getResponse().getContentAsString()).get("token").asText();
+
+        mockMvc.perform(get("/api/admin/users").header("Authorization", bearer(userToken)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/questions").header("Authorization", bearer(userToken)))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/resources/jobs").header("Authorization", bearer(userToken)))
+                .andExpect(status().isForbidden());
+
+        long questionId = firstQuestion(userToken).get("id").asLong();
+        mockMvc.perform(post("/api/bookmarks").header("Authorization", bearer(userToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"entityType\":\"QUESTION\",\"entityId\":" + questionId + "}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/admin/users/" + userId + "/reset-password")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"NewPass456\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", username, "password", "TempPass123"))))
+                .andExpect(status().isUnauthorized());
+
+        JsonNode relogin = objectMapper.readTree(mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", username, "password", "NewPass456"))))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString());
+        String freshToken = relogin.get("token").asText();
+
+        mockMvc.perform(patch("/api/admin/users/" + userId + "/active")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(false));
+
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", username, "password", "NewPass456"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCOUNT_DISABLED"));
+        mockMvc.perform(get("/api/auth/me").header("Authorization", bearer(freshToken)))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(patch("/api/admin/users/" + userId + "/active")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.active").value(true));
+
+        assertEquals(1, getJson("/api/bookmarks", freshToken).get("totalElements").asInt());
+
+        JsonNode users = getJson("/api/admin/users", adminToken);
+        long adminId = -1;
+        for (JsonNode u : users) {
+            if (u.get("email").asText("").equals("admin@test.local")) adminId = u.get("id").asLong();
+        }
+        assertTrue(adminId > 0);
+        mockMvc.perform(patch("/api/admin/users/" + adminId + "/active")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"active\":false}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CANNOT_DEACTIVATE_SELF"));
+        mockMvc.perform(delete("/api/admin/users/" + adminId)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CANNOT_DELETE_SELF"));
+
+        mockMvc.perform(delete("/api/admin/users/" + userId)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", username, "password", "NewPass456"))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void adminQuestionReviewEditPublishAndFiltersFlow() throws Exception {
+        String adminToken = loginAdmin();
+        TestUser user = registerUser();
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String marker = "reviewmarker" + suffix;
+        String slug = "admin-review-" + suffix;
+        Subject subject = subjectRepository.findBySlug("core-java").orElseThrow();
+        Topic topic = topicRepository.findBySubjectIdAndSlug(subject.getId(), "collections").orElseThrow();
+
+        Question q = new Question();
+        q.setSubjectId(subject.getId());
+        q.setTopicId(topic.getId());
+        q.setSlug(slug);
+        q.setTitle("Draft scenario " + marker);
+        q.setDifficulty(Difficulty.EXPERT);
+        q.setExperienceLevel(ExperienceLevel.SENIOR);
+        q.setQuestionType(QuestionType.SCENARIO);
+        q.setTags("draft,review");
+        q.setPracticalExample("Initial practical example");
+        q.setCodeExample("// initial");
+        q.setCommonMistakes("Initial mistakes");
+        q.setInterviewerExpectations("Initial expectations");
+        q.setReferencesJson("[]");
+        q.setPublicationStatus("DRAFT");
+        q.setFrequentlyAsked(true);
+        q.setSortOrder(9999);
+        q.setCreatedAt(Instant.now());
+        q.setUpdatedAt(Instant.now());
+        q = questionRepository.save(q);
+        long questionId = q.getId();
+        for (AnswerFormat format : AnswerFormat.values()) {
+            QuestionAnswer answer = new QuestionAnswer();
+            answer.setQuestionId(questionId);
+            answer.setAnswerFormat(format);
+            answer.setContent("Draft " + format.name() + " content");
+            answerRepository.save(answer);
+        }
+        FollowUpQuestion existingFollowUp = new FollowUpQuestion();
+        existingFollowUp.setQuestionId(questionId);
+        existingFollowUp.setPrompt("Old prompt");
+        existingFollowUp.setAnswer("Old answer");
+        existingFollowUp.setSortOrder(1);
+        followUpRepository.save(existingFollowUp);
+
+        try {
+            JsonNode draftSearch = getJson("/api/questions?search=" + marker, user.token());
+            assertEquals(0, draftSearch.get("totalElements").asInt());
+            mockMvc.perform(get("/api/questions/" + slug).header("Authorization", bearer(user.token())))
+                    .andExpect(status().isNotFound());
+
+            JsonNode adminList = getJson("/api/admin/questions?status=DRAFT&search=" + marker, adminToken);
+            assertTrue(adminList.isArray() && adminList.size() == 1);
+            assertEquals(questionId, adminList.get(0).get("id").asLong());
+
+            JsonNode detail = getJson("/api/admin/questions/" + questionId, adminToken);
+            assertEquals("DRAFT", detail.get("publicationStatus").asText());
+            assertEquals(1, detail.get("followUps").size());
+            assertFalse(detail.get("answers").get("detailed").asText().isBlank());
+
+            Map<String, Object> update = new java.util.LinkedHashMap<>();
+            update.put("title", "Edited scenario " + marker);
+            update.put("subjectId", subject.getId());
+            update.put("topicId", topic.getId());
+            update.put("difficulty", "HARD");
+            update.put("experienceLevel", "SENIOR");
+            update.put("questionType", "SCENARIO");
+            update.put("javaVersion", "Java 21");
+            update.put("springVersion", "Spring Boot 3.3");
+            update.put("tags", List.of("java", "concurrency", marker));
+            update.put("quick", "Edited quick answer for " + marker);
+            update.put("detailed", "Edited detailed answer with internals and trade-offs.");
+            update.put("realWorld", "Edited real-world explanation from production experience.");
+            update.put("practicalExample", "Edited practical example");
+            update.put("codeExample", "var executor = Executors.newVirtualThreadPerTaskExecutor();");
+            update.put("commonMistakes", "Edited common mistakes");
+            update.put("interviewerExpectations", "Edited expectations");
+            update.put("followUps", List.of(
+                    Map.of("prompt", "First follow-up?", "answer", "First follow-up answer."),
+                    Map.of("prompt", "Second follow-up?", "answer", "Second follow-up answer.")));
+            update.put("references", List.of(Map.of("title", "Java docs", "url", "https://docs.oracle.com/en/java/")));
+            update.put("frequentlyAsked", true);
+            update.put("publicationStatus", "DRAFT");
+
+            JsonNode updated = objectMapper.readTree(mockMvc.perform(put("/api/admin/questions/" + questionId)
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(update)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.title").value("Edited scenario " + marker))
+                    .andExpect(jsonPath("$.followUps.length()").value(2))
+                    .andExpect(jsonPath("$.publicationStatus").value("DRAFT"))
+                    .andReturn().getResponse().getContentAsString());
+            assertEquals("Edited quick answer for " + marker, updated.get("answers").get("quick").asText());
+
+            mockMvc.perform(post("/api/admin/questions/" + questionId + "/publish")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.publicationStatus").value("PUBLISHED"));
+
+            JsonNode filtered = getJson("/api/questions?size=10&search=" + marker
+                    + "&frequentlyAsked=true&difficulty=HARD&scenario=true&type=SCENARIO", user.token());
+            assertEquals(1, filtered.get("totalElements").asInt());
+            assertEquals(questionId, filtered.get("content").get(0).get("id").asLong());
+            assertTrue(filtered.get("content").get(0).get("frequentlyAsked").asBoolean());
+
+            JsonNode publicDetail = getJson("/api/questions/" + slug, user.token());
+            assertEquals("Edited scenario " + marker, publicDetail.get("title").asText());
+            assertEquals(2, publicDetail.get("followUps").size());
+            assertEquals("Edited detailed answer with internals and trade-offs.",
+                    publicDetail.get("answers").get("detailed").asText());
+
+            mockMvc.perform(post("/api/admin/questions/" + questionId + "/unpublish")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.publicationStatus").value("DRAFT"));
+            mockMvc.perform(get("/api/questions/" + slug).header("Authorization", bearer(user.token())))
+                    .andExpect(status().isNotFound());
+        } finally {
+            if (questionRepository.existsById(questionId)) {
+                mockMvc.perform(delete("/api/admin/questions/" + questionId)
+                        .header("Authorization", bearer(adminToken)));
+            }
+            questionRepository.findById(questionId).ifPresent(questionRepository::delete);
+        }
+    }
+
+    @Test
+    void adminIngestionReviewRetryPublishAndDeleteFlow() throws Exception {
+        String adminToken = loginAdmin();
+        TestUser user = registerUser();
+        long adminId = getJson("/api/auth/me", adminToken).get("id").asLong();
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String marker = "ingestedmarker" + suffix;
+        String url = "https://example.com/imported/" + suffix;
+        Subject subject = subjectRepository.findBySlug("core-java").orElseThrow();
+        Topic topic = topicRepository.findBySubjectIdAndSlug(subject.getId(), "collections").orElseThrow();
+
+        ResourceIngestionJob job = new ResourceIngestionJob();
+        job.setUrl(url);
+        job.setStatus("REVIEW");
+        job.setRequestedBy(adminId);
+        job.setSubjectId(subject.getId());
+        job.setTopicLabel(topic.getTitle());
+        job.setTitle("Imported resource " + suffix);
+        job.setSummary("Summary of imported resource " + suffix);
+        job.setGenerationStatus("FAILED");
+        job.setGenerationMessage("Previous generation attempt failed.");
+        job.setQuestionCount(0);
+        job.setStartedAt(Instant.now());
+        job.setCompletedAt(Instant.now());
+        job = jobRepository.save(job);
+        long jobId = job.getId();
+
+        LearningResource resource = new LearningResource();
+        resource.setUrl(url);
+        resource.setTitle("Imported resource " + suffix);
+        resource.setSubjectId(subject.getId());
+        resource.setTopicLabel(topic.getTitle());
+        resource.setSummary("Summary of imported resource " + suffix);
+        resource.setExtractedContent("Extracted content about HashMap internals and resizing for " + marker);
+        resource.setSourceType(ResourceSourceType.INGESTED);
+        resource.setVerified(true);
+        resource.setAttribution("Source: " + url);
+        resource.setCreatedBy(adminId);
+        resource.setPublicationStatus("DRAFT");
+        resource.setIngestionJobId(jobId);
+        resource = resourceRepository.save(resource);
+        long resourceId = resource.getId();
+        job.setResourceId(resourceId);
+        job = jobRepository.save(job);
+
+        JsonNode detail = getJson("/api/admin/resources/jobs/" + jobId, adminToken);
+        assertEquals(jobId, detail.get("job").get("id").asLong());
+        assertEquals(resourceId, detail.get("resource").get("id").asLong());
+        assertTrue(detail.get("resource").get("extractedContent").asText().contains(marker));
+        assertEquals(0, detail.get("questions").size());
+
+        JsonNode duplicate = objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/ingest")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("url", url))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DUPLICATE"))
+                .andExpect(jsonPath("$.duplicate").value(true))
+                .andExpect(jsonPath("$.questionCount").value(0))
+                .andReturn().getResponse().getContentAsString());
+        assertTrue(duplicate.get("message").asText().contains("already imported"));
+
+        JsonNode retried = objectMapper.readTree(mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/retry")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.generationStatus").value("NOT_CONFIGURED"))
+                .andExpect(jsonPath("$.questionCount").value(0))
+                .andExpect(jsonPath("$.duplicate").value(false))
+                .andReturn().getResponse().getContentAsString());
+        assertFalse(retried.get("message").asText().isBlank());
+        assertFalse(retried.get("generationMessage").asText().isBlank());
+
+        LearningResource refreshed = resourceRepository.findById(resourceId).orElseThrow();
+        assertEquals("DRAFT", refreshed.getPublicationStatus());
+        assertTrue(refreshed.getExtractedContent().contains(marker));
+
+        Question draft = new Question();
+        draft.setSubjectId(subject.getId());
+        draft.setTopicId(topic.getId());
+        draft.setSlug("ingested-q-" + suffix);
+        draft.setTitle("Generated draft " + marker);
+        draft.setDifficulty(Difficulty.HARD);
+        draft.setExperienceLevel(ExperienceLevel.SENIOR);
+        draft.setQuestionType(QuestionType.CONCEPTUAL);
+        draft.setTags("hashmap,ingested");
+        draft.setPracticalExample("Practical example for imported question");
+        draft.setCommonMistakes("Common mistakes");
+        draft.setInterviewerExpectations("Expectations");
+        draft.setReferencesJson("[]");
+        draft.setPublicationStatus("DRAFT");
+        draft.setSourceResourceId(resourceId);
+        draft.setIngestionJobId(jobId);
+        draft.setSortOrder(9998);
+        draft = questionRepository.save(draft);
+        long draftId = draft.getId();
+        for (AnswerFormat format : AnswerFormat.values()) {
+            QuestionAnswer answer = new QuestionAnswer();
+            answer.setQuestionId(draftId);
+            answer.setAnswerFormat(format);
+            answer.setContent("Imported draft " + format.name() + " " + marker);
+            answerRepository.save(answer);
+        }
+
+        JsonNode updatedResource = objectMapper.readTree(mockMvc.perform(put("/api/admin/resources/" + resourceId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "title", "Reviewed resource " + marker,
+                                "summary", "Reviewed summary " + marker,
+                                "extractedContent", "Reviewed extracted content " + marker,
+                                "topicLabel", topic.getTitle(),
+                                "author", "Academy Reviewer",
+                                "sourceType", "INGESTED"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("Reviewed resource " + marker))
+                .andReturn().getResponse().getContentAsString());
+        assertEquals("DRAFT", updatedResource.get("publicationStatus").asText());
+
+        JsonNode beforePublishQuestions = getJson("/api/questions?search=" + marker, user.token());
+        assertEquals(0, beforePublishQuestions.get("totalElements").asInt());
+        JsonNode beforePublishResources = getJson("/api/resources?search=" + marker, user.token());
+        assertEquals(0, beforePublishResources.size());
+
+        mockMvc.perform(post("/api/admin/resources/jobs/" + jobId + "/publish")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.publishedQuestions").value(1))
+                .andExpect(jsonPath("$.job.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.resource.publicationStatus").value("PUBLISHED"));
+
+        JsonNode afterPublishQuestions = getJson("/api/questions?search=" + marker, user.token());
+        assertEquals(1, afterPublishQuestions.get("totalElements").asInt());
+        JsonNode publishedQuestion = getJson("/api/questions/ingested-q-" + suffix, user.token());
+        assertEquals("Generated draft " + marker, publishedQuestion.get("title").asText());
+        JsonNode afterPublishResources = getJson("/api/resources?search=" + marker, user.token());
+        assertEquals(1, afterPublishResources.size());
+        assertEquals("Reviewed resource " + marker, afterPublishResources.get(0).get("title").asText());
+
+        JsonNode publishedDetail = getJson("/api/admin/resources/jobs/" + jobId, adminToken);
+        assertEquals("PUBLISHED", publishedDetail.get("job").get("status").asText());
+        assertFalse(publishedDetail.get("job").get("approvedAt").isNull());
+        assertEquals(1, publishedDetail.get("questions").size());
+
+        mockMvc.perform(delete("/api/admin/resources/jobs/" + jobId)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/admin/resources/jobs/" + jobId).header("Authorization", bearer(adminToken)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/questions/ingested-q-" + suffix).header("Authorization", bearer(user.token())))
+                .andExpect(status().isNotFound());
+        assertFalse(questionRepository.existsById(draftId));
+        assertFalse(resourceRepository.existsById(resourceId));
+        assertEquals(0, getJson("/api/resources?search=" + marker, user.token()).size());
+    }
+
+    @Test
+    void ingestionClassifierDetectsSubjectsAndTopicsWithoutAi() {
+        IngestionClassifier.Classification java = ingestionClassifier.classify(
+                "HashMap resize, load factor and collections performance in Java",
+                "HashMap resizing and hashCode collisions in Java collections. HashMap performance and ArrayList trade-offs.",
+                "https://example.com/core-java-hashmap", null, null);
+        assertEquals("core-java", java.subjectSlug());
+        assertNotNull(java.topicSlug());
+
+        IngestionClassifier.Classification spring = ingestionClassifier.classify(
+                "Spring Boot actuator health probes for Kubernetes readiness",
+                "Spring Boot actuator health endpoint, liveness and readiness probes, graceful shutdown, auto-configuration.",
+                "https://example.com/spring-boot-health", null, null);
+        assertEquals("spring-boot", spring.subjectSlug());
+
+        IngestionClassifier.Classification kafka = ingestionClassifier.classify(
+                "Kafka consumer group lag and rebalancing in production",
+                "Apache Kafka consumer groups, offset commits, consumer lag, rebalancing and partitions.",
+                "https://example.com/kafka-lag", null, null);
+        assertEquals("kafka-messaging", kafka.subjectSlug());
+
+        IngestionClassifier.Classification systemDesign = ingestionClassifier.classify(
+                "System design: URL shortener capacity estimation and sharding",
+                "High-level system design for a URL shortener with sharding, caching, load balancer and availability trade-offs.",
+                "https://example.com/system-design", null, null);
+        assertEquals("system-design", systemDesign.subjectSlug());
     }
 }

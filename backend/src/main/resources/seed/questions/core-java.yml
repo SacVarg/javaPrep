@@ -9,6 +9,7 @@ questions:
     questionType: CONCEPTUAL
     javaVersion: "Java 8+"
     tags: [collections, hashmap, equals, hashcode]
+    frequentlyAsked: true
     quick: |
       equals() defines logical equality and hashCode() must return the same value for two objects that are equal.
       HashMap first uses hashCode() to pick a bucket and then equals() to find the key inside that bucket, so an
@@ -80,6 +81,12 @@ questions:
     practicalExample: |
       Pre-size a map that caches tenant settings at startup:
       Map<String, TenantConfig> configs = new HashMap<>((int) (tenants / 0.75f) + 1);
+    codeExample: |
+      int expectedEntries = 100_000;
+      int capacity = (int) (expectedEntries / 0.75f) + 1;
+      Map<String, TenantConfig> configs = new HashMap<>(capacity);
+      for (TenantConfig c : loadTenants()) configs.put(c.id(), c);
+      // Avoid adding entries while another thread iterates/resizes; use ConcurrentHashMap when shared.
     commonMistakes: |
       Confusing capacity with size; expecting HashMap to be thread-safe; using LinkedList-style assumptions about
       iteration order; creating maps with tiny capacity for large datasets.
@@ -94,6 +101,7 @@ questions:
     references:
       - title: "OpenJDK HashMap source"
         url: https://github.com/openjdk/jdk/blob/master/src/java.base/share/classes/java/util/HashMap.java
+    related: [java-equals-hashcode-contract, concurrent-hashmap-vs-hashmap]
 
   - slug: arraylist-vs-linkedlist
     topic: collections
@@ -122,6 +130,16 @@ questions:
     practicalExample: |
       Use ArrayList for API response lists and ArrayDeque for breadth-first traversal:
       Deque<Node> queue = new ArrayDeque<>();
+    codeExample: |
+      List<String> events = new ArrayList<>(256); // pre-sized for a known batch
+      events.add("created");
+      events.get(0);                               // O(1) contiguous access
+      Deque<Node> queue = new ArrayDeque<>();
+      queue.addLast(root);
+      while (!queue.isEmpty()) {
+          Node n = queue.removeFirst();            // FIFO without LinkedList node overhead
+          n.children().forEach(queue::addLast);
+      }
     commonMistakes: |
       Believing LinkedList is faster for frequent middle inserts without measuring; using Vector or Stack from legacy
       code; mutating a list while iterating without using Iterator.remove() or removeIf().
@@ -130,9 +148,12 @@ questions:
     followUps:
       - prompt: How do you remove elements while iterating a list safely?
         answer: Use Iterator.remove(), Collection.removeIf(), or collect into a new list. Removing directly from the list inside a for-each throws ConcurrentModificationException.
+      - prompt: What happens when an ArrayList grows past its capacity?
+        answer: It allocates a larger array (roughly 1.5x for explicit growth, or exactly the required size for bulk addAll), copies existing elements, and publishes the new array; old arrays become garbage, so pre-sizing avoids repeated copying and GC churn.
     references:
       - title: "Java Collections Framework overview"
         url: https://docs.oracle.com/en/java/javase/21/core/java-collections-framework-overview.html
+    related: [java-equals-hashcode-contract, collections-fail-fast-and-immutable-views]
 
   - slug: interface-default-methods-diamond
     topic: oop-solid
@@ -173,6 +194,15 @@ questions:
     interviewerExpectations: |
       Know the three resolution rules (class wins, subinterface wins, conflict must be overridden) and why the feature
       was added for API evolution.
+    followUps:
+      - prompt: Can a default method override a method from Object such as toString()?
+        answer: No. A default method cannot provide an implementation for Object's public methods; the compiler rejects interface declarations of equals(), hashCode() and toString() as default methods.
+      - prompt: When does an abstract class win over an interface default?
+        answer: If a superclass declares an abstract method with the same signature, it takes precedence over an interface default, so the concrete class must implement it. This is why adding a default method to an interface implemented by an abstract class hierarchy can still break compilation.
+    references:
+      - title: "Java Language Specification - Interface Method Declarations"
+        url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-9.html#jls-9.4
+    related: [checked-vs-unchecked-exceptions, sealed-records-pattern-matching]
 
   - slug: checked-vs-unchecked-exceptions
     topic: exceptions-generics
@@ -215,6 +245,17 @@ questions:
     interviewerExpectations: |
       Distinguish recoverable and programming errors, explain boundary translation and centralised API error mapping,
       and mention try-with-resources and cause preservation.
+    followUps:
+      - prompt: How does try-with-resources decide the order resources are closed?
+        answer: Resources are closed in reverse declaration order. If close() throws while another exception is propagating, the close exception is attached as a suppressed exception rather than replacing the original.
+      - prompt: Why should you avoid catching Throwable or Error in business code?
+        answer: Throwable also includes Error subclasses like OutOfMemoryError and StackOverflowError that applications generally cannot recover from, and catching them can leave the process in an inconsistent state. Catch Exception at a boundary; only framework or thread executables isolate Throwable for logging and termination.
+    references:
+      - title: "Java Language Specification - try-with-resources"
+        url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-14.html#jls-14.20.3
+      - title: "Java SE 21 API - Throwable"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Throwable.html
+    related: [custom-annotation-retention, java-serialization-risks]
 
   - slug: streams-lazy-evaluation
     topic: streams-functional
@@ -224,6 +265,7 @@ questions:
     questionType: CONCEPTUAL
     javaVersion: "Java 8+"
     tags: [streams, functional, performance]
+    frequentlyAsked: true
     quick: |
       Stream intermediate operations like map and filter are lazy; nothing runs until a terminal operation such as
       collect or forEach pulls elements. This allows fusion and short-circuiting. Parallel streams use the common
@@ -257,6 +299,328 @@ questions:
     interviewerExpectations: |
       Explain laziness and short-circuiting, know that streams are single-use, and weigh parallel stream benefits
       against the shared ForkJoinPool and blocking risks.
+    followUps:
+      - prompt: Does Collectors.toMap preserve or allow duplicate keys?
+        answer: No. It throws IllegalStateException on duplicate keys unless you pass a merge function such as (a, b) -> b. Also remember toMap rejects null values, unlike groupingBy.
+      - prompt: How do you debug a pipeline that performs no work?
+        answer: Check whether a terminal operation was invoked and whether peek() was used only for debugging. A stream without collect/forEach/findFirst/etc. is never evaluated; also confirm the source is not empty and short-circuit operations like limit/findFirst are not cutting the pipeline earlier than expected.
     references:
       - title: "Java SE 21 API - Stream"
         url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html
+      - title: "Java SE 21 API - Collectors"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Collectors.html
+    related: [streams-collectors-pitfalls, collections-fail-fast-and-immutable-views]
+
+  - slug: sealed-records-pattern-matching
+    topic: oop-solid
+    title: "How do records, sealed hierarchies and pattern matching work together in Java 21, and what are the pitfalls?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+ (record patterns and switch pattern matching finalized in Java 21)"
+    tags: [records, sealed, pattern-matching, java21]
+    quick: |
+      A record is a final shallowly immutable carrier whose canonical constructor, accessors, equals, hashCode and
+      toString are generated; a sealed interface/class limits permitted subtypes so switch over it can be checked for
+      exhaustiveness. Java 21 combines them with record deconstruction patterns such as case Payment(var id, var
+      amount). Pitfalls are trusting record immutability for mutable components, forgetting null handling in switch,
+      and breaking serialization or API compatibility when changing components.
+    detailed: |
+      Records are implicitly final and extend java.lang.Record. The compiler generates a canonical constructor that
+      assigns components, so compact constructors are the place to validate invariants or defensively copy mutable
+      components such as List.copyOf(items); accessors return the stored reference, so a record holding an ArrayList
+      is not deeply immutable. Records also generate equals/hashCode based on all components and a readable toString,
+      which makes them excellent keys and DTOs but poor JPA entities because they have no no-arg constructor and are
+      final. Sealed types declare permits (or infer permitted subclasses in the same compilation unit), and every
+      direct subtype must be final, sealed or non-sealed. This closes the hierarchy for exhaustive switches: when
+      Java 21 pattern matching compiles a switch over a sealed type, it verifies all permitted subtypes are covered,
+      often eliminating a default branch and making new subtypes a compile error rather than a runtime fallthrough.
+      A switch over a reference type with patterns still throws NullPointerException for a null selector unless a
+      case null is present; guarded patterns use when. Dominance rules reject unreachable cases at compile time, and
+      record patterns recursively deconstruct components with var or nested patterns. In serialization, records are
+      serializable if they implement Serializable, but deserialization invokes the canonical constructor and validates
+      components; a rogue stream can still supply out-of-range values, so validation must be in the constructor rather
+      than an invariant assumed by callers. Prefer adding new permitted types and updating exhaustive switch arms in
+      the same change, and keep record component lists small and stable because changing a component changes equals,
+      hashCode and serialized form.
+    realWorld: |
+      A payments service modeled commands as a sealed Command interface with records Pay, Refund and Cancel. An
+      exhaustive switch in the handler forced every new command type to compile-fail until handled, eliminating a
+      default branch that had silently dropped unknown commands in production. A code review caught a record holding
+      a raw List<LineItem> passed into an in-memory cache; copying with List.copyOf in the compact constructor stopped
+      callers from mutating cached totals.
+    practicalExample: |
+      Define sealed events, validate a record in its compact constructor and handle all cases with a pattern switch:
+      sealed interface Event permits Paid, Refunded {}
+      record Paid(String orderId, long amount) implements Event { Paid { if (amount <= 0) throw new IllegalArgumentException("amount"); } }
+      record Refunded(String orderId, long amount) implements Event {}
+      String describe(Event e) {
+          return switch (e) {
+              case Paid(var id, var amount) when amount > 1000 -> "large payment " + id;
+              case Paid(var id, var amount) -> "payment " + id;
+              case Refunded(var id, var amount) -> "refund " + id;
+          };
+      }
+    codeExample: |
+      record LineItem(String sku, int qty) {}
+      record Order(String id, List<LineItem> items) {
+          Order {
+              items = List.copyOf(items); // defensive, unmodifiable snapshot
+          }
+      }
+      String label(Event e) {
+          return switch (e) { // exhaustive over sealed Event, null throws NPE
+              case Paid p -> "paid:" + p.orderId();
+              case Refunded r -> "refund:" + r.orderId();
+          };
+      }
+    commonMistakes: |
+      Assuming records are deeply immutable while storing mutable collections; adding a default branch that defeats
+      exhaustiveness checking; forgetting that a pattern switch throws NPE on null; putting JPA entities in records;
+      exposing record components that leak internal arrays or collections without copies; changing record components
+      without considering serialized compatibility or callers using the canonical constructor.
+    interviewerExpectations: |
+      Explain generated record members and shallow immutability, sealed permits and exhaustive switch semantics,
+      Java 21 record patterns and null/dominance rules, and connect the design to real API and serialization pitfalls.
+    followUps:
+      - prompt: Are records deeply immutable, and how do you make one safe to share?
+        answer: No. Only fields are final; mutable component objects can still change. Defensively copy components in a compact constructor (for example List.copyOf) and prefer immutable component types.
+      - prompt: What happens to an existing switch when a new permitted subtype is added to a sealed interface?
+        answer: An exhaustive pattern switch without a default becomes a compile-time error until the new subtype is handled. A switch with a default keeps compiling and may route the new subtype to the default, so avoid default branches when you want evolution safety.
+    references:
+      - title: "JEP 395: Records"
+        url: https://openjdk.org/jeps/395
+      - title: "JEP 409: Sealed Classes"
+        url: https://openjdk.org/jeps/409
+      - title: "JEP 440: Record Patterns"
+        url: https://openjdk.org/jeps/440
+    related: [interface-default-methods-diamond, record-sealed-serialization-evolution, streams-collectors-pitfalls]
+
+  - slug: streams-collectors-pitfalls
+    topic: streams-functional
+    title: "How do you avoid duplicate-key, ordering and mutable-accumulator bugs when building Maps with Stream collectors?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 17+"
+    tags: [streams, collectors, map, coding]
+    quick: |
+      Collectors.toMap throws IllegalStateException on duplicate keys unless a merge function is supplied and rejects
+      null values; groupingBy defaults to HashMap and rejects a null classifier. Use merge functions with explicit
+      conflict rules, mapFactory/supplier for deterministic LinkedHashMap or sorted TreeMap order, downstream
+      collectors for multi-level aggregation, and avoid mutable shared identity in reduce/collect because parallel
+      streams reuse and combine containers.
+    detailed: |
+      toMap(keyMapper, valueMapper, mergeFunction, mapFactory) builds a map by merging duplicate keys; without the
+      merge function the common merge throws IllegalStateException, which is often desirable for data integrity but
+      surprising in production when upstream duplicates appear. The value mapper is wrapped by Objects.requireNonNull
+      in toMap's merge path, so a null value causes a NullPointerException; groupingBy(keyMapper, downstream) allows
+      null values in groups but not a null classifier result. Default groupingBy returns a HashMap and loses insertion
+      order; pass LinkedHashMap::new as mapFactory when responses or tests depend on order, or TreeMap::new for sorted
+      keys. Prefer downstream collectors such as mapping, summingInt, counting, reducing, flatMapping, filtering and
+      teeing over collecting then looping, but keep them readable. flatMapping requires a Stream supplier per element
+      and is useful for normalizing nested collections; mapping is cheaper for simple transforms. For top-N per group,
+      collectingAndThen with a bounded priority structure can beat collecting a full list, and a multiset group can
+      use counting. Do not mutate a stream source or reuse a Stream; finite streams are required for sorting and
+      full-collection operations. For parallel pipelines, reduction identities must be immutable and associative:
+      reduce(new ArrayList<>(), ...) shares or corrupts lists across splits, while collect(ArrayList::new,
+      ArrayList::add, ArrayList::addAll) is the supported mutable reduction contract. Measure before enabling
+      parallel; a sequential collect over a few thousand rows usually wins and avoids ForkJoinPool contention.
+    realWorld: |
+      An inventory aggregation used toMap(Product::sku, Product::stock) and worked in staging, then threw
+      IllegalStateException in production when duplicate SKU rows arrived from a supplier feed. The team introduced a
+      merge rule summing stock, switched to LinkedHashMap for stable API output, and added a metric for duplicate
+      keys. A separate parallel reduce with a shared ArrayList identity duplicated rows until it was rewritten as a
+      sequential groupingBy.
+    practicalExample: |
+      Sum stock by SKU with deterministic order and an explicit duplicate policy:
+      Map<String, Integer> stockBySku = rows.stream()
+          .collect(Collectors.toMap(
+              Row::sku,
+              Row::quantity,
+              Integer::sum,
+              LinkedHashMap::new));
+    codeExample: |
+      // Duplicate keys are an error unless a merge function resolves them
+      Map<String, Order> byId = orders.stream()
+          .collect(Collectors.toMap(Order::id, Function.identity(), (a, b) -> b));
+
+      // Stable ordering and multi-level aggregation
+      Map<String, Map<Status, Long>> counts = orders.stream()
+          .collect(Collectors.groupingBy(
+              Order::region,
+              TreeMap::new,
+              Collectors.groupingBy(Order::status, Collectors.counting())));
+
+      // Two aggregates in one pass
+      record Stats(long count, long total) {}
+      Stats stats = orders.stream().collect(Collectors.teeing(
+          Collectors.counting(),
+          Collectors.reducing(0L, Order::amount, Long::sum),
+          Stats::new));
+    commonMistakes: |
+      Omitting the merge function and crashing on duplicate keys; assuming groupingBy preserves order; allowing null
+      keys/values into toMap; using a shared mutable identity in reduce; mutating lists inside map/filter; calling
+      findFirst after sorting the whole stream unnecessarily; parallel streams over small inputs or blocking work.
+    interviewerExpectations: |
+      Know toMap's duplicate-key and null behavior, groupingBy's mapFactory and downstream, order guarantees, and the
+      mutable reduction rules for sequential and parallel streams. Expect clean, readable pipeline choices with a
+      concrete duplicate policy rather than collecting everything into lists first.
+    followUps:
+      - prompt: Why does Collectors.toMap throw NullPointerException for a null value, and what can you do instead?
+        answer: Its merge accumulator calls Map.merge, which rejects null values. Use groupingBy with mapping or a manual loop/collect to a map that tolerates nulls, or filter/represent missing values explicitly with Optional or a sentinel before collecting.
+      - prompt: How do you find the top N items per group without collecting every group into a full list?
+        answer: Use groupingBy with a downstream collector that maintains a bounded structure, such as collectingAndThen to a fixed-size heap or a small TreeSet of N elements, or use a merge function that keeps only the top N. Avoid sorting every group's full list when groups are large.
+    references:
+      - title: "Java SE 21 API - Collectors"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Collectors.html
+      - title: "Oracle tutorial - Stream reductions"
+        url: https://docs.oracle.com/en/java/javase/21/core/stream-reductions.html
+    related: [streams-lazy-evaluation, collections-fail-fast-and-immutable-views, sealed-records-pattern-matching]
+
+  - slug: generics-type-erasure-bridge-methods
+    topic: exceptions-generics
+    title: "What does type erasure hide about generics, and how do bridge methods and heap pollution bite you?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [generics, type-erasure, bridge-methods, heap-pollution]
+    quick: |
+      Generic type arguments are erased to their bounds (Object if unbounded), so runtime checks like instanceof
+      List<String> are impossible and overloads cannot differ only by type parameters. The compiler inserts synthetic
+      bridge methods to preserve polymorphism when a subtype narrows a generic supertype, and varargs/raw-type mixing
+      can cause heap pollution. Recover generic types through Class<T>, TypeReference tokens or reflection on fields
+      and superclasses.
+    detailed: |
+      Erasure exists for backward compatibility with pre-Java-5 bytecode. A field List<String> becomes List at
+      runtime, and casts are inserted at use sites; that is why ClassCastException can appear far from the unsafe
+      cast that polluted the collection. A raw List passed into a List<String> variable triggers unchecked warnings,
+      and mixing raw types with varargs creates Object[] arrays that callers can misuse; @SafeVarargs is only legal on
+      static, final or private methods and constructors where the implementation does not store the array. Because
+      type parameters erase, you cannot create new T(), new T[n], catch a type parameter or overload m(List<String>)
+      and m(List<Integer>); use a Class<T> parameter, an IntFunction<T> factory or a creator object. Bridge methods
+      appear via javap when a class implements Comparable<MyType> or overrides a method with a narrowed type: the
+      compiler emits a synthetic method with the erased signature that casts and delegates, so reflection can list
+      both methods and a careless proxy or AOP pointcut can intercept or expose duplicates. Generic type information
+      that survives is in class file signatures for fields, method parameters, return types and superclass/interfaces.
+      Libraries use this for type capture: new TypeReference<List<Order>>() {} creates an anonymous subclass whose
+      generic superclass carries the full type, which Jackson reads to deserialize correctly. Prefer explicit DTOs
+      and records for APIs, validate inputs at boundaries with Class<T>.isInstance and keep @SuppressWarnings local
+      and justified rather than blanketing a class.
+    realWorld: |
+      A generic event bus stored listeners in Map<Class<?>, Listener<?>> and cast during dispatch; a raw registration
+      slipped through an unchecked API and delivered an Order to a Payment listener, producing ClassCastException
+      inside application code. Adding a typed register(Class<T>, Consumer<T>) wrapper and a runtime isInstance check
+      at registration turned the failure into an immediate startup error. Another team's Spring AOP pointcut matched
+      synthetic bridge methods and double-advised a method until they excluded bridge flags.
+    practicalExample: |
+      Capture a generic type safely with a TypeReference and use a Class token to avoid unchecked casts:
+      List<Order> orders = objectMapper.readValue(json, new TypeReference<List<Order>>() {});
+      <T> T decode(String body, Class<T> type) { return objectMapper.readValue(body, type); }
+    codeExample: |
+      // Heap pollution at runtime despite a clean-looking signature
+      @SafeVarargs
+      static <T> List<T> listOf(T... items) { return new ArrayList<>(Arrays.asList(items)); }
+      List<String> names = listOf("a", "b");
+      // Raw escape hatch (unchecked):
+      // List raw = names; raw.add(42); String s = names.get(2); // ClassCastException later
+
+      // Recover a generic type from an anonymous subclass
+      abstract class TypeRef<T> {
+          @SuppressWarnings("unchecked")
+          TypeRef() { this.type = (Class<T>) ((ParameterizedType) getClass().getGenericSuperclass()).getActualTypeArguments()[0]; }
+          final Class<T> type;
+      }
+    commonMistakes: |
+      Believing List<String> retains String at runtime; suppressing unchecked warnings without understanding the
+      unsafe conversion; relying on overloads that erase to the same signature; using raw types in new code;
+      assuming reflection on a method's return type captures local variable generics; forgetting that arrays are
+      covariant and generic arrays are not safely creatable.
+    interviewerExpectations: |
+      Explain erasure and inserted casts, identify bridge methods and why they exist, describe heap pollution and
+      @SafeVarargs limits, and show practical type-token alternatives for runtime generic handling.
+    followUps:
+      - prompt: Why can't you write `<T> T[] toArray()` without an unchecked cast, and how do you fix it?
+        answer: Generic array creation is disallowed because arrays are reified and covariant while generics are erased and invariant. Accept an IntFunction<T[]> generator or a Class<T> and use Array.newInstance(clazz, n), then copy and return the typed array.
+      - prompt: What exactly is a synthetic bridge method?
+        answer: It is compiler-generated bytecode that overrides the erased supertype signature and delegates to the more specific method with casts, preserving polymorphism after erasure. Tools and proxy code should ignore or explicitly account for ACC_BRIDGE/ACC_SYNTHETIC methods.
+    references:
+      - title: "JEP 126 / Generics tutorial - Type Erasure"
+        url: https://docs.oracle.com/javase/tutorial/java/generics/erasure.html
+      - title: "Java Language Specification - Type Erasure"
+        url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-4.html#jls-4.6
+    related: [checked-vs-unchecked-exceptions, reflection-performance-risks, java-serialization-risks]
+
+  - slug: collections-fail-fast-and-immutable-views
+    topic: collections
+    subtopic: list-set-tradeoffs
+    title: "Why does ConcurrentModificationException appear in single-threaded code, and which collection views are actually immutable?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [collections, concurrentmodificationexception, immutability, views]
+    quick: |
+      ArrayList, HashMap and HashSet iterators are fail-fast: they compare a modCount snapshot and throw
+      ConcurrentModificationException when the collection is structurally changed during iteration, even by the same
+      thread. removeIf/Iterator.remove are safe; subList, keySet and Arrays.asList are views backed by the original
+      collection, while List.copyOf/List.of and Collections.unmodifiableList differ in mutability and liveness.
+    detailed: |
+      Fail-fast is a best-effort bug detector, not a concurrency guarantee. A for-each loop compiles to an Iterator;
+      calling list.remove(item) inside it bumps modCount, and the next hasNext/next detects the mismatch and throws.
+      Fix by using Iterator.remove(), removeIf, or iterating over a copy when structural changes are required. A
+      subList is a view with its own bounds; structural modification of the backing list outside the sublist throws
+      ConcurrentModificationException on the next sublist operation, and trimming a list with subList().clear() is a
+      common idiom that must respect those bounds. Arrays.asList is fixed-size: set works, add/remove do not, whereas
+      List.of and List.copyOf are structurally and element-wise immutable and reject nulls (List.copyOf snapshots
+      the source). Collections.unmodifiableList is an unmodifiable view, not an immutable copy: it rejects writes
+      through the wrapper but reflects later changes to the backing list, which surprises caches and responses.
+      Similarly keySet/values/entrySet are backed views; removing from them mutates the map. Iterators for
+      ConcurrentHashMap, CopyOnWriteArrayList and most concurrent collections are weakly consistent or snapshot-based
+      and never throw ConcurrentModificationException, but they may or may not see concurrent updates. Map.of
+      iteration order is unspecified; use LinkedHashMap or an explicit sorted map when order matters. In Java 21
+      SequencedCollection adds getFirst/getLast/reversed views that are often live views of the underlying
+      collection.
+    realWorld: |
+      A config service filtered feature flags with for (Flag f : flags) { if (f.disabled()) flags.remove(f); } and
+      intermittently failed after a refresh. Switching to flags.removeIf(Flag::disabled) fixed the crash. In another
+      service, an endpoint returned Collections.unmodifiableList(cachedFlags) and callers observed values change
+      mid-response when the cache refreshed; snapshotting with List.copyOf made the response stable.
+    practicalExample: |
+      Remove disabled flags in one pass and snapshot a shared cache before exposing it:
+      flags.removeIf(Flag::disabled);
+      List<Flag> snapshot = List.copyOf(sharedFlags); // immutable copy, rejects nulls
+    codeExample: |
+      List<String> list = new ArrayList<>(List.of("a", "b", "c"));
+      for (String s : list) {
+          if (s.equals("b")) list.remove(s); // throws ConcurrentModificationException
+      }
+      list.removeIf("b"::equals); // safe
+
+      List<String> sub = list.subList(0, 1); // view
+      list.add("d"); // structural change to backing list
+      // sub.get(0); // may throw ConcurrentModificationException
+
+      List<String> fixed = Arrays.asList("x", "y"); // fixed-size, set() allowed
+      List<String> immutable = List.of("x", "y");   // rejects set/add/remove and nulls
+    commonMistakes: |
+      Treating ConcurrentModificationException as proof of a threading bug; modifying a list inside a for-each;
+      assuming Collections.unmodifiableList is a snapshot; using Arrays.asList when add/remove is required; assuming
+      keySet/values iteration is stable or doesn't mutate the map; relying on Map.of/Set.of order; holding a subList
+      after modifying the backing list.
+    interviewerExpectations: |
+      Explain fail-fast modCount detection and its single-thread cause, name safe removal options, and clearly
+      distinguish views (subList, keySet, unmodifiableList) from immutable snapshots (List.of/List.copyOf) including
+      null handling and liveness.
+    followUps:
+      - prompt: Is ConcurrentModificationException guaranteed when two threads mutate an ArrayList?
+        answer: No. Fail-fast iteration is best effort and only detects modCount mismatches at certain checks; unsynchronized concurrent mutation is still a data race with undefined behavior. Use a concurrent collection or external synchronization, not reliance on the exception.
+      - prompt: How does List.copyOf differ from Collections.unmodifiableList?
+        answer: List.copyOf creates an independent immutable snapshot and rejects null elements; unmodifiableList wraps the original as a live unmodifiable view, so backing changes remain visible and nulls can pass through.
+    references:
+      - title: "Java SE 21 API - Collection"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/Collection.html
+      - title: "Java SE 21 API - List"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/List.html
+    related: [arraylist-vs-linkedlist, streams-collectors-pitfalls, concurrent-hashmap-vs-hashmap]

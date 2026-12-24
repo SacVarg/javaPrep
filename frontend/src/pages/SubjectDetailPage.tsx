@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpen, Code2, Layers, ListChecks } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Code2, Flame, Layers, ListChecks } from 'lucide-react';
 import { api } from '../services/api';
 import type { SubjectDetail } from '../types/api';
 import { ErrorState, Loading, PageHeader, ProgressBar, Tag } from '../components/ui';
@@ -45,7 +45,17 @@ export default function SubjectDetailPage() {
                 <Tag><Layers className="h-3 w-3" /> {s.topicCount} topics</Tag>
                 <Tag><BookOpen className="h-3 w-3" /> {s.questionCount} questions</Tag>
                 <Tag><ListChecks className="h-3 w-3" /> {s.attemptedCount} attempted</Tag>
+                {!!s.frequentlyAskedCount && <Tag><Flame className="h-3 w-3" /> {s.frequentlyAskedCount} frequently asked</Tag>}
               </div>
+              {s.difficultyCounts && (
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                  {[['Basic', 'EASY'], ['Intermediate', 'MEDIUM'], ['Advanced', 'HARD'], ['Expert', 'EXPERT']].map(([label, key]) => (
+                    <Link key={key} to={`/questions?subject=${s.slug}&difficulty=${key}`} className="rounded-lg border border-slate-200 px-2 py-1 text-slate-500 hover:border-indigo-300 hover:text-indigo-600 dark:border-white/10 dark:text-slate-400">
+                      {label}: <strong>{s.difficultyCounts?.[key] ?? 0}</strong>
+                    </Link>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
           <div className="w-full max-w-xs shrink-0 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-white/[0.06] dark:bg-white/[0.03]">
@@ -77,12 +87,19 @@ export default function SubjectDetailPage() {
             <div key={topic.id} className="card p-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-slate-400">{String(idx + 1).padStart(2, '0')}</span>
                     <h3 className="text-base font-bold">{topic.title}</h3>
                     {topic.level && <Tag>{topic.level}</Tag>}
+                    <Tag>{topic.questionCount} questions</Tag>
+                    {!!topic.frequentlyAskedCount && <Tag className="text-rose-600"><Flame className="h-3 w-3" /> {topic.frequentlyAskedCount} frequent</Tag>}
                   </div>
                   {topic.description && <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{topic.description}</p>}
+                  {topic.difficultyCounts && (
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Basic {topic.difficultyCounts.EASY ?? 0} · Intermediate {topic.difficultyCounts.MEDIUM ?? 0} · Advanced {topic.difficultyCounts.HARD ?? 0} · Expert {topic.difficultyCounts.EXPERT ?? 0}
+                    </p>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-4">
                   <div className="hidden w-36 sm:block">
@@ -106,7 +123,7 @@ export default function SubjectDetailPage() {
                       to={`/questions?subject=${s.slug}&topicId=${topic.id}&subtopicId=${sub.id}`}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-slate-300 dark:hover:border-indigo-500/40"
                     >
-                      {sub.title}
+                      {sub.title}{typeof sub.questionCount === 'number' ? ` (${sub.questionCount})` : ''}
                     </Link>
                   ))}
                 </div>

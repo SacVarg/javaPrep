@@ -24,6 +24,8 @@ export const SUBJECT_ICONS: Record<string, LucideIcon> = {
   workflow: Workflow,
   sparkles: Sparkles,
   bot: Bot,
+  layers: Layers,
+  siren: Shield,
 };
 
 export const NAV_GROUPS: { label: string; items: { to: string; label: string; icon: LucideIcon }[] }[] = [

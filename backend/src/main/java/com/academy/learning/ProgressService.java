@@ -6,6 +6,7 @@ import com.academy.common.ApiException;
 import com.academy.common.enums.EntityType;
 import com.academy.common.enums.ProgressStatus;
 import com.academy.question.QuestionRepository;
+import com.academy.question.QuestionService;
 import com.academy.revision.RevisionSchedule;
 import com.academy.revision.RevisionScheduleRepository;
 import com.academy.revision.SpacedRepetition;
@@ -55,7 +56,8 @@ public class ProgressService {
         if (command.rating() < 1 || command.rating() > 5) {
             throw ApiException.badRequest("INVALID_RATING", "Rating must be between 1 and 5");
         }
-        questionRepository.findById(questionId).orElseThrow(() -> ApiException.notFound("Question"));
+        questionRepository.findByIdAndPublicationStatus(questionId, QuestionService.PUBLISHED)
+                .orElseThrow(() -> ApiException.notFound("Question"));
         Instant now = Instant.now();
         UserProgress progress = progressRepository
                 .findByUserIdAndEntityTypeAndEntityId(userId, EntityType.QUESTION, questionId)
@@ -191,7 +193,7 @@ public class ProgressService {
 
     private void ensureEntityExists(EntityType type, Long id) {
         boolean exists = switch (type) {
-            case QUESTION -> questionRepository.existsById(id);
+            case QUESTION -> questionRepository.findByIdAndPublicationStatus(id, QuestionService.PUBLISHED).isPresent();
             case CODING_PROBLEM -> codingProblemRepository.existsById(id);
             case SYSTEM_DESIGN -> systemDesignRepository.existsById(id);
             case SCENARIO -> scenarioRepository.existsById(id);

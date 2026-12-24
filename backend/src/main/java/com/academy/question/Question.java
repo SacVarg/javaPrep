@@ -71,6 +71,18 @@ public class Question {
     @Column(name = "references_json", columnDefinition = "text")
     private String referencesJson;
 
+    @Column(name = "publication_status", nullable = false, length = 20)
+    private String publicationStatus = "PUBLISHED";
+
+    @Column(name = "frequently_asked", nullable = false)
+    private boolean frequentlyAsked;
+
+    @Column(name = "source_resource_id")
+    private Long sourceResourceId;
+
+    @Column(name = "ingestion_job_id")
+    private Long ingestionJobId;
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 
@@ -83,5 +95,9 @@ public class Question {
     @PreUpdate
     void preUpdate() {
         updatedAt = Instant.now();
+    }
+
+    public boolean isPublished() {
+        return "PUBLISHED".equals(publicationStatus);
     }
 }

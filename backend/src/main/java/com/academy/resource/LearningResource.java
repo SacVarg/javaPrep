@@ -58,6 +58,19 @@ public class LearningResource {
     @Column(name = "created_by")
     private Long createdBy;
 
+    @Column(name = "extracted_content", columnDefinition = "text")
+    private String extractedContent;
+
+    @Column(name = "publication_status", nullable = false, length = 20)
+    private String publicationStatus = "PUBLISHED";
+
+    @Column(name = "ingestion_job_id")
+    private Long ingestionJobId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
+
+    public boolean isPublished() {
+        return "PUBLISHED".equals(publicationStatus);
+    }
 }
