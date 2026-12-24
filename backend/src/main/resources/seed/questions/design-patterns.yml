@@ -1,0 +1,217 @@
+subject: design-patterns
+questions:
+  - slug: singleton-best-way-java
+    topic: creational
+    title: What is the best way to implement a singleton in Java, and why are enums often recommended?
+    difficulty: EASY
+    experienceLevel: JUNIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [design-patterns, singleton, creational]
+    quick: |
+      An enum singleton is concise, thread-safe, serialization-safe and immune to reflection attacks. A static final
+      holder class (initialization-on-demand holder) is also robust when you need inheritance or lazy init. Avoid
+      naive lazy init without synchronization or double-checked locking without volatile.
+    detailed: |
+      Singletons are appropriate for stateless services, configuration registries or resources where exactly one
+      instance is genuinely required. In application code, dependency injection containers already manage single
+      instances and are easier to test. If you need a language-level singleton, the single-element enum has
+      serialization and reflection guarantees built in and handles multi-threaded initialization via class loading.
+      Initialization-on-demand holder uses a static nested class loaded lazily and safely by the JVM. Eager static
+      final is simple but initialized at class load. Double-checked locking works only with a volatile field. Avoid
+      singletons as global mutable state: they complicate tests and hide dependencies, and in clustered services they
+      are per-JVM, not global.
+    realWorld: |
+      A legacy config holder used unsynchronized lazy init and occasionally created two instances during startup
+      under load. Replacing it with a DI-managed bean and, for a utility library, an enum singleton removed the race
+      and simplified tests.
+    practicalExample: |
+      An enum singleton is ideal for a small library without DI; in Spring, a default-scoped @Service bean is the
+      idiomatic equivalent.
+    codeExample: |
+      public enum ClockProvider {
+          INSTANCE;
+          public Instant now() { return Instant.now(); }
+      }
+    commonMistakes: |
+      Broken lazy initialization; forgetting serialization/reflection holes in plain classes; using singleton as a
+      global mutable bag; confusing per-JVM singleton with cluster-wide uniqueness.
+    interviewerExpectations: |
+      Mention enum guarantees, holder idiom, volatile DCL, and the trade-off with dependency injection and testability.
+    references:
+      - title: "Effective Java - Creating and destroying objects"
+        url: https://www.oracle.com/java/technologies/effective-java-third-edition.html
+
+  - slug: factory-vs-abstract-factory
+    topic: creational
+    title: "Factory Method vs Abstract Factory: how do they differ and when do you need each?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [design-patterns, factory, creational]
+    quick: |
+      Factory Method delegates creation of one product to subclasses or a method that returns a product interface.
+      Abstract Factory creates families of related products through one interface, ensuring products from
+      different families are not mixed. Use Abstract Factory when multiple related types must vary together.
+    detailed: |
+      A simple factory is a static or injected method switching on config to return an implementation, useful for
+      hiding constructors. Factory Method defines an interface with a create method and lets subclasses decide the
+      concrete type. Abstract Factory exposes multiple create methods, for example Button createButton() and
+      Checkbox createCheckbox(), implemented per theme or provider family. In modern Java you often replace factory
+      hierarchies with a Map<Key, Supplier<Strategy>> registry, sealed interfaces with pattern matching, or DI
+      configuration. The key distinction is one product vs a coherent product family. Avoid factories that merely
+      wrap `new` with no variation; they add indirection without value.
+    realWorld: |
+      A payment module used an Abstract Factory per provider family (payment intent + refund + webhook verifier) so
+      Stripe and Adyen implementations could not be mixed accidentally during configuration changes.
+    practicalExample: |
+      A Map<String, Notifier> registry injected by Spring maps channel names to implementations; adding email or SMS
+      does not touch the caller.
+    codeExample: |
+      interface Notifier {
+          void send(String message);
+      }
+      @Component
+      class NotifierRegistry {
+          private final Map<String, Notifier> notifiers;
+          NotifierRegistry(List<Notifier> list) {
+              this.notifiers = list.stream().collect(Collectors.toMap(Notifier::channel, Function.identity()));
+          }
+          Notifier forChannel(String channel) { return notifiers.get(channel); }
+      }
+    commonMistakes: |
+      Using Abstract Factory when only one product varies; letting factories grow into god classes; hiding required
+      constructor dependencies; returning null instead of throwing or using Optional.
+    interviewerExpectations: |
+      Contrast single-product creation vs product families, show a modern DI/registry alternative, and discuss
+      trade-offs of indirection.
+
+  - slug: decorator-vs-proxy-pattern
+    topic: structural
+    title: "Decorator vs Proxy: they both wrap an object, so how do you distinguish and apply them?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [design-patterns, decorator, proxy, structural]
+    quick: |
+      Decorator adds behavior or responsibilities to an object transparently, often stacking multiple behaviors and
+      used for cross-cutting features like caching or compression. Proxy controls access to the wrapped object,
+      for lazy loading, security, remote calls or transaction management. Both implement the same interface and
+      delegate, but the intent differs: composition of features vs access control/indirection.
+    detailed: |
+      A decorator takes the same interface in its constructor and delegates while adding behavior before or after;
+      multiple decorators compose, e.g., a compressed, encrypted, cached file source. A proxy typically manages the
+      lifecycle or access to a target, sometimes creating it lazily, enforcing permissions, or performing
+      transactional/AOP behavior. In Java, dynamic proxies generated at runtime implement interfaces for
+      cross-cutting concerns, while decorators are explicit classes you compose in code or configuration. Watch out
+      for decorators that change identity or equals semantics, ordering dependencies, and proxy self-invocation
+      bypass. Prefer the simplest explicit solution; AOP proxies are powerful but harder to trace.
+    realWorld: |
+      An e-commerce service wrapped its PricingClient with a caching decorator and a metrics decorator, both explicit
+      classes composed in configuration. A separate dynamic proxy handled @Transactional at the service boundary;
+      keeping the concerns apart made unit tests straightforward.
+    practicalExample: |
+      new CachedPricingClient(new MetricsPricingClient(new HttpPricingClient(baseUrl))) expresses decorator
+      composition cleanly.
+    codeExample: |
+      interface PricingClient { Price quote(String sku); }
+      class CachedPricingClient implements PricingClient {
+          private final PricingClient delegate;
+          private final Cache<String, Price> cache;
+          public Price quote(String sku) {
+              return cache.get(sku, k -> delegate.quote(k));
+          }
+      }
+    commonMistakes: |
+      Calling a wrapper a decorator when it actually controls access; building deep stacks that are hard to reason
+      about; forgetting equals/hashCode delegation; relying on concrete types so decorators cannot compose.
+    interviewerExpectations: |
+      Explain same-interface wrapping, intent difference, composition vs control, and mention Java dynamic proxies
+      for cross-cutting concerns.
+
+  - slug: strategy-pattern-replace-ifs
+    topic: behavioral
+    title: How does the Strategy pattern replace large if/else chains, and when is a simple switch better?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [design-patterns, strategy, clean-code]
+    quick: |
+      Encapsulate each algorithm behind a common interface and select the implementation at runtime via a map or
+      injected lookup. This removes branching in the caller and makes each algorithm independently testable. A
+      simple switch is still better when there are few stable cases, little logic, or the choice is naturally
+      exhaustive over a sealed type.
+    detailed: |
+      Strategy turns conditional behavior into polymorphism. Define an interface PricingStrategy { BigDecimal
+      price(Order o); } and implementations for regular, VIP and promotional pricing. Callers depend on the
+      interface and a registry keyed by a plan or enum select the strategy. Benefits: open/closed adherence, isolated
+      tests and easy config-driven selection. Costs: more classes and indirection. In modern Java, sealed interfaces
+      with pattern-matching switches give exhaustiveness checking and keep related cases together, which is excellent
+      for small closed sets. Use Strategy when variants are injected, configured, or have substantial independent
+      logic; keep the switch when the set is closed, small and the branches are one-liners.
+    realWorld: |
+      A checkout service had a 200-line if/else on discount codes. Extracting a DiscountStrategy per code, discovered
+      via Spring beans, made adding codes a new class plus tests and removed a production hotspot of merge conflicts.
+    practicalExample: |
+      Map of strategy beans keyed by plan type; unknown plan fails fast at startup or returns a clear 400 error.
+    codeExample: |
+      interface DiscountStrategy {
+          BigDecimal apply(BigDecimal total);
+      }
+      record Discounts(Map<DiscountType, DiscountStrategy> byType) {
+          BigDecimal apply(DiscountType type, BigDecimal total) {
+              return byType.getOrDefault(type, DiscountStrategy.NONE).apply(total);
+          }
+      }
+    commonMistakes: |
+      Creating a strategy interface with one implementation; letting the registry map return null silently;
+      duplicate branching hidden inside strategies; over-engineering trivial switches.
+    interviewerExpectations: |
+      Show refactoring from branching to polymorphism, discuss registry/DI selection, and weigh against sealed
+      switch exhaustiveness.
+
+  - slug: open-closed-pragmatic
+    topic: architecture-principles
+    title: What does the Open/Closed Principle mean in practice, and when can over-application hurt?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [solid, architecture, design]
+    quick: |
+      Open for extension, closed for modification: you should be able to add new behavior without editing existing
+      stable code, usually via interfaces, dependency inversion, or polymorphism. In practice it means protecting
+      the areas that change often; blindly creating abstractions for every class leads to speculative generality
+      and indirection.
+    detailed: |
+      OCP is about managing the direction of dependencies so new features plug in instead of causing ripple edits.
+      For example, a notification dispatcher accepts a list of Notifier implementations discovered by DI, so adding
+      a channel does not change dispatcher code. In Java, interfaces, strategy, template method and sealed
+      hierarchies with pattern matching can all support extension. But you do not know all axes of change upfront;
+      premature abstraction for one hypothetical variant adds interfaces, factories and boilerplate that slow down
+      readers. A pragmatic approach is to wait for a second or third variation (rule of three), keep modules cohesive
+      and use tests to make changes safe. The related SOLID ideas: single responsibility for focused classes, Liskov
+      substitution so implementations remain interchangeable, interface segregation for narrow contracts, and
+      dependency inversion to depend on abstractions at boundaries.
+    realWorld: |
+      A team extracted an interface for every repository and service before any second implementation existed,
+      creating hundreds of boilerplate files. Later they kept interfaces at external boundaries and tests, while
+      internal classes stayed concrete, improving readability without breaking extensibility.
+    practicalExample: |
+      A new payment provider is added by implementing PaymentGateway and registering it, while core checkout code
+      remains untouched.
+    codeExample: |
+      interface PaymentGateway {
+          PaymentResult charge(PaymentRequest request);
+      }
+      // CheckoutService depends only on the interface; new providers plug in via DI.
+    commonMistakes: |
+      One interface per class with a single implementation everywhere; abstractions that leak implementation
+      details; using inheritance to extend behavior when composition is simpler; confusing OCP with never editing
+      code.
+    interviewerExpectations: |
+      Explain extension via abstractions and dependency direction, give a concrete Java/Spring example, and discuss
+      the trade-off with speculative abstraction and YAGNI.

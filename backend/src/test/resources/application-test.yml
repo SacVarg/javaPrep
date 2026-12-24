@@ -1,0 +1,42 @@
+spring:
+  datasource:
+    url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/academy_test}
+    username: ${TEST_DB_USERNAME:postgres}
+    password: ${TEST_DB_PASSWORD:postgres}
+    hikari:
+      maximum-pool-size: 6
+  jpa:
+    hibernate:
+      ddl-auto: validate
+
+app:
+  jwt:
+    secret: "test-only-jwt-secret-key-with-at-least-sixty-four-bytes-of-entropy-0123456789"
+    expiration-minutes: 60
+  cors:
+    allowed-origins: http://localhost:5173
+  registration:
+    enabled: true
+  admin-email: ""
+  seed:
+    enabled: true
+    only: false
+  demo-user:
+    email: ""
+    password: ""
+    display-name: Demo Engineer
+  bootstrap-admin:
+    email: admin@test.local
+    password: AdminPass123!
+    display-name: Test Admin
+  rate-limit:
+    auth-per-minute: 10000
+  ai:
+    api-key: ""
+    enabled: true
+    daily-request-limit: 40
+
+logging:
+  level:
+    root: WARN
+    com.academy: INFO

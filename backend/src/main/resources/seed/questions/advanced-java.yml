@@ -1,0 +1,215 @@
+subject: advanced-java
+questions:
+  - slug: reflection-performance-risks
+    topic: reflection-annotations
+    title: What are the costs and risks of using reflection in production Java code?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [reflection, performance, annotations]
+    quick: |
+      Reflection allows inspecting and invoking classes, methods and fields at runtime, but lookups are slower than
+      direct calls, break compile-time safety and can bypass access checks. Frameworks mitigate cost by caching
+      Method/Field handles and using MethodHandles or generated code; use reflection for framework-style generic code,
+      not hot loops.
+    detailed: |
+      Every Class.forName, getDeclaredMethod or field access performs lookup and access checks, and reflective
+      invocation prevents some JIT inlining. Calling setAccessible(true) can break encapsulation and, on Java 17+ with
+      strong encapsulation, fails for JDK internals unless flags are opened. Reflection also hides dependencies from
+      static analysis and native-image tooling. Libraries such as Spring, Jackson and Hibernate discover metadata once,
+      cache it in ConcurrentHashMap, and often switch to MethodHandle, LambdaMetafactory or bytecode generation for
+      repeated calls. Use reflection for plugins, annotation processing or generic mapping where statically unknown
+      types are the point. Keep it out of per-request tight loops, validate inputs carefully and prefer interfaces or
+      code generation when performance and safety matter.
+    realWorld: |
+      A custom CSV mapper used getDeclaredFields on every row, causing high CPU and allocation. Caching Field handles
+      per class and using a MethodHandle cut mapping cost by an order of magnitude; the safer long-term fix was
+      compile-time generated mappers.
+    practicalExample: |
+      A plugin loader scans implementations of an interface using ServiceLoader instead of reflecting over classpath
+      names manually.
+    codeExample: |
+      Method m = service.getClass().getMethod("handle", Request.class); // cache this
+      Object result = m.invoke(service, request);
+      // Better for repeated calls: MethodHandle handle = MethodHandles.lookup().unreflect(m);
+    commonMistakes: |
+      Looking up methods on every invocation; using setAccessible to poke at JDK internals; reflecting on fields
+      without handling inheritance; ignoring InvocationTargetException's real cause.
+    interviewerExpectations: |
+      Mention caching, access checks, JIT impact, encapsulation/strong modules and safer alternatives such as
+      interfaces, MethodHandles or code generation.
+    followUps:
+      - prompt: How do you unwrap an exception thrown by a reflective call?
+        answer: Method.invoke wraps it in InvocationTargetException; inspect getCause() and rethrow or handle the real cause.
+    references:
+      - title: "Java Reflection API"
+        url: https://docs.oracle.com/javase/tutorial/reflect/
+
+  - slug: custom-annotation-retention
+    topic: reflection-annotations
+    title: How do you design a custom annotation and why is retention policy important?
+    difficulty: EASY
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [annotations, reflection, api-design]
+    quick: |
+      Declare an @interface with a @Retention policy and @Target. RUNTIME retention is required for reflection-based
+      frameworks, CLASS is for bytecode tools, SOURCE is for compile-time processors. Give attributes sensible
+      defaults and document behaviour clearly.
+    detailed: |
+      An annotation type is defined with public @interface Name { String value() default ""; } and meta-annotated.
+      @Retention(RUNTIME) keeps it in class files and makes it visible via getAnnotation; CLASS is visible to bytecode
+      analyzers but not reflection; SOURCE is discarded after compilation, useful for Lombok-style processors or
+      warnings. @Target restricts where it may be applied, and @Documented exposes it in generated docs. A framework
+      using runtime annotations scans at startup, validates configuration and fails fast on misuse. Prefer a focused
+      annotation with explicit attributes over stringly-typed conventions, and combine with Bean Validation or AOP
+      only when the proxy boundary is understood.
+    realWorld: |
+      A team created @Audit with default SOURCE retention, so the runtime aspect never saw it and audit events were
+      silently missing. Changing to RUNTIME and adding a startup test that verifies annotated methods were detected
+      prevented recurrence.
+    practicalExample: |
+      A @Retry(maxAttempts = 3, backoffMillis = 200) annotation read by an AOP aspect at startup.
+    codeExample: |
+      @Retention(RetentionPolicy.RUNTIME)
+      @Target(ElementType.METHOD)
+      public @interface Retry {
+          int maxAttempts() default 3;
+          long backoffMillis() default 200;
+      }
+    commonMistakes: |
+      Forgetting @Retention (defaults to CLASS) and wondering why reflection cannot see it; using annotations for
+      logic that belongs in code; not validating attribute values.
+    interviewerExpectations: |
+      Explain the three retention policies, targets, how frameworks read annotations and why RUNTIME matters.
+
+  - slug: jdk-proxy-vs-cglib
+    topic: dynamic-proxies
+    title: "JDK dynamic proxies vs CGLIB proxies: how does Spring decide which to use, and what are the pitfalls?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, aop, proxies, cglib]
+    quick: |
+      JDK proxies implement interfaces and delegate to an InvocationHandler; CGLIB subclasses the target class via
+      generated bytecode. Spring uses JDK proxies when the bean implements interfaces unless proxyTargetClass=true,
+      which is the Boot default. Class-based proxies cannot intercept final methods or private methods, and both fail
+      to intercept self-invocation.
+    detailed: |
+      A JDK proxy is a new class implementing the target interfaces; callers must depend on the interface. CGLIB
+      (repackaged in Spring Core) creates a subclass, overriding non-final methods and calling super through a
+      MethodInterceptor. It works without interfaces but cannot proxy final classes or final methods, and constructors
+      run twice (proxy plus target). Spring Boot defaults spring.aop.proxy-target-class=true to avoid injection
+      surprises. The biggest AOP pitfall is self-invocation: calling this.method() inside the same bean bypasses the
+      proxy, so @Transactional or @Cacheable on that call does nothing. Fix it by moving the call to another bean or
+      injecting a self-reference; also consider AspectJ weaving only if truly required.
+    realWorld: |
+      An order service called its own @Transactional persist() helper and saw partial writes committed after an
+      exception because no transaction was started on the self-call. Extracting the helper into a separate bean fixed
+      the boundary and made the rollback test pass.
+    practicalExample: |
+      A @Transactional method calling another @Transactional method in the same class joins no transaction from a
+      proxy; the second annotation is ignored.
+    codeExample: |
+      @Service
+      class OrderService {
+          private final OrderRepository repo;
+          @Transactional
+          public void place(Order order) { repo.save(order); } // called through proxy: works
+          public void retry() { this.place(new Order()); }      // self-invocation: no transaction
+      }
+    commonMistakes: |
+      Expecting @Transactional on private or final methods to work; self-invocation; injecting a concrete class while
+      JDK proxies are forced; believing CGLIB can proxy final classes.
+    interviewerExpectations: |
+      Contrast interfaces vs subclassing, explain Boot's default, and clearly describe self-invocation and final/private
+      method limitations.
+    followUps:
+      - prompt: How can you fix self-invocation?
+        answer: Move the annotated method to a different bean, inject the bean into itself with @Lazy, or use TransactionTemplate/AspectJ weaving when justified.
+    references:
+      - title: "Spring Framework - Proxying mechanisms"
+        url: https://docs.spring.io/spring-framework/reference/core/aop/proxying.html
+
+  - slug: nio-buffers-selectors
+    topic: io-nio
+    title: How do NIO buffers, channels and selectors enable high-concurrency I/O with few threads?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [nio, io, networking, performance]
+    quick: |
+      NIO channels perform non-blocking reads and writes into ByteBuffers, and a Selector lets one thread monitor many
+      channels for readiness events. Instead of one thread blocked per connection, a small event loop multiplexes
+      readiness and processes only channels that have data.
+    detailed: |
+      A Buffer has position, limit and capacity; you flip() after a read before reading data out, clear() or
+      compact() before reading more. Channels are bi-directional and can be file or network channels. A
+      Selector registers channels with interest ops such as OP_READ/OP_WRITE, and select() returns keys whose channels
+      are ready; the event loop must remove cancelled keys and perform non-blocking operations promptly so one slow
+      handler does not stall all connections. This is the model behind Netty, Reactor and servlet async I/O. It excels
+      at many mostly idle connections (chat, gateways, WebSockets) with fewer OS threads, but complexity moves into
+      state machines and framing. Virtual threads in Java 21 simplify blocking-style code while the runtime multiplexes
+      underneath, covering many high-concurrency I/O cases more simply.
+    realWorld: |
+      A gateway with 10k WebSocket connections moved from thread-per-connection to Netty NIO and cut thread memory
+      dramatically while keeping tail latency predictable. For a simpler internal service, the team chose virtual
+      threads with blocking IO instead of hand-written selectors.
+    practicalExample: |
+      A proxy event loop reads available bytes into a buffer, parses complete frames, then re-registers OP_WRITE only
+      when the outbound buffer has pending data.
+    codeExample: |
+      ByteBuffer buffer = ByteBuffer.allocate(1024);
+      int read = channel.read(buffer);
+      if (read > 0) {
+          buffer.flip();
+          process(buffer);
+          buffer.clear();
+      }
+    commonMistakes: |
+      Forgetting flip() between read and get; performing blocking work on the selector loop; not handling partial
+      reads or writes; registering OP_WRITE continuously and spinning the selector.
+    interviewerExpectations: |
+      Explain buffer lifecycle, non-blocking channels and selector readiness, relate to Netty/Reactor, and be able to
+      compare with virtual threads.
+
+  - slug: java-serialization-risks
+    topic: serialization
+    title: Why is native Java serialization discouraged, and when would you still encounter it?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [serialization, security, serialVersionUID]
+    quick: |
+      Native serialization writes object graphs with class metadata, is fragile across class changes, bypasses
+      constructors and has a history of deserialization vulnerabilities. Prefer JSON or protobuf for APIs and
+      messaging. You still meet it in RMI, old session replication, some caches and frameworks that persist objects.
+    detailed: |
+      ObjectOutputStream/OISerialize the whole graph, requiring Serializable everywhere, and compatibility depends on
+      serialVersionUID and field shapes. Deserialization allocates objects without running constructors, which enables
+      gadget-chain attacks when untrusted bytes are read. It is verbose, slow compared to binary formats like
+      protobuf, and leaks internal type structure. Modern systems define explicit DTOs and use Jackson JSON, Avro or
+      Protobuf with schema evolution rules. If legacy serialization is unavoidable, never deserialize untrusted input,
+      use ObjectInputFilter to allowlist classes, pin serialVersionUID and keep DTOs separate from entities. Java
+      serialization is also used internally by some RMI/JMX endpoints and session managers.
+    realWorld: |
+      A cache stored Serializable domain entities. Adding a field without care broke rollouts with
+      InvalidClassException and old cached objects blocked deployments. Switching cache values to JSON with a version
+      field and TTLs removed the coupling.
+    practicalExample: |
+      Define serialVersionUID explicitly on legacy Serializable classes and set ObjectInputFilter on any
+      ObjectInputStream accepting external data.
+    codeExample: |
+      // Prefer explicit DTOs:
+      record OrderDto(long id, String status) {}
+      // Serialize with Jackson instead of ObjectOutputStream
+      byte[] json = objectMapper.writeValueAsBytes(orderDto);
+    commonMistakes: |
+      Serializing JPA entities with lazy relations; changing fields without serialVersionUID; deserializing untrusted
+      streams; assuming Java serialization is a stable long-term persistence format.

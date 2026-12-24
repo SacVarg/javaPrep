@@ -1,0 +1,243 @@
+subject: redis-caching
+questions:
+  - slug: cache-aside-stampede
+    topic: caching-strategies
+    title: Explain cache-aside and how you prevent cache stampedes and penetration.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Redis 7.x"
+    tags: [redis, caching, cache-aside, stampede]
+    quick: |
+      Cache-aside: read cache first; on miss load from DB, write to cache with TTL, return. Stampede happens when
+      many requests miss the same hot key simultaneously; mitigate with request coalescing/locks, probabilistic
+      early expiry or stale-while-revalidate. Penetration for nonexistent keys is mitigated by caching negative
+      results briefly and validating input.
+    detailed: |
+      Cache-aside (lazy loading) keeps cache and DB loosely coupled; writes usually update DB then delete cache.
+      Failure modes: stale data during TTL, thundering herd on expiry, and cache penetration from requests for
+      missing keys. For hot keys, use single-flight (per-key lock or in-process synchronized map plus distributed
+      lock) so only one thread loads; others wait or serve stale. TTL jitter prevents synchronized expiry across
+      many keys. Stale-while-revalidate or soft TTL lets one worker refresh while others see old value. Negative
+      caching with short TTL protects DB from repeated misses on bogus IDs (validate IDs first). Also consider
+      bounded local L1 cache with Caffeine for extremely hot immutable data, with invalidation/event pub-sub aware
+      trade-offs. Avoid caching everything: measure hit ratio, latency and DB load, and always guard against Redis
+      unavailability with timeouts and fallback to DB (with bulkheads to avoid DB meltdown).
+    realWorld: |
+      A product page cache expired every 60 seconds for a popular item and caused DB CPU spikes. Adding 10% TTL
+      jitter plus a per-key Redis lock with double-check cut the spikes; a small negative cache handled invalid IDs
+      and reduced useless DB lookups.
+    practicalExample: |
+      get(key): check Caffeine/Redis; on miss acquire SET NX lock with short TTL; re-check; load DB; set with TTL +
+      jitter; release lock. On Redis timeout, fall back to DB with concurrency limit.
+    codeExample: |
+      String value = redis.get(key);
+      if (value != null) return deserialize(value);
+      if (redis.setIfAbsent("lock:" + key, "1", Duration.ofSeconds(5))) {
+          try {
+              value = redis.get(key); // double-check
+              if (value == null) {
+                  value = loadFromDb(key);
+                  redis.set(key, value, Duration.ofSeconds(300 + random.nextInt(60)));
+              }
+          } finally {
+              redis.delete("lock:" + key);
+          }
+      } else {
+          // wait/retry briefly or serve stale value
+      }
+    commonMistakes: |
+      No TTL or all keys expiring at once; locking without timeout/owner token; caching nonexistent entities
+      forever; no degradation plan when Redis is down; updating only cache and not DB.
+    interviewerExpectations: |
+      Explain the pattern and failure modes, propose stampede/penetration mitigations, TTL jitter and fallback
+      behavior when cache is unavailable.
+    followUps:
+      - prompt: Why is deleting the cache after a DB update usually safer than updating it?
+        answer: Updating cache after DB write has race conditions with concurrent reads loading old data; delete-then-load with TTL converges better, though even delete has a race that TTL and versioning/change events mitigate.
+    references:
+      - title: "Redis docs - Client-side caching and patterns"
+        url: https://redis.io/docs/latest/develop/clients/client-side-caching/
+
+  - slug: redis-data-structures-use-cases
+    topic: data-structures
+    title: Which Redis data structures would you use for leaderboards, rate limiting, sessions and unique counts?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Redis 7.x"
+    tags: [redis, data-structures, design]
+    quick: |
+      Leaderboards: sorted sets (ZADD/ZREVRANGE). Rate limiting: string counters with INCR + EXPIRE or sorted sets
+      for sliding windows via Lua. Sessions: hash per session with TTL. Unique counts: HyperLogLog for approximate
+      cardinality; exact membership uses sets or bitmaps for dense integer ids. Streams handle event logs/queues.
+    detailed: |
+      Strings suit counters, tokens, simple cache values, and locking (SET NX PX). Hashes are memory-efficient
+      objects like sessions or profiles with field updates. Lists are deques for simple queues but lack ack;
+      Streams provide consumer groups and ack for durable-ish event processing. Sorted sets rank members by score
+      and support range queries and rank (leaderboards, delayed queues with timestamps as scores). Sets give
+      membership/uniqueness (tags, online users); bitmaps excel at per-user boolean daily flags; HyperLogLog gives
+      ~0.81% standard error unique counts using fixed 12KB regardless of cardinality. Choose based on access
+      pattern and memory; use Lua or functions for multi-key atomic operations. Remember Redis is in-memory: plan
+      memory, maxmemory policy and persistence per use case.
+    realWorld: |
+      A game leaderboard used a sorted set per season with ZADD and ZREVRANGE WITHSCORES; daily active user metrics
+      used bitmaps per day; global unique visitor count used HyperLogLog. Session data lived in hashes with 30-minute
+      TTL refreshed by activity.
+    practicalExample: |
+      RedisTemplate/lettuce commands: opsForZSet().add("leaderboard:2026", userId, score);
+      opsForValue().increment("rl:user:42:" + minute) with expire; opsForHash().putAll("session:" + id, map).
+    codeExample: |
+      // Sliding window rate limit with sorted set in Lua (atomic)
+      local key = KEYS[1]
+      local now = tonumber(ARGV[1])
+      local window = tonumber(ARGV[2])
+      local limit = tonumber(ARGV[3])
+      redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+      local count = redis.call('ZCARD', key)
+      if count >= limit then return 0 end
+      redis.call('ZADD', key, now, ARGV[4])
+      redis.call('PEXPIRE', key, window)
+      return 1
+    commonMistakes: |
+      Using KEYS * in production; using list as reliable queue without ack; storing huge values; using HyperLogLog
+      when exact counts are required; multi-command read-modify-write without atomicity/Lua.
+    interviewerExpectations: |
+      Match each use case to a structure with complexity/memory reasoning, mention Lua atomicity, TTLs and
+      persistence/eviction implications.
+
+  - slug: redis-eviction-persistence
+    topic: eviction-persistence
+    title: How do Redis eviction policies and persistence options (RDB/AOF) affect production behavior?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Redis 7.x"
+    tags: [redis, eviction, persistence, operations]
+    quick: |
+      Set maxmemory and choose an eviction policy: allkeys-lru/lfu for caches, volatile-* only for expiring keys,
+      noeviction for stores where writes must fail rather than evict. RDB snapshots are compact point-in-time
+      backups; AOF logs writes for durability with fsync trade-offs. Replication is asynchronous and can lose recent
+      writes on failover.
+    detailed: |
+      Without maxmemory Redis can OOM; with maxmemory and noeviction, writes return OOM errors. For pure cache use
+      allkeys-lru or allkeys-lfu (LFU better for skewed access with frequency decay) and treat Redis as ephemeral.
+      If Redis holds queue/session state that matters, monitor eviction and consider separate instances/durability
+      policies. Persistence: RDB forks and saves snapshots (fast restarts, but loses data since last snapshot);
+      AOF appends commands with appendfsync always/everysec/no (everysec is a common compromise with ~1s loss). AOF
+      rewrite compacts it. Combining both is common for recovery. Replication streams asynchronously to replicas;
+      Redis Cluster shards data by hash slots with failover via Sentinel/Cluster. For ephemeral server caches,
+      consider disabling persistence to reduce I/O; for Redis-backed locks/rate limits, note failover can lose
+      state and locks should use fencing tokens or DB constraints for correctness.
+    realWorld: |
+      A session store used allkeys-lru and persistence off; a memory spike evicted sessions causing logouts. They
+      separated session Redis with noeviction and alerting from the cache Redis with allkeys-lfu, and sized memory
+      plus TTLs appropriately. Async replication gap was accepted for sessions but not for payment idempotency which
+      stayed in PostgreSQL.
+    practicalExample: |
+      Cache instance: maxmemory-policy allkeys-lfu, no persistence. Session instance: allkeys-lru with TTL refresh
+      and alerts on evictions. State that must not be lost lives in the primary database.
+    codeExample: |
+      CONFIG SET maxmemory 2gb
+      CONFIG SET maxmemory-policy allkeys-lfu
+      # AOF everysec
+      CONFIG SET appendonly yes
+      CONFIG SET appendfsync everysec
+    commonMistakes: |
+      Running without maxmemory; using noeviction for cache and getting write errors; treating Redis replication
+      as synchronous; assuming Redis locks are perfectly safe across failover; persisting huge datasets with RDB
+      fork pauses without memory headroom.
+    interviewerExpectations: |
+      Explain memory limits and policies, choose per workload, contrast RDB/AOF durability and cost, and describe
+      async replication/failover implications and fencing.
+
+  - slug: distributed-locks-redlock
+    topic: distributed-locks
+    title: How do distributed locks with Redis work, and why are they hard to make correct?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Redis 7.x"
+    tags: [redis, distributed-locks, redlock, concurrency]
+    quick: |
+      Acquire with SET key token NX PX ttl; release only if token matches via Lua. TTL prevents deadlock but a paused
+      process can lose its lock while still working, so correctness requires fencing tokens or idempotent operations.
+      Redlock across multiple masters is debated; for strong guarantees prefer a database row lock, consensus
+      system, or lease with fencing.
+    detailed: |
+      A basic Redis lock: generate random token, SET resource token NX PX 30000. If success, you hold the lease;
+      renew before expiry if long work; release with Lua compare-and-delete so you never delete another holder's
+      lock. Failure cases: the holder's GC pause or network partition exceeds TTL while it continues critical work,
+      letting another acquire the lock—two writers. Fencing tokens solve this if every write goes through a resource
+      that rejects tokens lower than the latest seen (for example conditional DB updates with monotonic version).
+      Redlock attempts quorum across N independent Redis masters with clock assumptions, but its safety has been
+      criticized under clock skew/process pauses, and it still doesn't solve the paused-client problem by itself.
+      Prefer database constraints, optimistic locking, unique keys, SELECT FOR UPDATE, or ZooKeeper/etcd leases when
+      correctness is critical. Redis locks are fine for efficiency (avoid duplicate work) with idempotent handlers.
+    realWorld: |
+      A nightly job used a Redis lock to ensure single execution; after a GC pause the lock expired and two
+      workers ran, double-sending invoices. They added a DB unique constraint on (job_run, invoice_id) and made
+      sending idempotent, keeping the lock only to reduce wasted work.
+    practicalExample: |
+      Acquire lock with token + TTL; renew with compare-and-expire Lua; release with compare-and-delete Lua; make
+      side effects idempotent with DB unique constraints.
+    codeExample: |
+      -- acquire
+      SET lock:job-42 <token> NX PX 30000
+      -- release (Lua)
+      if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('DEL', KEYS[1])
+      end
+      return 0
+    commonMistakes: |
+      SETNX without TTL; deleting lock without checking token; trusting lock TTL as absolute safety; using
+      non-monotonic clock for leases; long critical sections without renewal; assuming Redlock solves all
+      distributed correctness.
+    interviewerExpectations: |
+      Show safe acquire/release, explain failure modes (pauses, partitions, clock), fencing tokens and when to use
+      DB/consensus alternatives vs Redis for efficiency.
+
+  - slug: cache-invalidation-consistency
+    topic: caching-strategies
+    title: How do you keep cache and database consistent, and which consistency trade-offs are acceptable?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Redis 7.x"
+    tags: [redis, caching, consistency, invalidation]
+    quick: |
+      There is no perfectly atomic DB+cache update without complexity; accept bounded staleness via TTLs and
+      delete-on-write, or use versioned keys/change-data-capture for stronger guarantees. Standard approach:
+      write DB, delete cache; readers repopulate. Use short TTLs, key versioning, or pub/sub invalidation, and
+      make reads tolerate stale data where business allows.
+    detailed: |
+      Write-through updates cache synchronously and can fail partially; write-behind is complex and risks data
+      loss. Cache-aside with delete-after-commit is common; race conditions exist (reader loads old value and writes
+      it after delete, or concurrent write). Mitigations: delayed double-delete, version/TTL short expiry,
+      transactional outbox/CDC to invalidate after commit, or locking per key. If reads demand read-your-writes,
+      update cache within the request after commit and use version checks, or route critical reads to DB. Key
+      versioning (bump namespace on entity update) invalidates old entries logically. For multi-region/multi-instance
+      setups, Redis pub/sub or streams propagate invalidation to local Caffeine L1 caches (which are best effort).
+      Decide staleness budget per use case: prices may need near-real-time; product descriptions can be minutes
+      stale. Monitor cache hit ratio, DB load and stale-read incidents.
+    realWorld: |
+      After admin price updates, customers briefly saw old prices because a read populated cache with pre-commit
+      data. They switched to delete-after-commit plus a 5-second TTL for prices and a pub/sub invalidation to local
+      caches; critical checkout always read price from DB within the transaction.
+    practicalExample: |
+      On update: commit DB, then delete Redis key (and publish invalidation). On read miss: bounded single-flight
+      load, set short TTL. For local L1 caches subscribe to invalidation channel and evict.
+    codeExample: |
+      @Transactional
+      public void updatePrice(long productId, BigDecimal price) {
+          productRepository.updatePrice(productId, price);
+      } // after commit (TransactionSynchronization.afterCommit):
+      redis.delete("product:" + productId);
+      redis.convertAndSend("cache-invalidate", "product:" + productId);
+    commonMistakes: |
+      Updating cache before DB commit then rolling back; caching unbounded entities forever; assuming delete is
+      atomic with DB commit; no strategy for multi-instance L1 caches; caching critical pricing without a source-
+      of-truth check.
+    interviewerExpectations: |
+      Discuss write/delete ordering and races, TTL and versioning, CDC/outbox options, local cache invalidation,
+      and aligning staleness with business requirements.

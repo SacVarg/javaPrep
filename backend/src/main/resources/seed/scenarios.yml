@@ -1,0 +1,823 @@
+- slug: java-service-high-cpu-after-deploy
+  title: Java Service CPU Pegged at 100% After a Deploy
+  category: JVM
+  difficulty: MEDIUM
+  summary: A payment API's CPU jumps from 20% to 100% on all pods right after a release. Diagnose with thread dumps and profiling, identify the hot loop/GC cause, and roll back safely.
+  problemDescription: |
+    After deploying version 4.12 of the payment-api service at 14:05 UTC, all four pods on Kubernetes
+    report CPU throttling and p99 latency rises from 120 ms to 2.5 s. Error rate increases to 8% with
+    client timeouts. The previous version ran comfortably at ~20% CPU. No infrastructure changes occurred.
+    You are the on-call engineer and must restore service while preserving evidence for a root-cause analysis.
+  symptoms:
+    - "CPU usage at 100% (and container CPU throttling) on every pod immediately after rollout"
+    - "p99 latency increased 20x and upstream clients see timeouts"
+    - "Heap usage is normal and stable; GC pause time is low"
+    - "Thread count increased from ~120 to ~400 on each pod"
+    - "Logs show thousands of 'retrying downstream call' messages per minute"
+  questionsToAsk:
+    - "What changed in the last deploy? Diff code, config, JVM flags, and dependency versions."
+    - "Did CPU rise on all pods simultaneously or gradually? Correlate with traffic or a specific request type."
+    - "Are requests failing due to downstream dependency issues, or is CPU local?"
+    - "Is the load balancer sending more traffic than expected or retrying?"
+    - "Can we roll back quickly, and is the previous image still available?"
+  investigationApproach: |
+    First stabilize: capture one pod for diagnosis and roll back the remaining pods if error budget is
+    burning. On the affected pod, map OS CPU to JVM threads (top -H / ps -L) and take 3 thread dumps
+    10 seconds apart (jstack or jcmd Thread.print). Count threads in RUNNABLE at the same stack frame.
+    Check GC logs (jstat -gcutil) to rule out GC. Look for new busy loops, retry storms, regex
+    backtracking, unbounded JSON parsing, or connection pool spin-waiting introduced in the diff.
+    Use async-profiler or JFR if available to get a CPU flame graph.
+  tools:
+    - "kubectl top pods / rollout undo"
+    - "kubectl exec + ps -L -p 1 -o pid,tid,pcpu,comm"
+    - "jcmd <pid> Thread.print (thread dumps)"
+    - "jstat -gcutil <pid> 1000 (GC check)"
+    - "async-profiler / JFR(/tmp/recording.jfr)"
+    - "git diff v4.11..v4.12"
+  rootCauses:
+    - "New retry configuration in v4.12 retried a timeout synchronously in a tight loop with no backoff"
+    - "A regex used for request validation introduced catastrophic backtracking on malformed input"
+    - "A while loop waiting on a future without blocking (busy spin) replaced a blocking get()"
+    - "DNS resolution was called on every request and the resolver spun due to broken search domains"
+  troubleshootingSteps:
+    - "Confirm scope: check dashboards/alerts for CPU, latency, errors, and rollout time correlation"
+    - "Capture evidence from one pod: thread dumps, JFR/async-profiler, GC stats, recent logs"
+    - "Roll back the deployment (kubectl rollout undo) to stop customer impact while keeping one pod for analysis"
+    - "Map top OS threads (ps -L) to Java thread names/stacks from dumps; identify the frame consuming CPU"
+    - "Inspect the code diff around that frame and check config/property changes (retry, timeouts, regex, cache)"
+    - "Reproduce in staging with the same request payload or a load test to confirm the hypothesis"
+    - "Fix the code/config, add a regression test and a load test, and redeploy gradually (canary)"
+  resolution: |
+    The thread dumps showed 280 threads RUNNABLE in DownstreamClient.retryCall() executing a tight
+    retry loop with zero backoff after the new version lowered the timeout to 50 ms while downstream
+    calls took 80 ms. Rolling back restored CPU to 20% within two minutes. The fix added exponential
+    backoff with jitter, capped retries at 2, added a circuit breaker, and restored a sane 2 s timeout.
+    A canary deployment at 5% traffic validated the fix before full rollout.
+  prevention: |
+    - Enforce canary/progressive rollouts with automatic rollback on SLO burn alerts.
+    - Add load tests to CI for latency/error SLOs and review retry/timeout config in code review checklists.
+    - Alert on CPU throttling, latency SLO burn rate, and retry-rate spikes; include runbook links in alerts.
+    - Keep container CPU limits realistic and avoid unbounded retries in synchronous request paths.
+  interviewAnswer: |
+    "First I'd stop the bleeding by rolling back or shifting traffic, while keeping one affected instance for
+    evidence. Then I'd confirm it's CPU and not GC by checking jstat and comparing with OS-level top -H.
+    I'd take several thread dumps and use a profiler or JFR to find the hot method, then correlate with the
+    deploy diff. Common causes are retry storms, busy loops, regex backtracking, or excessive thread pools.
+    After fixing, I'd add a canary rollout, load test, and alerting so the regression is caught earlier."
+  tags: [jvm, cpu, thread-dump, deployment, kubernetes]
+
+- slug: kubernetes-pod-oomkilled-memory-leak
+  title: Pods Randomly OOMKilled During Traffic Peak
+  category: Kubernetes
+  difficulty: MEDIUM
+  summary: An order service's pods are killed with OOMKilled every afternoon. Distinguish between heap leak, off-heap/native memory, and a container limit that is too low using JVM and cgroup metrics.
+  problemDescription: |
+    The order-service on Kubernetes (memory limit 1Gi, -Xmx512m default, no MaxRAMPercentage set) gets
+    OOMKilled during the daily 2 PM traffic peak. Restarts recover traffic briefly, then pods crash
+    again. Heap dumps are not being captured. Users see intermittent 503s from the ingress.
+  symptoms:
+    - "kubectl describe pod shows Last State: Terminated, Reason: OOMKilled, Exit Code: 137"
+    - "Container memory working set climbs to ~1Gi before the kill; JVM heap usage looks ~70%"
+    - "Restarts happen mostly during peak hours and after bursts of large report requests"
+    - "Node has plenty of free memory; only the container limit is hit"
+    - "Thread count and direct buffer metrics grew steadily since last deploy"
+  questionsToAsk:
+    - "What are -Xmx, MaxMetaspaceSize, and MaxDirectMemorySize? Does the container limit leave headroom for metaspace, code cache, threads, and buffers?"
+    - "Was there a recent change in payload sizes, report exports, or thread pools?"
+    - "Do we have heap dumps, GC logs, and NMT (Native Memory Tracking) enabled?"
+    - "Is memory growing monotonically (leak) or sawtooth with traffic (undersized limit/peak)?"
+    - "Are there many large file/upload buffers or Netty direct buffers?"
+  investigationApproach: |
+    Compare container limit vs JVM flags first: with a 1Gi limit and -Xmx512m, native memory (metaspace,
+    code cache, thread stacks, direct buffers, glibc) can push the cgroup over the limit even when the
+    heap is fine. Enable -XX:+HeapDumpOnOutOfMemoryError, GC logging, and NMT if possible. Pull metrics
+    for JVM heap, non-heap, direct buffers, thread counts, and container working set. Take a heap dump
+    near peak (jcmd GC.heap_dump or on OOM) and analyze dominators with Eclipse MAT. Check for unbounded
+    caches, ThreadLocals not cleared on pooled threads, and direct ByteBuffer leaks.
+  tools:
+    - "kubectl describe pod / kubectl top pod"
+    - "jcmd GC.heap_dump / GC.class_histogram"
+    - "Eclipse MAT / HeapHero"
+    - "JVM flags: -XX:NativeMemoryTracking=summary, -XX:+HeapDumpOnOutOfMemoryError, -Xlog:gc*"
+    - "Prometheus JVM/cgroup metrics (container_memory_working_set_bytes, jvm_memory_used_bytes)"
+  rootCauses:
+    - "Container limit too low relative to JVM native overhead; -Xmx not sized via MaxRAMPercentage"
+    - "Unbounded local cache or static Map growing per tenant/report"
+    - "Direct ByteBuffers not released on cancelled file uploads"
+    - "Thread pool grew unbounded and each thread's 1 MB stack plus ThreadLocal caches added up"
+  troubleshootingSteps:
+    - "Check kubectl describe: confirm OOMKilled, Exit 137, and container limit vs -Xmx/JVM flags"
+    - "Check memory trend: monotonic climb suggests leak; peak-correlated sawtooth suggests sizing/peak issue"
+    - "Enable and collect heap dump at peak or on OOM; compare histograms over time (jcmd GC.class_histogram)"
+    - "Inspect GC logs/NMT: heap vs metaspace vs direct buffers vs thread stacks vs code cache"
+    - "Analyze heap dominator tree for large retained collections, caches, sessions, or byte arrays"
+    - "Fix: bound/expire caches, clear ThreadLocals, close direct buffers, set MaxRAMPercentage ~65-75% and add headroom"
+    - "Load test at peak + 30% and monitor working set under sustained traffic before rolling out"
+  resolution: |
+    The heap was healthy (~400 MB), but NMT and direct-buffer metrics showed 350 MB of direct buffers
+    retained because cancelled multipart uploads were not releasing Netty ByteBufs, plus 80 threads
+    and default metaspace. Fixed the leak with try-with-resources/ReferenceCountUtil.release and bounded
+    buffer pooling; sized the JVM with -XX:MaxRAMPercentage=65 and bumped the container limit to 1.5Gi
+    for headroom. Memory stabilized at ~700 MB during peak.
+  prevention: |
+    - Set -XX:MaxRAMPercentage (or explicit -Xmx) with 25-35% headroom for native memory and set container requests/limits together.
+    - Add alerts on container working set vs limit, heap after GC, direct buffer usage, and thread count.
+    - Enable heap dumps to a persistent volume and JFR in production if overhead allows.
+    - Include memory load tests (peak + 30%) and resource profiling in release checks.
+  interviewAnswer: |
+    "An OOMKilled with exit 137 is the kernel/cgroup killing the container, not necessarily a Java heap OOM.
+    I'd first compare the container limit with -Xmx and check whether heap, metaspace, direct buffers,
+    or thread stacks are growing. If heap grows monotonically, I'd take heap dumps and analyze retained
+    objects with MAT; if heap is flat but RSS climbs, I'd look at direct buffers, ThreadLocals, or
+    native memory tracking. I'd also make sure we set MaxRAMPercentage with headroom and capture heap
+    dumps on OOM for next time."
+  tags: [kubernetes, oom, memory-leak, jvm, containers]
+
+- slug: database-connection-pool-exhausted
+  title: HikariCP Connection Pool Exhausted — Requests Hanging for 30 Seconds
+  category: Spring Boot
+  difficulty: MEDIUM
+  summary: An API starts timing out under modest load because all database connections are held by slow queries and a transaction that calls an external HTTP service. Diagnose pool metrics, query activity, and transaction scope.
+  problemDescription: |
+    After a marketing campaign started at noon, order-api latency spikes to 30 seconds and requests
+    fail with "Connection is not available, request timed out after 30000ms" from HikariCP. CPU is
+    low, database CPU is ~35%, and the thread pool is mostly waiting. The pool size is 10 and the
+    service handles ~150 requests/sec across 4 pods.
+  symptoms:
+    - "HikariPool-1 - Connection is not available, request timed out after 30000ms"
+    - "HikariCP active connections = 10/10 for long stretches; pending queue grows"
+    - "Tomcat threads mostly in WAITING/TIMED_WAITING on getConnection or HTTP client calls"
+    - "PostgreSQL pg_stat_activity shows several 'idle in transaction' sessions running 20-60s"
+    - "Latency started right after a new 'enrich order' call to an external CRM API was added"
+  questionsToAsk:
+    - "What is the pool size, connection timeout, and max lifetime? How does it compare to DB connection limits and pod count?"
+    - "Are connections checked out for long periods? What holds them — slow SQL, missing index, external calls inside @Transactional?"
+    - "Is pg_stat_activity showing idle in transaction or long-running queries?"
+    - "Did anything change in queries, data volume, or external dependencies?"
+    - "What is the thread pool size and could requests be piling up upstream?"
+  investigationApproach: |
+    Start with pool metrics (active/idle/pending, acquisition time) and database session activity
+    (pg_stat_activity grouped by state). Take a few thread dumps to see where request threads are
+    blocked. Correlate slow traces with transaction boundaries: look for external HTTP calls or file
+    I/O inside @Transactional methods, N+1 queries, and missing indexes. Check whether a recent
+    deploy added a remote call inside the transactional path. Verify the pool size against PostgreSQL
+    max_connections times the number of pods, and check for connection leaks (missing close, manual
+    getConnection without finally).
+  tools:
+    - "Spring Boot Actuator / Micrometer hikaricp_metrics"
+    - "PostgreSQL pg_stat_activity, pg_stat_statements, EXPLAIN (ANALYZE, BUFFERS)"
+    - "Thread dumps (jstack/jcmd) and distributed tracing (Micrometer Tracing/OpenTelemetry)"
+    - "HikariCP leakDetectionThreshold logging"
+  rootCauses:
+    - "External HTTP call inside @Transactional holds DB connection while waiting on slow CRM API"
+    - "Missing index on a large order table causes a 5-10 s query at peak"
+    - "Connection leak: manual DataSource.getConnection() not closed on exception path"
+    - "Pool sized at 10 per pod x 20 pods = 200, hitting DB max_connections or leaving too little for other apps"
+    - "Long-running batch/report query competing with OLTP traffic on the same pool"
+  troubleshootingSteps:
+    - "Confirm pool exhaustion via metrics: active == max, pending > 0, connection acquisition p99 high"
+    - "Query pg_stat_activity: find idle in transaction (>10s) and long active queries; identify application/pod"
+    - "Take thread dumps and/or inspect traces to see which code paths hold connections"
+    - "Check recent deploys and query plans with EXPLAIN ANALYZE; look for sequential scans or N+1"
+    - "Short term: raise pool size slightly only if DB can handle it, add DB statement/resource limits, or shed/queue load; isolate reporting queries"
+    - "Fix root cause: move external calls outside transactions, add index, fix leak, split read-only pools"
+    - "Validate with load test and monitor acquisition latency + DB active sessions"
+  resolution: |
+    The new "enrich order" step called the CRM API (p99 3s) inside the @Transactional placeOrder method,
+    so every request held a DB connection for the external call; at 150 rps, 10 connections were
+    saturated. Moved the HTTP call before the transaction (fetch into a DTO), added a 5s timeout with
+    circuit breaker, and added an index for the order lookup query that was doing a seq scan. Pool
+    acquisition latency returned to <5ms with active connections ~3.
+  prevention: |
+    - Never perform remote I/O inside a database transaction; keep transactions short and pure DB work.
+    - Enable HikariCP leak detection in staging and alert on pending connections and acquisition time.
+    - Size pools per instance against DB max_connections and use PgBouncer for many pods.
+    - Add query plan checks and slow query alerts; separate reporting workloads from OLTP.
+  interviewAnswer: |
+    "Hikari timeout messages mean requests waited 30s for a connection. First I'd check pool metrics and
+    pg_stat_activity to see whether connections are idle-in-transaction, running slow queries, or leaked.
+    A common cause is calling an external service inside @Transactional — the DB connection is held for
+    the whole call. I'd move remote calls outside the transaction, fix the slow query/index, and check
+    pool sizing against DB limits. Short term, I might isolate reporting traffic or add DB guards, but
+    just raising the pool often makes things worse at the database."
+  tags: [spring-boot, hikaricp, postgresql, transactions, latency]
+
+- slug: kafka-consumer-lag-spike
+  title: Kafka Consumer Lag Growing — Orders Delayed by an Hour
+  category: Kafka
+  difficulty: MEDIUM
+  summary: A consumer group's lag climbs steadily during peak hours and drops only overnight. Diagnose consumer throughput, rebalance storms, poison messages, and partition skew.
+  problemDescription: |
+    The notification consumer group for the order-created topic shows growing lag: 2 million messages
+    behind, order confirmation emails arrive an hour late. The topic has 6 partitions and 6 consumer
+    instances in the group. Brokers look healthy (CPU 30%, disk fine). No deploy happened today, but
+    marketing traffic doubled order volume.
+  symptoms:
+    - "Kafka consumer lag rises monotonically from 10 AM to 6 PM, then slowly drains overnight"
+    - "Consumer app CPU ~85%, but per-partition lag is very uneven (one partition 10x others)"
+    - "Logs show repeated rebalances ('Revoking previously assigned partitions') every few minutes"
+    - "A small number of consumer poll loops take > 5 minutes processing a batch"
+    - "max.poll.interval.ms is set to 5 minutes; processing calls an external email API synchronously"
+  questionsToAsk:
+    - "Is lag uniform across partitions or concentrated? How many partitions vs consumer instances?"
+    - "Is the consumer CPU-bound, I/O-bound on downstream calls, or blocked on retries?"
+    - "Are there rebalances, session timeouts, or max.poll.interval.ms exceeded errors?"
+    - "Did throughput or message size change? Are there poison messages being retried forever?"
+    - "Is processing per record with synchronous remote calls instead of batching?"
+  investigationApproach: |
+    Use kafka-consumer-groups --describe to inspect per-partition lag and member assignment. Check
+    consumer logs for rebalances, CommitFailedException, and poll timeouts. Measure consumer throughput
+    vs produce rate and single-message processing time. Look for synchronous external calls inside the
+    poll loop, per-record DB writes, and retry loops without DLQ. Check if consumer count > partition
+    count (idle consumers) or fewer consumers than partitions. Profile CPU, check GC and thread pools.
+    Reproduce with a load test on a single partition; inspect partition key distribution (hot key).
+  tools:
+    - "kafka-consumer-groups.sh --describe --group <group>"
+    - "kafka-topics.sh --describe (partition/leader/skew)"
+    - "Consumer metrics (records-lag-max, poll time, commit latency, rebalance rate)"
+    - "JFR/async-profiler and thread dumps on consumer pods"
+    - "DLQ/topic inspection for poison messages"
+  rootCauses:
+    - "Synchronous per-message external call (email API) limits throughput to 5-10 msg/s per consumer"
+    - "max.poll.interval.ms exceeded due to slow batch processing triggers rebalances, which stalls consumption further"
+    - "Hot partition key causes one partition to carry most traffic while others are idle"
+    - "Poison message causes infinite retries, blocking partition progress"
+    - "Consumer instances fewer than partitions after a pod failure / autoscaling misconfiguration"
+  troubleshootingSteps:
+    - "Check per-partition lag and member assignment: identify skew and idle partitions"
+    - "Search consumer logs for rebalance, CommitFailedException, and poll-timeout errors"
+    - "Measure single-message processing time and identify slow external calls or DB queries in poll loop"
+    - "Check for poison messages and missing DLQ; inspect retry configuration"
+    - "Immediate mitigation: scale consumers up to partition count, increase partitions only with key-compatibility plan, route failing messages to DLQ, or pause non-critical traffic"
+    - "Fix processing: batch writes, make external calls async/batched, increase max.poll.records with bounded processing time, tune max.poll.interval.ms"
+    - "Rebalance key distribution or split hot keys; validate lag returns near zero under peak load"
+  resolution: |
+    Per-partition lag was skewed (partition 3 had 10x lag) because orderId keys concentrated large
+    enterprise accounts. Additionally, each consumer called the email API synchronously (~150 ms per
+    record) and intermittently exceeded max.poll.interval.ms, causing rebalance storms that replayed
+    uncommitted batches. Fix: switched to batched async email sending (bulk API), reduced max.poll.records
+    to 100, moved failures to a DLQ, and increased partitions to 12 with a composite key for large
+    accounts. Lag returned to near zero within 20 minutes.
+  prevention: |
+    - Alert on consumer lag growth rate and rebalance count, not just static lag thresholds.
+    - Load test consumers against peak throughput and size partitions for future scale.
+    - Use DLQ with bounded retries and idempotent processing; keep poll loops fast and bounded.
+    - Monitor partition-level skew and key distribution; avoid hot keys via key salting if needed.
+  interviewAnswer: |
+    "I'd start with kafka-consumer-groups --describe to see which partitions lag and whether members are
+    balanced. Then I'd check logs for rebalance storms or poll timeouts, because slow processing beyond
+    max.poll.interval.ms kicks consumers out of the group and stalls everything. Next I'd look at per-message
+    processing cost — synchronous remote calls and per-record DB writes are classic throughput killers —
+    and check for poison messages and a missing DLQ. Short term I'd scale consumers up to the partition
+    count and skip/DLQ bad messages; long term batch processing, tune poll settings, and fix hot-key skew."
+  tags: [kafka, consumer-lag, rebalancing, messaging, performance]
+
+- slug: redis-cache-stampede-after-expiry
+  title: Cache Stampede After Redis Key Expiry Slows Database to a Crawl
+  category: Caching
+  difficulty: HARD
+  summary: A popular homepage cache key expires during a flash sale and thousands of requests hit the database simultaneously. Diagnose Redis latency/hit rate, DB load spike, and implement stampede protection.
+  problemDescription: |
+    At the start of a flash sale, the product-catalog API slows from 40 ms to 8 seconds and database
+    CPU hits 100%. Redis itself is healthy with sub-millisecond latency and low CPU. Metrics show cache
+    hit ratio dropped from 99% to 60% for about 90 seconds, then recovered after the DB load fell and
+    caches repopulated. The homepage key "catalog:featured" had a 5-minute TTL and all traffic hit it.
+  symptoms:
+    - "Database CPU 100%, connections saturated, queries for featured products pile up"
+    - "Redis latency normal (<1ms), but cache hit rate dips sharply for ~90 seconds"
+    - "Thousands of identical SELECT queries for the same featured product list"
+    - "Thread pools on app instances full of cache-miss loaders"
+    - "Issue recurs periodically around TTL boundaries and at traffic spike start"
+  questionsToAsk:
+    - "What is the cache hit ratio and key TTL? Are hot keys expiring at the same moment (TTL alignment)?"
+    - "Does the application use cache-aside without single-flight/locking, so N concurrent misses each query the DB?"
+    - "Is Redis healthy — memory evictions, network latency, or a failover around that time?"
+    - "Can the stale value be served briefly while one node refreshes it?"
+    - "Are TTLs uniform or jittered? Is there request coalescing at the service level?"
+  investigationApproach: |
+    Confirm the miss storm via Redis INFO stats (keyspace_misses spike), app metrics (cache hit ratio,
+    DB QPS), and DB pg_stat_statements (same query executed thousands of times). Check Redis logs for
+    evictions (maxmemory-policy allkeys-lru) or network issues. Look at the cache-aside code: if each
+    request does get() -> null -> compute -> set(), then on expiry every concurrent request misses.
+    Check TTL values for synchronized expiry of popular keys. Verify whether the DB query itself is
+    expensive (joins, sorts) and whether results are cacheable.
+  tools:
+    - "Redis INFO stats/memory, MONITOR (briefly), slowlog"
+    - "Application metrics for cache hit ratio and loader concurrency"
+    - "PostgreSQL pg_stat_activity / pg_stat_statements"
+    - "Load test reproducing simultaneous expiry"
+  rootCauses:
+    - "Cache stampede: hot key expiration without single-flight/mutex lets all concurrent requests hit DB"
+    - "TTL alignment: many keys cached at the same time expire together"
+    - "Redis eviction or failover flushed or evicted hot keys, causing mass misses"
+    - "App-level thundering herd from retry logic amplifying cache misses"
+  troubleshootingSteps:
+    - "Confirm cache miss spike correlates with DB load; check Redis latency, evictions, and failover events"
+    - "Short-term protect the DB: rate-limit or coalesce requests, enable request caching/queueing, or add a read replica for the heavy query"
+    - "Implement per-key single-flight (in-process lock/CompletableFuture) plus distributed lock or Redis SET NX for refresh"
+    - "Use stale-while-revalidate / stale-if-error: serve slightly stale value while one worker refreshes asynchronously"
+    - "Add TTL jitter (base TTL + random offset) and hot-key pre-warming before traffic spikes"
+    - "Verify with a load test that expires the key under concurrency and DB QPS stays flat"
+  resolution: |
+    The product catalog used plain cache-aside with a fixed 5-minute TTL for every key, so when
+    "catalog:featured" expired at the sale start, ~4,000 concurrent requests all queried PostgreSQL.
+    Implemented a per-key in-process single-flight loader with a short Redis SETNX lock for
+    coordination, served stale data up to 60 seconds while refreshing in the background, and added
+    +/-10% TTL jitter. DB CPU stayed under 25% during the next flash sale.
+  prevention: |
+    - Always add stampede protection (single-flight, distributed lock, or probabilistic early expiration) for hot keys.
+    - Jitter TTLs and pre-warm caches before planned campaign events.
+    - Monitor cache hit ratio and DB QPS per query; alert on sharp hit-ratio drops.
+    - Consider multi-level caching or CDN for public, highly-read data.
+  interviewAnswer: |
+    "This is a classic cache stampede or thundering herd. When a hot key expires, every concurrent
+    request misses and hits the database with the same query, saturating it. I'd confirm via hit-ratio
+    drop and DB QPS/pg_stat_statements, and check Redis for evictions or failover first. The fix is
+    request coalescing per key in-process, plus a distributed lock or stale-while-revalidate so only one
+    worker refreshes while others serve stale data. I'd also add TTL jitter and pre-warm hot keys before
+    traffic spikes."
+  tags: [redis, caching, stampede, database, resilience]
+
+- slug: thread-deadlock-in-payment-service
+  title: Payment Service Freezes — Suspected Thread Deadlock
+  category: JVM
+  difficulty: MEDIUM
+  summary: All request threads in payment-service are blocked and health checks fail, while CPU is near zero. Take thread dumps to find a lock-ordering deadlock and resolve it safely.
+  problemDescription: |
+    At 09:30 UTC, payment-service becomes unresponsive: readiness probes fail, load balancer removes
+    all instances, and no payments process. CPU is ~2%, and logs stop after "Processing payment".
+    There was no deploy today, but a new scheduled reconciliation job started running at 09:00.
+    You have a live pod that is still stuck and can exec into it.
+  symptoms:
+    - "All Tomcat request threads BLOCKED/WAITING, health endpoint times out"
+    - "CPU near 0%, no GC activity, no new log lines"
+    - "Thread dumps show two threads each holding a lock and waiting for the other's lock"
+    - "The scheduled reconciliation job runs concurrently with normal payment processing"
+    - "Restarts temporarily fix the issue but it recurs when reconciliation overlaps traffic"
+  questionsToAsk:
+    - "Take 2-3 thread dumps 10 seconds apart — are the same threads stuck at the same frames (deadlock) or moving (slow I/O)?"
+    - "Does jstack report 'Found one Java-level deadlock'? Which locks/objects and which threads are involved?"
+    - "What changed recently — new scheduled job, lock usage, synchronized blocks, ReentrantLock ordering, DB transactions?"
+    - "Are there lock ordering inconsistencies between PaymentProcessor and ReconciliationService?"
+    - "Are nested synchronized calls or lock acquisitions with callbacks causing cycles?"
+  investigationApproach: |
+    Capture several thread dumps (jcmd Thread.print / jstack) and compare. Look for threads in BLOCKED
+    state on a monitor, and check jstack's deadlock detection output. Identify the two lock objects and
+    the code paths acquiring them in opposite orders. Review recent commits and the new reconciliation
+    job's locking. Also rule out DB-level lock waits (pg_locks) and connection pool starvation as
+    alternative causes of "everything blocked". If deadlock is confirmed, restart the pod for immediate
+    recovery and fix lock ordering in code.
+  tools:
+    - "jstack / jcmd <pid> Thread.print (2-3 captures)"
+    - "JFR with deadlock detection"
+    - "kubectl exec / pod logs"
+    - "PostgreSQL pg_locks / pg_stat_activity to rule out DB locks"
+    - "Code review of synchronized/ReentrantLock usage"
+  rootCauses:
+    - "Lock ordering inversion: process() synchronizes on account then payment; reconcile() locks payment then account"
+    - "Holding a lock while invoking external callbacks that acquire another lock"
+    - "Calling user code or listener inside a synchronized block that re-enters the service"
+    - "Database row locks acquired in different order in two transactions (DB deadlock instead of JVM)"
+  troubleshootingSteps:
+    - "Capture 3 thread dumps 10s apart; verify stuck threads are at identical frames and look for deadlock report"
+    - "If confirmed, restart the affected pod(s) to restore service while preserving dumps"
+    - "Map the lock acquisition order in the implicated classes from stack traces"
+    - "Check DB for lock waits (pg_locks) if threads wait on JDBC calls rather than Java monitors"
+    - "Fix by enforcing consistent lock ordering, reducing lock scope, or using tryLock with timeout and backoff"
+    - "Add a regression concurrency test with multiple threads exercising both code paths and a watchdog"
+    - "Deploy during low traffic and monitor thread states and health checks"
+  resolution: |
+    Thread dumps showed a classic JVM deadlock: scheduled reconciliation acquired the payment lock
+    then the account lock, while request processing acquired the account lock then the payment lock
+    (both via synchronized blocks inside nested service calls). Fixed by locking on a single ordered
+    key (min(accountId, paymentId)) or consolidating into one lock per aggregate, and by using
+    ReentrantLock.tryLock with a timeout and metrics for lock contention. Added a JUnit concurrency
+    test that reproduces both paths with a timeout.
+  prevention: |
+    - Establish a global lock ordering discipline; avoid nested locks and never call external code under a lock.
+    - Prefer lock-free designs, finer-grained locks, optimistic concurrency, or database row locks with consistent ordering.
+    - Add thread-dump-on-timeout diagnostics (e.g., watchdog printing dumps if health hangs) and JFR deadlock events.
+    - Include concurrency tests and code review checks for synchronized blocks.
+  interviewAnswer: |
+    "If all threads hang with low CPU, I'd take several thread dumps and look for BLOCKED threads and
+    jstack's deadlock detection. If it's a JVM deadlock, I'd identify the two locks acquired in opposite
+    order, restart to restore service, and fix by enforcing a global lock order, narrowing lock scope,
+    or using tryLock with timeouts. I'd also check pg_locks for database deadlocks, since those manifest
+    similarly. Then add a concurrency regression test and monitoring for blocked threads."
+  tags: [jvm, deadlock, thread-dump, concurrency, payments]
+
+- slug: gc-pauses-causing-latency-spikes
+  title: Intermittent 2-Second Latency Spikes from Long GC Pauses
+  category: JVM
+  difficulty: MEDIUM
+  summary: A pricing service shows periodic p99 latency spikes every few minutes while CPU looks moderate. Use GC logs and JVM metrics to determine the collector, pause cause, and tuning or allocation fix.
+  problemDescription: |
+    The pricing-api has p99 latency spikes to 2-3 seconds every 2-4 minutes, while average latency
+    is 30 ms and CPU is 50%. Upstreams report timeouts during these windows. The service runs on
+    Java 17 with default G1GC, 2Gi container, -Xmx1g, and allocates many short-lived price objects
+    plus a large in-memory reference table (~300 MB). Heap usage graph shows sawtooth with occasional
+    long pauses.
+  symptoms:
+    - "Periodic 2-3 s latency spikes correlated with GC pause metrics"
+    - "GC logs show Full GC or long G1 Evacuation Pause / Humongous allocation messages"
+    - "Heap after GC grows slowly over hours, eventually triggering mixed/full collections"
+    - "Allocation rate is high (~1-2 GB/s) from building large price DTOs per request"
+    - "Old gen occupancy stays near 75-85% and reference table uses large arrays"
+  questionsToAsk:
+    - "Which collector is running (G1/ZGC/Parallel) and what are max/avg pause times and frequency?"
+    - "Are pauses Full GC (to-space exhausted / metaspace / humongous allocations) or young/mixed?"
+    - "What is the allocation rate and object lifetime profile? Are huge arrays creating humongous regions?"
+    - "Is the live set size (reference table) close to heap size, leaving little room for young gen?"
+    - "Can we enable GC logging, JFR, or heap histogram to find retention and allocation hot spots?"
+  investigationApproach: |
+    Enable -Xlog:gc*,gc+heap=info,safepoint (or inspect existing GC logs). Identify pause type:
+    G1 "To-space exhausted" indicates evacuation failure/rapid promotion; "Humongous" often from large
+    arrays > 50% of a G1 region. Check heap histogram and GC logs for live set size vs Xmx. Capture
+    JFR to see allocation by class and object lifetimes. Look for caches/reference data that never
+    fit well (e.g., a 300 MB array in 1 GB heap), excessive temporary allocations (large strings,
+    DTO copies), and RMI/distributed GC or System.gc() calls. Rule out safepoint pauses from biased
+    locking revocation or deoptimization.
+  tools:
+    - "JVM flags: -Xlog:gc*,gc+heap=info,safepoint; jstat -gcutil"
+    - "JFR (jcmd JFR.start) allocation & GC analysis"
+    - "jcmd GC.class_histogram / heap dump with MAT"
+    - "GCeasy / GCViewer for pause analysis"
+    - "Micrometer JVM GC metrics (jvm_gc_pause_seconds)"
+  rootCauses:
+    - "Live set (reference table) too large for heap; humongous allocations trigger expensive GC"
+    - "High allocation rate with short-lived DTOs, causing frequent young GC and promotion pressure"
+    - "Heap/container sized too small, or G1 region size making large arrays humongous"
+    - "Explicit System.gc() or RMI DGC invoked periodically"
+    - "Off-heap/thread/memory pressure causing GC overhead"
+  troubleshootingSteps:
+    - "Confirm latency spikes align with GC pause events (dashboards or GC logs with timestamps)"
+    - "Classify pause cause from GC logs: evacuation failure, humongous allocation, full GC, metaspace"
+    - "Check live set size after full GC and heap histogram; compare with -Xmx"
+    - "Analyze allocation profile with JFR to find top allocation sites and reduce temporary objects"
+    - "Mitigate: increase heap/container if live set needs it, or move large reference table off-heap/cache efficiently; use ZGC/Generational ZGC if low pause is critical and supported"
+    - "Reduce allocation: stream/batch DTOs, reuse buffers, avoid large arrays, fix retention/caches"
+    - "Validate with production-like load and GC log review: p99 pauses < target"
+  resolution: |
+    GC logs showed G1 humongous allocations: the 300 MB reference table was stored as one giant
+    long[] and rebuilt on each refresh, creating humongous regions, plus "to-space exhausted" pauses.
+    Moved the table into chunked primitive arrays loaded from a compact binary file, reduced heap
+    churn by streaming pricing computations, and bumped heap to 2Gi with container 3Gi. Switched to
+    Generational ZGC for predictable sub-20ms pauses. p99 latency spikes disappeared.
+  prevention: |
+    - Track GC pause percentiles and allocation rate in production dashboards; alert on >1s pauses.
+    - Load reference data in chunks; avoid large arrays and periodic full rebuilds.
+    - Choose collector based on SLO (G1 default, ZGC for ultra-low pause) and size heap to live set with headroom.
+    - Run allocation profiling and GC log reviews as part of performance testing.
+  interviewAnswer: |
+    "I'd first correlate latency spikes with GC pauses using GC logs and JVM metrics. Then I'd identify
+    the pause type: young/mixed, full due to evacuation failure, or humongous allocations from large
+    arrays. I'd check live set size versus heap and use JFR or heap histograms to find allocation hot
+    spots and retention. Fixes include sizing heap to the live set, chunking large data structures,
+    reducing allocation rate, and choosing ZGC if pause SLOs demand it. I'd validate with GC logs under
+    production-like load."
+  tags: [jvm, gc, g1, latency, performance]
+
+- slug: 5xx-spike-after-config-change
+  title: 5xx Spike Immediately After a Configuration Change
+  category: Cloud
+  difficulty: EASY
+  summary: A deployment that only changed configuration causes 30% 500 errors on one endpoint. Use canary/version comparison, config diff, and rollout controls to isolate and revert.
+  problemDescription: |
+    At 16:00, an environment config change (ConfigMap) was rolled out to checkout-api, increasing a
+    feature flag and adjusting a timeout. Within a minute, 30% of POST /checkout requests return 500,
+    while GET endpoints are fine. The service has 6 pods; the error rate is similar on all pods.
+    The on-call engineer has deploy permissions and a rollback runbook.
+  symptoms:
+    - "HTTP 500 rate jumps to 30% on POST /checkout; other endpoints healthy"
+    - "Logs show NullPointerException in DiscountValidator after the change"
+    - "Exception starts with feature flag PROMO_STACKING enabled and missing config key"
+    - "No infrastructure errors; pods are healthy and not restarting"
+    - "Change was a ConfigMap rollout at 16:00 with no code change"
+  questionsToAsk:
+    - "What exactly changed in the last 30 minutes — code, config, feature flags, secrets, dependencies?"
+    - "Is the error isolated to one endpoint/tenant/flow? What do logs/traces show at the error?"
+    - "Can we roll back the config map/deployment quickly, and does the feature flag have a kill switch?"
+    - "Was the config validated against the schema in staging/canary before full rollout?"
+    - "Are error rates identical across pods (config issue) or one pod (instance issue)?"
+  investigationApproach: |
+    Check the deploy/config timeline against error onset. Pull the top exception from logs and trace
+    one failing request end-to-end. Diff the ConfigMap/feature flags between previous and current
+    revision. Verify whether the new flag enabled a code path that expects another config value or
+    DB migration. Compare error rate by pod/version to see whether a canary would have caught it.
+    Mitigation is usually revert config or disable the feature flag; then fix the missing validation
+    and add config schema checks + canary.
+  tools:
+    - "kubectl rollout history / kubectl diff configmap"
+    - "GitOps diff (Argo CD / Flux) or CI deploy logs"
+    - "Centralized logs + trace IDs (Loki/ELK, Jaeger/Tempo)"
+    - "Feature flag console kill switch"
+    - "Error rate dashboards segmented by version/pod"
+  rootCauses:
+    - "Config flag enabled a feature path with a missing/optional key leading to NPE"
+    - "Timeout increased to an invalid value (e.g., 0 or negative) causing client failures"
+    - "Environment-specific value (URL/queue name) mismatched between environments"
+    - "No config schema validation or canary; rollout applied to all pods at once"
+  troubleshootingSteps:
+    - "Assess blast radius and stop the bleeding: revert the ConfigMap/rollout or disable the feature flag"
+    - "Confirm error onset correlates with config change; identify the top exception from logs"
+    - "Diff current and previous config; inspect the code path enabled by the new flag"
+    - "Reproduce failing path in staging with the same config to confirm the cause"
+    - "Fix the config/code (add missing key handling, validation, safe defaults) and add test coverage"
+    - "Roll out via canary with automated error-rate checks; verify 5xx returns to baseline"
+  resolution: |
+    The ConfigMap enabled PROMO_STACKING without adding the new discount-tier config key, and
+    DiscountValidator threw an NPE when the tier was null. Reverting the flag restored checkout within
+    two minutes. The fix added null-safe defaults and startup config validation (@ConfigurationProperties
+    + @Validated), plus a ConfigMap schema check in CI and a canary rollout (1 pod) with automatic
+    rollback when 5xx > 1%.
+  prevention: |
+    - Validate configuration at startup (fail fast on missing/invalid keys) and schema-check config in CI.
+    - Use canary/progressive delivery for config and feature flags, with automatic rollback on SLO burn.
+    - Require config changes to be reviewed and tested like code, with feature flags having kill switches.
+    - Align deploy/config annotations with dashboards so on-call can instantly correlate changes and errors.
+  interviewAnswer: |
+    "Since only the config changed and one endpoint started returning 500, I'd first revert the ConfigMap
+    or disable the feature flag to stop the bleeding. Then I'd read the top exception in the logs and diff
+    the config against the previous version — in this case the flag enabled a code path expecting a
+    missing discount-tier key. I'd fix the null handling, add config validation at startup and in CI,
+    and roll out via canary with automatic rollback on 5xx rate."
+  tags: [config, deployment, 5xx, canary, troubleshooting]
+
+- slug: linux-disk-full-causing-outage
+  title: Log Partition Is 100% Full — Services Failing Across the Node
+  category: Linux
+  difficulty: EASY
+  summary: A Linux VM's root/var partition fills with application logs, causing write failures, crashing services, and failed logins. Find the large files safely, free space without deleting active logs, and prevent recurrence.
+  problemDescription: |
+    Multiple services on a Kubernetes node (or VM) begin failing health checks; some pods are evicted
+    and SSH login prints "No space left on device". The node's /var partition is at 100%. Application
+    logs were configured with DEBUG level last week for an investigation and never reverted.
+  symptoms:
+    - "df -h shows /var at 100%, inodes may also be near 100%"
+    - "Applications throw IOException: No space left on device"
+    - "Pods evicted due to DiskPressure; kubelet cannot write logs"
+    - "SSH/login or sudo commands failing with write errors"
+    - "Large files under /var/log or container log directories"
+  questionsToAsk:
+    - "Which mount is full — /, /var, /var/lib/containerd, or /tmp? Are inodes exhausted too?"
+    - "What are the largest directories/files and are they still being written by an active process?"
+    - "Is log rotation configured and working? Are there deleted-but-open files holding space?"
+    - "Should we keep active logs by truncating or rotate them first?"
+    - "Can we free space safely on this node, and is traffic already shifted to other nodes?"
+  investigationApproach: |
+    Run df -h and df -i to check space and inodes. Use find /var -type f -size +500M or du -xh
+    --max-depth=2 sorted to locate large files. Check lsof +L1 for deleted-but-open files (common with
+    log files removed without restarting the writer). Verify logrotate status and app log configs.
+    Prioritize truncating active log files (truncate -s 0 or logrotate -f) rather than rm, to avoid
+    deleted-open issues and loss of audit entries if required. Restore node capacity, then fix log level,
+    rotation, and alerting.
+  tools:
+    - "df -h / df -i"
+    - "du -xh --max-depth=2 /var | sort -h"
+    - "find /var/log -type f -size +100M -exec ls -lh {} \\;"
+    - "lsof +L1 (deleted open files)"
+    - "logrotate -d / journalctl --disk-usage"
+    - "kubectl describe node (DiskPressure)"
+  rootCauses:
+    - "DEBUG logging enabled and never reverted, with no size-based log rotation"
+    - "Container runtime logs not rotated, or too few nodes with low disk"
+    - "Deleted log files still held open by processes"
+    - "Core dumps or heap dumps filling disk after crashes"
+    - "Inode exhaustion from millions of tiny log/event files"
+  troubleshootingSteps:
+    - "Cordon/drain the node if possible so traffic moves to healthy nodes"
+    - "Identify full mount and whether inodes or blocks are exhausted (df -h, df -i)"
+    - "Find biggest files/dirs with du/find; identify which process owns them"
+    - "Free space safely: truncate active log files (truncate -s 0), force logrotate, compress/delete old archives, remove stale core/heap dumps"
+    - "Restart services or rotate logs to release deleted-open files if needed"
+    - "Verify df shows free space and services recover; restore the node to service"
+    - "Fix root cause: set appropriate log level, configure rotation with maxsize/retention, add disk space alerting"
+  resolution: |
+    The /var/log partition was full due to DEBUG logs from the API (~85 GB) and unprotected heap
+    dumps (~20 GB). Cordoning the node shifted traffic away; truncating active logs and deleting
+    old dumps freed 100 GB immediately; logrotate was configured with size 200M, rotate 10, compress.
+    Log level restored to INFO, heap dumps redirected to a dedicated volume with size limits, and a
+    disk-usage alert at 75%/85% was added to prevent recurrence.
+  prevention: |
+    - Configure log rotation (maxsize + retention + compression) and keep log levels environment-appropriate.
+    - Alerts on disk space (warn 75%, critical 85%), inode usage, and DiskPressure events.
+    - Store heap/core dumps on a separate, bounded volume or upload on demand rather than leaving on root disk.
+    - Regularly review logging config and include persistent disk sizing in capacity planning.
+  interviewAnswer: |
+    "I'd check df -h and df -i to see whether blocks or inodes are full, then find the biggest files
+    with du/find. I'd avoid rm on active logs and instead truncate or force logrotate, and check lsof +L1
+    for deleted-but-open files. After freeing space and confirming services recover, I'd fix the root
+    cause — usually a verbose log level without rotation — and add disk alerts at 75/85% plus proper
+    rotation policies."
+  tags: [linux, disk, logging, kubernetes, operations]
+
+- slug: cascading-failure-and-timeout-tuning
+  title: Cascading Failure — One Slow Dependency Takes Down the Whole Checkout Flow
+  category: Distributed Systems
+  difficulty: HARD
+  summary: A slow recommendation service causes thread pool exhaustion across services, retries amplify traffic, and checkout fails. Design timeouts, bulkheads, circuit breakers, and recovery steps.
+  problemDescription: |
+    At 11:00 the recommendation-service experiences a database issue and its latency rises from 50 ms
+    to 8 seconds. Within 3 minutes, cart-service, product-page, and checkout all report 50% error rates,
+    even though their own dependencies are healthy. Traffic to recommendation-service is now 5x normal
+    because retries multiply calls, and all services' thread pools are exhausted.
+  symptoms:
+    - "recommendation-service p99 latency 8s, error rate 30%"
+    - "Callers show thread pools exhausted and 504 Gateway Timeout errors"
+    - "Request rate to recommendation-service rose 5x due to retries across multiple layers"
+    - "Circuit breakers are not configured or are always closed; no fallbacks exist"
+    - "Checkout fails despite payment and inventory being healthy"
+  questionsToAsk:
+    - "Which dependency is degraded and which callers depend on it? Is it on the critical path of checkout?"
+    - "What are the timeout, retry, and circuit breaker settings per client? Are retries layered (client + gateway + service)?"
+    - "Are thread pools shared between healthy dependencies (e.g., payment) and the degraded one (recommendations)?"
+    - "Can checkout proceed without recommendations (graceful degradation)?"
+    - "Is load shedding / rate limiting in place at the edge?"
+  investigationApproach: |
+    Build a dependency graph and trace failing requests to locate the latency source. Check client
+    configs: timeouts should be short (e.g., 200-500ms for optional calls), retries bounded with
+    exponential backoff and jitter, no retries on non-idempotent calls. Inspect thread dumps to see
+    threads blocked on recommendation calls, leaving no threads for payment calls. Check circuit
+    breaker metrics/state and bulkhead isolation. Measure retry amplification by comparing ingress RPS
+    vs dependency RPS. Verify whether recommendations are optional in checkout UX and can be degraded.
+  tools:
+    - "Distributed tracing (Jaeger/Tempo) + service dependency map"
+    - "Resilience4j metrics (circuit breaker state, retry counts, bulkhead active calls)"
+    - "Thread dumps and executors metrics"
+    - "Load balancer/ingress RPS and status codes"
+    - "Timeout/retry config audit"
+  rootCauses:
+    - "No timeouts or overly long timeouts (e.g., 30s) on calls to recommendation-service"
+    - "Retries at multiple layers amplify traffic 5x during slowdown"
+    - "Shared thread pool/connection pool lets slow dependency starve critical calls"
+    - "No circuit breaker or fallback for a non-critical recommendation call on checkout path"
+    - "Synchronous call chain without load shedding"
+  troubleshootingSteps:
+    - "Mitigate immediately: disable recommendation calls on checkout (feature flag) or enable fallback to cached/empty recommendations"
+    - "Reduce retry amplification: disable retries on optional calls, shed load at edge, scale callers only if DB recovers"
+    - "Isolate resources: separate thread pools/connection pools per dependency (bulkhead) for async/parallel calls"
+    - "Set strict timeouts (e.g., 300ms) on optional dependencies and fail fast with fallback"
+    - "Add circuit breaker (open after failure threshold, half-open probe) and fallback responses"
+    - "Fix underlying recommendation DB issue; once healthy, close circuits and restore features gradually"
+    - "Test with chaos/fault injection: introduce 3s latency and verify checkout stays healthy"
+  resolution: |
+    Checkout called recommendation-service synchronously inside the same Tomcat request thread with
+    a 30s timeout and 3 retries, shared across all downstream calls. When recommendations slowed,
+    all 200 Tomcat threads blocked there, starving payment and inventory calls. Added a 250ms timeout,
+    removed retries, wrapped the call in Resilience4j circuit breaker with fallback (empty
+    recommendations + cached bestsellers), and moved it to a dedicated async executor with bulkhead.
+    Also added retry budgets and stopped gateway-level retries on POST. Checkout remained healthy when
+    recommendations were later fault-injected at 5s latency.
+  prevention: |
+    - Enforce timeouts on every network call; never unbounded defaults. Keep retry budgets small, single-layer, with backoff+jitter.
+    - Use circuit breakers, bulkheads, and graceful fallbacks for non-critical dependencies.
+    - Make dependency criticality explicit in architecture reviews and load tests.
+    - Run fault-injection/game-day tests; alert on retry amplification and thread pool saturation.
+  interviewAnswer: |
+    "A slow dependency should never take down unrelated flows — this is a cascading failure. I'd map
+    dependencies via tracing, then find missing timeouts, layered retries causing amplification, and
+    shared pools letting slow calls starve critical ones. Immediate mitigation is to degrade or disable
+    the non-critical call via flag/fallback, stop retries, and isolate pools. Long term: strict
+    timeouts, circuit breakers with fallbacks, bulkheads, retry budgets, and load shedding, validated
+    with fault injection."
+  tags: [distributed-systems, resilience, timeouts, circuit-breaker, cascading-failure]
+
+- slug: kafka-duplicate-messages-idempotency
+  title: Duplicate Orders from Kafka Retries — Consumers Not Idempotent
+  category: Kafka
+  difficulty: MEDIUM
+  summary: After a broker restart, 1,200 duplicate "order.created" events create duplicate shipments/charges. Explain at-least-once semantics, diagnose rebalance/replay, and add idempotency + dedup with safe cleanup.
+  problemDescription: |
+    A Kafka broker restarted at 08:00. Consumer group order-processor rebalanced, processed some
+    batches, and crashed on a transient DB error before committing offsets. After recovery, it
+    reprocessed those batches, and because handlers created new orders/shipments on each event,
+    1,200 duplicate shipments and 300 duplicate warehouse reservations were created. Support is
+    asking for a fix and cleanup plan.
+  symptoms:
+    - "Duplicate shipments created within seconds of Kafka broker restart"
+    - "Consumer logs show CommitFailedException / rebalance and batch retries around 08:00"
+    - "Processor handler inserts a new row per event without checking eventId or business key"
+    - "Offsets are committed after processing; crash/retry window can replay messages"
+    - "Events have a unique eventId header but consumer ignores it"
+  questionsToAsk:
+    - "Is the consumer committing offsets before or after processing? Is auto-commit enabled?"
+    - "Does processing create or mutate external side effects (DB insert, payment, email) without idempotency?"
+    - "Why did the batch get replayed — rebalance after broker restart, crash before commit, or both?"
+    - "Can we identify duplicates using eventId or natural business keys (orderId) before cleanup?"
+    - "Are side effects transactional with the offset commit or stored with a dedup record?"
+  investigationApproach: |
+    Inspect consumer offset commit strategy (auto-commit vs manual), listener error handling, and
+    rebalance logs. Identify the exact replay window from consumer logs and use eventId to quantify
+    duplicates via DB queries. Check whether the DB write and offset commit are atomic (e.g., storing
+    processed event IDs in the same transaction as the business write, or the outbox/inbox pattern).
+    Audit external side effects (shipment creation, emails, payments) for idempotency keys. Plan
+    cleanup carefully: cancel duplicate shipments/reservations through compensating business actions,
+    not blind deletes, and communicate to support/customers.
+  tools:
+    - "kafka-consumer-groups.sh --describe (offsets, lag)"
+    - "Consumer logs around broker restart (rebalance, commit errors)"
+    - "DB queries on processed_events/dedup table and business tables"
+    - "Tracing/event log search by eventId"
+  rootCauses:
+    - "Kafka delivers at-least-once; consumer is not idempotent and auto-commits or commits after side effects"
+    - "Transient DB error after partial processing caused retry of the same message"
+    - "No inbox/dedup table keyed by eventId, and no unique constraint on natural business key"
+    - "External side effects (shipment API) lack idempotency keys"
+  troubleshootingSteps:
+    - "Stop further damage: pause consumer or route to error handling if duplicates are actively being created while investigating"
+    - "Identify replay scope using eventId/business keys in logs and DB; count affected orders"
+    - "Confirm root cause in consumer code: offset commit timing, lack of dedup/unique constraint, non-idempotent handler"
+    - "Implement inbox table processed_events(event_id PRIMARY KEY, processed_at) inserted in the same DB transaction as business writes; skip if duplicate"
+    - "Add unique constraints on business keys (e.g., shipment(order_id, shipment_type)) and idempotency keys for external APIs"
+    - "Commit offsets only after transaction commits (manual ack); configure error handler + DLQ for poison messages"
+    - "Clean up duplicates via compensating actions (cancel/refund) script with audit log, verified by reconciliation report"
+    - "Re-enable consumer and test replay by intentionally resetting offsets in staging"
+  resolution: |
+    Broker restart triggered a rebalance; the consumer crashed on a transient DB deadlock after
+    creating a shipment but before committing offsets, so reprocessing created duplicates. Added an
+    inbox table with primary key event_id in the same transaction as business writes, unique constraint
+    on shipments(order_id), and provider idempotency keys. Switched to manual ack after commit, paused
+    the consumer, identified 1,200 duplicates via shipment duplication report, cancelled them via a
+    reviewed compensation script, and re-enabled consumption with lag monitored.
+  prevention: |
+    - Design every Kafka consumer as idempotent: dedup table (inbox), unique constraints, idempotency keys on external calls.
+    - Use manual offset commits after successful processing; handle rebalances and errors explicitly with DLQ.
+    - Monitor duplicate-detection metrics and consumer rebalance/error rates.
+    - Document and rehearse replay/cleanup runbooks; reconcile business data regularly.
+  interviewAnswer: |
+    "Kafka gives at-least-once delivery, so consumers must be idempotent. I'd check whether offsets
+    are committed after processing and why messages replayed — here, a broker restart rebalanced the
+    group and a DB error caused replays. I'd add an inbox/dedup table keyed by eventId in the same
+    transaction as business writes, plus unique constraints and idempotency keys for external calls.
+    I'd stop the consumer to prevent more duplicates, identify and compensate affected shipments safely,
+    then re-enable with manual ack and DLQ, and test replay in staging."
+  tags: [kafka, idempotency, duplicates, exactly-once, distributed-systems]
+
+- slug: spring-boot-startup-failure-missing-config
+  title: Spring Boot Pod CrashLoopBackOff After Release — Missing Config / Bean Failure
+  category: Spring Boot
+  difficulty: EASY
+  summary: A new release fails to start in staging/production with CrashLoopBackOff. Read startup logs to distinguish config binding errors, bean conflicts, migration failures, and port binding issues.
+  problemDescription: |
+    The new version of inventory-service is deployed, but pods enter CrashLoopBackOff. Readiness
+    never succeeds, no traffic is served, and the previous version was already scaled down. The
+    startup logs show a Spring context failure. You need to identify the cause from the logs and
+    bootstrap config, decide whether to roll back, and fix the deployment pipeline.
+  symptoms:
+    - "kubectl get pods shows STATUS CrashLoopBackOff with increasing RESTARTS"
+    - "Logs contain 'APPLICATION FAILED TO START' with a description"
+    - "Error mentions 'Could not resolve placeholder' or failed @ConfigurationProperties binding"
+    - "A Flyway migration or bean creation fails during startup"
+    - "The previous version worked with the same environment"
+  questionsToAsk:
+    - "What exact error does the startup log show? Read the full failure analysis/action section."
+    - "Which new env vars, config keys, secrets, or profiles does the new version require?"
+    - "Did the Kubernetes Deployment/Secret/ConfigMap change? Is the secret mounted correctly?"
+    - "Did a new Flyway/Liquibase migration run or fail on a constraint? Is DB reachable?"
+    - "Can we roll back to the previous image while we fix forward?"
+  investigationApproach: |
+    Use kubectl logs (current and --previous) to read the full Spring failure output. Common categories:
+    missing required property (placeholder resolution / @Validated @ConfigurationProperties),
+    failed bean creation due to missing dependency or ambiguous candidate, Flyway checksum/migration
+    error, port bind conflict, or health probe misconfiguration. Compare new env/config against the
+    deployment manifest and secrets. Check DB connectivity and migration logs. Roll back to restore
+    service if this is production, then reproduce locally/staging with the same config and write a
+    failing test/validation.
+  tools:
+    - "kubectl logs -f pod / --previous"
+    - "kubectl describe pod (events, env, mounts)"
+    - "kubectl rollout undo deployment/..."
+    - "Spring Boot actuator /env (if it starts), config tree, application*.yml"
+    - "Flyway schema history / migration logs"
+  rootCauses:
+    - "New required property/env var not added to deployment ConfigMap or Secret"
+    - "@ConfigurationProperties validation failed due to missing/invalid value"
+    - "Flyway migration failed (checksum mismatch, SQL error, missing column) blocking startup"
+    - "Ambiguous bean or circular dependency introduced in code"
+    - "Readiness/liveness probe path or port changed but probes were not updated"
+  troubleshootingSteps:
+    - "Read kubectl logs (including --previous) and extract the specific failure and suggested action"
+    - "Compare deployment env/ConfigMap/Secret and profiles with previous working version"
+    - "Verify DB connectivity and check Flyway migration history/errors"
+    - "If production, roll back to previous working image to restore service"
+    - "Reproduce failure locally or in staging with the exact config; add the missing config/secret or fix code/migration"
+    - "Add startup config validation/smoke test to CI (e.g., context loads with test config, manifest lint) and deploy via canary"
+  resolution: |
+    Logs showed "Could not resolve placeholder 'inventory.audit.topic'" because the new release added
+    a required @Value property while the ConfigMap wasn't updated. Rolled back the deployment within
+    3 minutes, added the missing key to the ConfigMap and values file, and introduced validation tests
+    plus a deployment preflight check that verifies required env vars from a declared manifest. A
+    canary pod was verified Ready before scaling the rest.
+  prevention: |
+    - Fail fast with clear config validation and document required properties; keep config in GitOps with schema checks.
+    - Include startup smoke tests in CI and Kubernetes readiness-gated rollouts with canary.
+    - Ensure liveness/readiness probes check startup correctly (startupProbe for slow boots) and review probe paths on changes.
+    - Add migration dry-runs and backwards-compatible migration rules (expand/contract).
+  interviewAnswer: |
+    "I'd start by reading the pod's current and previous logs to see the Spring failure analysis —
+    missing placeholder, config binding failure, bean creation error, Flyway error, or probe issue.
+    Then I'd compare the new deployment's env/ConfigMap/Secret and DB migrations with the previous
+    working version. In production I'd roll back immediately to restore service, then reproduce the
+    failure with the same config and fix the missing setting or code. Finally I'd add startup smoke
+    tests/config validation and canary rollouts so a bad config never hits all pods."
+  tags: [spring-boot, kubernetes, startup, config, crashloopbackoff]

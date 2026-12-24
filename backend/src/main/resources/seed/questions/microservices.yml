@@ -1,0 +1,233 @@
+subject: microservices
+questions:
+  - slug: monolith-vs-microservices-tradeoffs
+    topic: decomposition-communication
+    title: When should a team choose microservices over a modular monolith, and how do you define service boundaries?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [microservices, architecture, boundaries]
+    quick: |
+      Choose microservices when independent deployment, scaling and team autonomy outweigh distributed system
+      complexity. Otherwise a well-modularised monolith is simpler to build, test, deploy and debug. Boundaries
+      should follow business capabilities or bounded contexts from domain-driven design, with high cohesion inside
+      a service and loose coupling through explicit APIs/events, not technical layers.
+    detailed: |
+      Microservices bring benefits like independent release cadence, targeted scaling and fault isolation, but add
+      network failures, eventual consistency, observability complexity, multiple databases, distributed tracing and
+      operational overhead. Start with a modular monolith with clear module boundaries and separate schemas; split a
+      service when there is a clear scaling or ownership bottleneck. Define boundaries around business domains
+      (orders, payments, inventory), not entities alone, and consider data ownership: each service owns its data
+      and others access through APIs/events. Avoid shared databases and chatty synchronous call chains. Evaluate
+      consistency needs: transactions across services require sagas/outbox instead of local ACID. Team topologies
+      matter: services should align with ownership. Good decomposition reduces coordination cost; bad
+      decomposition creates a distributed monolith with all the complexity and none of the autonomy.
+    realWorld: |
+      A team split an application into 12 services by technical layer (controllers, repositories) causing every
+      feature to change five services. They consolidated into three domain services plus a modular monolith for
+      admin functionality, reducing releases from days to hours and cutting cross-service latency.
+    practicalExample: |
+      Use event storming or domain modelling to identify bounded contexts, then validate each candidate service can
+      own its data and be tested/deployed independently.
+    codeExample: |
+      // Modular monolith boundaries enforced by packages and APIs
+      com.acme.orders        // controller, service, repository, events (owns order schema)
+      com.acme.inventory     // internal package; exposed only via InventoryFacade
+      // Later extraction: inventory module becomes its own service behind InventoryClient
+    commonMistakes: |
+      Splitting by technical layers; shared database across services; synchronous chains of 5+ calls; treating
+      microservices as a goal instead of a trade-off; ignoring data ownership and consistency.
+    interviewerExpectations: |
+      Weigh both architectures honestly, explain boundaries via bounded contexts and data ownership, and discuss
+      distributed complexity, consistency and team ownership.
+
+  - slug: sync-vs-async-service-communication
+    topic: decomposition-communication
+    title: How do you decide between synchronous REST/gRPC calls and asynchronous events between services?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [microservices, rest, events, kafka]
+    quick: |
+      Use synchronous calls when the caller needs an immediate answer and can handle failures with timeouts and
+      fallbacks (queries, validation, user-facing reads). Use asynchronous events when work can happen later,
+      multiple consumers care, or you need decoupling and buffering during spikes. Often combine both: command
+      API accepts and returns 202, domain events drive downstream processing with idempotent consumers.
+    detailed: |
+      Synchronous calls are easy to reason about and trace but create temporal coupling: if the dependency is slow
+      or down, the caller is affected, and chains multiply failure probability. Add strict timeouts, retries with
+      jitter only for idempotent operations, circuit breakers and bounded concurrency. gRPC offers efficient typed
+      contracts for internal high-performance calls; REST/JSON is simpler and ubiquitous. Asynchronous messaging
+      (Kafka, SQS) decouples availability and enables fan-out and replay, but introduces eventual consistency,
+      duplicate delivery, ordering concerns, schema evolution and operational burden. Use the outbox pattern to
+      publish events reliably alongside DB commits. Design consumers idempotently with deduplication keys. For
+      user-facing flows that need a result, consider async request-reply with correlation IDs or 202 + polling/webhooks.
+    realWorld: |
+      Checkout called payment, inventory and notification synchronously, so a notification outage failed orders.
+      They kept payment authorization synchronous (with timeout and idempotency key), reserved inventory
+      synchronously, and moved notifications and analytics to Kafka events, improving resilience and p99 latency.
+    practicalExample: |
+      PlaceOrder: validate and persist order + outbox event in one DB transaction; relay publishes OrderPlaced;
+      inventory and notification consumers process idempotently; API returns order id with status PENDING.
+    codeExample: |
+      @Transactional
+      public Order place(CreateOrder cmd) {
+          Order order = orderRepository.save(Order.pending(cmd));
+          outboxRepository.save(OutboxEvent.of("order-placed", order.getId(), toJson(order)));
+          return order;
+      }
+      // Relay polls outbox and publishes to Kafka with at-least-once delivery
+    commonMistakes: |
+      Event-driven everything without strong need; synchronous fan-out chains; retries without idempotency;
+      dual-write DB and broker without outbox/transactions; ignoring message schema/versioning; no DLQ or replay
+      story.
+    interviewerExpectations: |
+      Compare coupling, latency, failure modes and consistency; propose hybrid designs; mention outbox,
+      idempotency, timeouts and schema evolution.
+    related: [saga-pattern-outbox, kafka-partitions-ordering]
+
+  - slug: resilience-timeouts-circuit-breakers
+    topic: resilience-patterns
+    title: How do timeouts, retries, circuit breakers and bulkheads work together to prevent cascading failures?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x / Resilience4j"
+    tags: [microservices, resilience, resilience4j, circuit-breaker]
+    quick: |
+      Set strict timeouts on every remote call; retry only transient failures on idempotent operations with a small
+      budget, exponential backoff and jitter. Circuit breakers stop calling a failing dependency to let it recover
+      and fail fast, bulkheads isolate thread/connection pools per dependency, and rate limiters protect capacity.
+      Together they prevent slow dependencies from exhausting caller threads and cascading outages.
+    detailed: |
+      Without timeouts, a hung call ties up request threads until pools exhaust. Timeouts should be shorter than
+      the caller's SLA budget and differentiated by operation. Retries amplify load: limit attempts (1-2),
+      only for idempotent or safely deduplicated operations, use backoff+jitter, and never retry at every layer
+      simultaneously—decide where retries belong. Circuit breakers track failure/slow-call rates over a sliding
+      window, open to fail fast, then half-open to probe. Provide fallbacks (cached data, partial response,
+      graceful degradation) that are clearly marked to clients. Bulkheads (separate pools/semaphores per
+      dependency) prevent one slow integration from starving others. Resilience4j provides these patterns for Java;
+      configure sensible thresholds based on baseline metrics and test with fault injection/chaos experiments. Log
+      and meter rejected/fallback responses.
+    realWorld: |
+      A recommendations service became slow during peak, consuming all Tomcat threads in the product service.
+      Adding a 300ms timeout, per-dependency semaphore bulkhead and circuit breaker with stale-cache fallback kept
+      product pages loading, and removed retries from both gateway and client layers.
+    practicalExample: |
+      Wrap the recommendation client with Resilience4j circuit breaker + time limiter + bulkhead, fallback to an
+      empty or cached list, and emit metrics for state transitions.
+    codeExample: |
+      @CircuitBreaker(name = "recommendations", fallbackMethod = "cachedRecommendations")
+      @Bulkhead(name = "recommendations")
+      @TimeLimiter(name = "recommendations")
+      public CompletableFuture<List<Item>> recommend(long userId) {
+          return CompletableFuture.supplyAsync(() -> client.fetch(userId), recommendationExecutor);
+      }
+    commonMistakes: |
+      Retrying non-idempotent POSTs; retries at every layer causing retry storms; no jitter; circuit breaker
+      without meaningful fallback; setting thresholds without metrics; timeouts longer than the request SLA;
+      sharing one thread pool across all dependencies.
+    interviewerExpectations: |
+      Explain each pattern's purpose and interaction, retry/idempotency rules, fallback design, bulkhead
+      isolation and how to test and observe resilience.
+
+  - slug: saga-pattern-outbox
+    topic: distributed-data
+    title: How do you maintain data consistency across microservices without distributed transactions?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [microservices, saga, outbox, eventual-consistency]
+    quick: |
+      Use the saga pattern: a sequence of local transactions, each publishing an event or message, with compensating
+      actions to undo earlier steps if a later step fails. Use the transactional outbox pattern to atomically commit
+      state and the event to be published, avoiding dual-write failures. Consumers must be idempotent and the
+      workflow observable.
+    detailed: |
+      Two-phase commit across services is brittle and rarely supported in modern cloud. A choreography saga lets
+      services react to events (OrderCreated -> PaymentAuthorized -> InventoryReserved -> OrderConfirmed), while an
+      orchestration saga uses a central coordinator (state machine) that calls steps and triggers compensations.
+      Orchestration is easier to understand and monitor for complex flows; choreography reduces central coupling
+      but makes the flow implicit. With the outbox pattern, the service writes domain changes and an outbox row in
+      the same local DB transaction; a relay publishes messages and marks them sent. Duplicate delivery means
+      consumers must deduplicate using message ids/business keys or idempotent operations. Compensations are
+      semantic (refund payment, release reservation), not rollbacks, and must be idempotent too. Design states
+      explicitly, expose status to users, retry with backoff, and dead-letter poison messages with alerting. Test
+      failure at every step.
+    realWorld: |
+      An order flow reserved inventory via Kafka, charged card and then failed shipping address validation. A
+      orchestrator saga refunded the card and released inventory; the outbox ensured no event was lost if Kafka was
+      unavailable during commit. Idempotency keys prevented double refunds on redelivery.
+    practicalExample: |
+      Orders table + outbox table committed together; saga state table tracks steps; scheduled relay publishes
+      events; consumers store processed message ids for dedupe.
+    codeExample: |
+      @Transactional
+      public void confirmOrder(long orderId) {
+          orderRepository.markConfirmed(orderId);
+          outboxRepository.save(new OutboxEvent("order-confirmed", orderId, payloadJson));
+          // Both commit atomically; a relay publishes later
+      }
+    commonMistakes: |
+      Dual writes to DB and broker without outbox; non-idempotent consumers; missing compensations; sagas without
+      timeouts or stuck-state monitoring; treating eventual consistency as immediate consistency in UI.
+    interviewerExpectations: |
+      Explain choreography vs orchestration, outbox, idempotency, compensations, states and observability, and why
+      2PC is usually avoided.
+
+  - slug: api-gateway-service-discovery
+    topic: discovery-gateway
+    title: What responsibilities belong in an API gateway and service discovery layer, and what should stay in services?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Cloud Gateway / Kubernetes"
+    tags: [microservices, gateway, service-discovery, security]
+    quick: |
+      A gateway handles edge concerns: routing, TLS termination, authentication token validation, rate limiting,
+      request logging/tracing, CORS and API composition only where justified. Services still enforce authorization
+      and own business logic. Service discovery (Kubernetes DNS/services, Eureka/Consul) lets clients find healthy
+      instances; load balancing and health checks handle routing.
+    detailed: |
+      In Kubernetes, Services and DNS provide discovery and kube-proxy/ingress handles load balancing per pod
+      readiness. Outside Kubernetes, registries like Consul or Eureka or platform service discovery are used.
+      Spring Cloud Gateway can route, apply filters and circuit breakers, but avoid turning it into a god service
+      with business logic or heavy aggregation—that creates coupling and a single bottleneck. Validate JWTs at the
+      edge for early rejection, but every service must verify tokens/authorization for zero trust, especially
+      internal callers. Centralize rate limits for external clients, but keep per-tenant/business quotas where data
+      lives. Provide correlation IDs and propagate trace context. Gateways must be stateless and horizontally
+      scalable; watch for Websocket/streaming timeouts and large payload limits. Manage API versions and
+      deprecation carefully.
+    realWorld: |
+      A Spring Cloud Gateway routed /api/** to services, validated JWTs and applied Redis rate limits. Services
+      used Kubernetes DNS via Spring Boot's service discovery client. During an incident, gateway retries amplified
+      load, so retries were removed from the gateway and left to idempotent clients/services.
+    practicalExample: |
+      Gateway routes by path prefix, verifies JWT signature and issuer, attaches X-Request-Id, and emits metrics;
+      each downstream service re-validates token claims for its own resources.
+    codeExample: |
+      spring:
+        cloud:
+          gateway:
+            routes:
+              - id: questions
+                uri: lb://question-service
+                predicates:
+                  - Path=/api/questions/**
+                filters:
+                  - AddRequestHeader=X-Gateway, academy
+    commonMistakes: |
+      Business logic in the gateway; trusting gateway auth inside services; retries at gateway + client + service;
+      sticky sessions for no reason; exposing admin/metrics paths through the public gateway; ignoring large
+      payload/timeouts for streaming.
+    interviewerExpectations: |
+      Separate edge concerns from domain responsibilities, explain Kubernetes/registry discovery, zero-trust
+      service checks, stateless scaling and common gateway pitfalls.

@@ -1,0 +1,234 @@
+subject: spring-boot
+questions:
+  - slug: spring-boot-auto-configuration
+    topic: auto-configuration
+    title: How does Spring Boot auto-configuration work under the hood, and how do you override a default?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, auto-configuration, starters]
+    quick: |
+      @SpringBootApplication includes @EnableAutoConfiguration, which imports auto-configuration classes listed in
+      AutoConfiguration.imports. Each class is guarded by conditions (@ConditionalOnClass, @ConditionalOnMissingBean,
+      @ConditionalOnProperty), so beans are created only when libraries are present and you have not defined your
+      own. Override defaults by declaring your own bean or setting properties.
+    detailed: |
+      Spring Boot 3 loads auto-configurations from META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+      across jars on the classpath. Configuration classes use conditions evaluated in order (after user
+      configuration) so @ConditionalOnMissingBean lets your bean win. Starters are dependency descriptors that pull
+      compatible libraries, e.g. spring-boot-starter-web brings MVC, Jackson and Tomcat. @ConfigurationProperties
+      binds external configuration to typed objects. Debug with --debug or the condition evaluation report to see
+      what matched and why. To override, define your own @Bean, exclude with @SpringBootApplication(exclude=...) or
+      spring.autoconfigure.exclude, or tune properties. Write custom auto-configuration for shared libraries using
+      @AutoConfiguration plus conditions and register it in the imports file.
+    realWorld: |
+      A service replaced Boot's default ObjectMapper and wondered why some defaults disappeared. Understanding
+      JacksonAutoConfiguration's @ConditionalOnMissingBean showed that the custom mapper must register common
+      modules explicitly or use Jackson2ObjectMapperBuilderCustomizer instead.
+    practicalExample: |
+      Tune a default via properties first; if you need custom infrastructure, declare a bean or use a customizer
+      rather than excluding the whole auto-configuration.
+    codeExample: |
+      @SpringBootApplication
+      @EnableConfigurationProperties(AppProperties.class)
+      public class AcademyApplication { }
+
+      // Customizer keeps Boot defaults while changing one setting
+      @Bean
+      Jackson2ObjectMapperBuilderCustomizer jsonCustomizer() {
+          return builder -> builder.serializationInclusion(JsonInclude.Include.NON_NULL);
+      }
+    commonMistakes: |
+      Excluding auto-configuration to make a tiny change; defining your own bean and not realizing it replaces the
+      auto-configured one; putting auto-configuration classes in component scan unintentionally; ignoring the
+      condition evaluation report.
+    interviewerExpectations: |
+      Explain @EnableAutoConfiguration, imports file, conditions, ordering after user beans, starters and the
+      override options, plus debugging with --debug.
+    references:
+      - title: "Spring Boot - Auto-configuration"
+        url: https://docs.spring.io/spring-boot/reference/using/auto-configuration.html
+
+  - slug: spring-boot-config-precedence
+    topic: configuration
+    title: What is Spring Boot's external configuration precedence, and how should you manage secrets across environments?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, configuration, profiles, secrets]
+    quick: |
+      Precedence runs from command-line args and OS environment variables (and tests) down through profile-specific
+      application-{profile}.yml, application.yml, and defaults. Use profiles for environment differences, type-safe
+      @ConfigurationProperties for related settings, and inject secrets from environment variables or a secret
+      manager; never commit real secrets.
+    detailed: |
+      Boot's PropertySource order: command line args > SPRING_APPLICATION_JSON > Java system properties > OS env
+      vars > profile-specific config outside jar > profile-specific inside jar > application config outside jar >
+      application config inside jar > @PropertySource > defaults. Relaxed binding maps ORDER_SERVICE_URL to
+      order.service.url. Profiles activate via SPRING_PROFILES_ACTIVE and can be combined; avoid making prod config
+      silently fall back to dev defaults—validate required values at startup (e.g., @Validated
+      @ConfigurationProperties or fail-fast checks). Secrets should come from environment injection (Render/Cloud
+      secret stores, Vault, AWS Secrets Manager) and never from git or logs. Use @ConfigurationProperties records or
+      classes for grouped config and expose only non-secret status via actuator or app endpoints.
+    realWorld: |
+      A service shipped a default JWT secret in application.yml and shipped it to production. Moving secrets to
+      environment variables, removing defaults from prod config, and failing startup when APP_JWT_SECRET is missing
+      closed the gap; a test asserts prod profile has no fallback secret.
+    practicalExample: |
+      application-prod.yml references ${DB_URL}, ${APP_JWT_SECRET} without defaults; a @ConfigurationProperties
+      validator rejects blank values at startup.
+    codeExample: |
+      @Validated
+      @ConfigurationProperties(prefix = "app.jwt")
+      record JwtProperties(@NotBlank String secret, @Min(1) long expirationMinutes) { }
+    commonMistakes: |
+      Committing secrets; prod silently inheriting dev defaults; using @Value everywhere instead of grouped config;
+      not validating required config at startup; logging full config objects containing secrets.
+    interviewerExpectations: |
+      List key precedence sources, explain profiles and relaxed binding, and describe fail-fast validation and
+      secret management practices.
+
+  - slug: actuator-health-kubernetes-probes
+    topic: actuator-observability
+    title: How do you use Spring Boot Actuator health probes, metrics and logging in production?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, actuator, observability, kubernetes]
+    quick: |
+      Actuator exposes health, info and metrics endpoints; enable liveness and readiness probe groups for
+      Kubernetes so traffic stops before shutdown and restarts happen only for stuck processes. Keep readiness
+      checks shallow (DB/critical dependencies) and liveness local; scrape Prometheus metrics via Micrometer and
+      include trace/correlation IDs in structured logs.
+    detailed: |
+      With spring-boot-starter-actuator, /actuator/health/liveness and /actuator/health/readiness are enabled when
+      running in Kubernetes. Liveness should not fail because a downstream is down, otherwise pods restart-loop;
+      readiness may include database or broker checks so traffic drains. Use management.endpoints.web.exposure.include
+      carefully, default to health,info,metrics,prometheus; never expose env/heapdump publicly. Micrometer tags HTTP
+      server metrics, JVM, pools and cache; add custom counters/timers for business SLIs and configure histogram
+      percentiles. Spring Boot 3 uses Micrometer Observation to bridge tracing (OpenTelemetry/Brave) with metrics and
+      logs. Structured JSON logs with traceId/spanId improve debugging, and graceful shutdown plus preStop sleep lets
+      in-flight requests finish.
+    realWorld: |
+      During a broker outage, liveness checks included RabbitMQ and Kubernetes restarted every healthy pod, causing
+      a cascade. They narrowed liveness to the process and kept broker checks in readiness so pods stayed up and
+      recovered when the broker returned.
+    practicalExample: |
+      application.yml enables probes; Kubernetes liveness/readiness point to /actuator/health/liveness and
+      /readiness with sane timeouts; Prometheus scrapes /actuator/prometheus.
+    codeExample: |
+      management:
+        endpoints:
+          web:
+            exposure:
+              include: health,info,metrics,prometheus
+        endpoint:
+          health:
+            probes:
+              enabled: true
+            show-details: never
+        health:
+          livenessstate:
+            enabled: true
+          readinessstate:
+            enabled: true
+    commonMistakes: |
+      Using deep dependency checks for liveness; exposing all actuator endpoints; ignoring graceful shutdown;
+      high-cardinality metric tags (userId/requestId); missing correlation IDs in logs.
+    interviewerExpectations: |
+      Distinguish liveness vs readiness, explain safe exposure and metrics/tracing integration, and discuss
+      graceful shutdown and observability practices.
+
+  - slug: spring-boot-testing-slices
+    topic: testing
+    title: How do you choose between unit tests, @WebMvcTest, @DataJpaTest and @SpringBootTest?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, testing, junit, testcontainers]
+    quick: |
+      Unit tests cover business logic without Spring and run fastest. @WebMvcTest loads only MVC components with
+      MockMvc for controllers; @DataJpaTest loads JPA with an embedded or Testcontainers database for repositories
+      and queries; @SpringBootTest loads the full context for a few end-to-end flows. Use the narrowest slice that
+      proves the behavior.
+    detailed: |
+      Slices keep tests fast by limiting auto-configuration and context. @WebMvcTest with @MockBean (or @MockitoBean
+      in Boot 3.4+) replaces services and asserts status, JSON and validation. @DataJpaTest runs transactions rolled
+      back by default and replaces the DataSource with embedded DB unless you use @AutoConfigureTestDatabase(replace
+      = NONE) plus Testcontainers for realistic PostgreSQL behavior. @SpringBootTest(webEnvironment = RANDOM_PORT)
+      is best for a handful of integration tests covering security filters, serialization and wiring. Avoid
+      different @TestPropertySource values creating many cached contexts; centralize test config. Use
+      @Sql/@SqlScripts or fixtures for data and test isolation, and avoid H2-only features if production is
+      PostgreSQL. Parallelization and Testcontainers reuse keep suites manageable.
+    realWorld: |
+      A team had 40 @SpringBootTest classes and a 15-minute suite. Converting business rules to plain JUnit, enabling
+      @DataJpaTest with a shared PostgreSQL container and keeping five full-stack tests cut runtime dramatically and
+      surfaced a query bug H2 had hidden.
+    practicalExample: |
+      @DataJpaTest with @AutoConfigureTestDatabase(replace = NONE) and Testcontainers PostgreSQL validates native
+      queries and constraints exactly as production.
+    codeExample: |
+      @WebMvcTest(QuestionController.class)
+      class QuestionControllerTest {
+          @Autowired MockMvc mockMvc;
+          @MockBean QuestionService questionService;
+          @Test void returnsUnprocessableForUnknownStatus() throws Exception { /* ... */ }
+      }
+    commonMistakes: |
+      Everything as @SpringBootTest; mocking the class under test; H2 hiding PostgreSQL SQL differences; dirty
+      persisted data leaking between tests; duplicating context configurations causing slow rebuilds.
+    interviewerExpectations: |
+      Explain the testing pyramid in Spring terms, slice annotations and trade-offs, Testcontainers for fidelity,
+      and context caching/isolation.
+
+  - slug: spring-boot-graceful-shutdown
+    topic: actuator-observability
+    title: How does graceful shutdown work in Spring Boot with Kubernetes, and what are the race conditions?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [spring-boot, kubernetes, shutdown, reliability]
+    quick: |
+      Enable server.shutdown=graceful and spring.lifecycle.timeout-per-shutdown-phase. On SIGTERM, Boot stops
+      accepting new requests, waits for active ones up to the timeout, then closes the context and destroys beans.
+      In Kubernetes, readiness must flip to DOWN and endpoints must be removed before connections stop, often
+      needing a preStop sleep, while long-lived connections and background consumers need explicit draining.
+    detailed: |
+      Kubernetes sends SIGTERM and removes the pod from Service endpoints concurrently; removal propagation takes
+      time. Without coordination, clients can hit a pod that has already closed its listener. A preStop hook with a
+      short sleep (or an application readiness flip and wait) helps, while Boot's graceful shutdown handles in-flight
+      HTTP requests. WebSocket/SSE streams and async tasks are not automatically drained; track them and cap via
+      lifecycle timeout. Background consumers (Kafka, SQS) should stop polling and finish in-flight messages inside
+      SmartLifecycle stop or before shutdown. Executors need shutdown/awaitTermination. Database migrations run at
+      startup and must be backward compatible because old and new pods overlap. Exit code and termination grace
+      period must align with the shutdown timeout.
+    realWorld: |
+      Deploys caused intermittent 502s because pods shut down before endpoint removal propagated. Adding a
+      preStop sleep of 5 seconds, readiness gating on shutdown, and graceful shutdown with a 25s timeout under a 40s
+      termination grace period eliminated the errors; Kafka listeners were switched to stop-and-drain.
+    practicalExample: |
+      server.shutdown=graceful plus readinessState change and preStop sleep; SmartLifecycle beans drain consumers.
+    codeExample: |
+      server:
+        shutdown: graceful
+      spring:
+        lifecycle:
+          timeout-per-shutdown-phase: 25s
+      # Kubernetes lifecycle.preStop: sleep 5; terminationGracePeriodSeconds: 40
+    commonMistakes: |
+      Only enabling server.shutdown without Kubernetes coordination; timeout longer than grace period; ignoring
+      consumers and async executors; readiness checks that stay UP during shutdown; long streaming requests with no
+      drain strategy.
+    interviewerExpectations: |
+      Explain the sequence of SIGTERM, endpoint removal, readiness and graceful shutdown, identify non-HTTP
+      components needing draining, and align timeouts with Kubernetes.

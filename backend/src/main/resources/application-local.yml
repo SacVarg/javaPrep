@@ -1,0 +1,23 @@
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/academy}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:8}
+  jpa:
+    properties:
+      hibernate:
+        format_sql: false
+
+app:
+  jwt:
+    # Development-only fallback. Production (prod profile) has no default and fails fast.
+    secret: ${APP_JWT_SECRET:local-development-only-secret-key-change-before-deploying-0123456789}
+  ai:
+    api-key: ${AI_API_KEY:}
+
+logging:
+  level:
+    root: INFO
+    com.academy: INFO

@@ -1,0 +1,262 @@
+subject: core-java
+questions:
+  - slug: java-equals-hashcode-contract
+    topic: collections
+    subtopic: hashmap-internals
+    title: Why must equals() and hashCode() be consistent, and what breaks when they are not?
+    difficulty: MEDIUM
+    experienceLevel: JUNIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 8+"
+    tags: [collections, hashmap, equals, hashcode]
+    quick: |
+      equals() defines logical equality and hashCode() must return the same value for two objects that are equal.
+      HashMap first uses hashCode() to pick a bucket and then equals() to find the key inside that bucket, so an
+      inconsistent pair either loses entries on lookup or puts equal keys in different buckets.
+    detailed: |
+      HashMap stores entries in a bucket array. On put(key, value) it spreads the key's hashCode(), maps it to an
+      index with (n - 1) & hash, and scans that bucket comparing hash first and then equals(). On get(key) it repeats
+      the same bucket computation. The contract is: if a.equals(b) then a.hashCode() == b.hashCode(), and equals must
+      be reflexive, symmetric, transitive, consistent and null-safe. If you override equals() without hashCode(), two
+      logically equal keys can land in different buckets, producing duplicate keys and failed lookups. If your fields
+      used in hashCode() are mutable, a key's bucket changes after insertion and the entry becomes unreachable.
+      Hash collisions are handled by a linked list that converts to a red-black tree when a bucket exceeds eight
+      entries and the table is at least 64 long, keeping worst-case lookup near O(log n) instead of O(n).
+    realWorld: |
+      A common production bug is using a JPA entity or Lombok @Data object with generated id or mutable status as a
+      HashMap key while the entity is still being modified. Lookups silently return null and duplicate entries appear.
+      Prefer immutable value keys, for example a Java record or a dedicated key class built only from immutable fields.
+    practicalExample: |
+      Use a record as a composite cache key. Records generate equals() and hashCode() from all components, which keeps
+      the contract intact as long as the components are immutable.
+    codeExample: |
+      record CacheKey(String tenant, Long userId) {}
+      Map<CacheKey, Profile> cache = new HashMap<>();
+      cache.put(new CacheKey("acme", 42L), profile);
+      Profile p = cache.get(new CacheKey("acme", 42L)); // works: value equality
+    commonMistakes: |
+      Overriding equals() without hashCode(); using mutable fields in the hash; relying on identity equality for
+      entities already persisted in a Set; forgetting null checks and breaking symmetry with inheritance.
+    interviewerExpectations: |
+      State the contract precisely, explain bucket lookup and collision handling, and mention mutable keys and
+      entity equality as real production hazards.
+    followUps:
+      - prompt: What happens when many keys collide in a HashMap?
+        answer: Each bucket holds a linked list; after eight entries (and table size >= 64) it treeifies into a red-black tree, so lookup degrades to O(log n) instead of O(n). A poor hashCode() can still cause DoS-style latency.
+      - prompt: How does ConcurrentHashMap differ for null keys and hashing?
+        answer: ConcurrentHashMap forbids null keys and values, reuses spread hashing with bins and locks only a bin head during updates, and uses CAS for empty-bin insertion.
+    references:
+      - title: "Java SE 21 API - Object.hashCode()"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Object.html#hashCode()
+    related: [hashmap-resize-load-factor, concurrent-hashmap-vs-hashmap]
+
+  - slug: hashmap-resize-load-factor
+    topic: collections
+    subtopic: hashmap-internals
+    title: How does HashMap resize, and what is the effect of load factor on latency and memory?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 8+"
+    tags: [hashmap, collections, performance]
+    quick: |
+      HashMap resizes when size exceeds capacity times load factor (default 0.75), doubling the bucket array and
+      rehashing or splitting each bucket into low/high halves. Lower load factor means fewer collisions and faster
+      lookups but more memory; higher load factor saves memory at the cost of longer chains.
+    detailed: |
+      The default initial capacity is 16 with load factor 0.75, so the first resize happens around 13 entries. During
+      resize the table doubles and existing nodes are distributed using the old capacity bit: because capacity is a
+      power of two, each node ends up in either its old index or old index + old capacity, which avoids recomputing
+      hashes. Resizing is O(n) and temporarily doubles array memory; a single put can be slow, and concurrent
+      modification during resize is unsafe. If you know the expected size, size the map upfront as
+      (int)(expected / 0.75) + 1 to avoid repeated rehashes. A lower load factor reduces collisions and CPU per read,
+      while a higher one improves cache density but increases chain traversal. Since Java 8, treeified buckets keep
+      worst-case operations logarithmic, but capacity planning still matters for predictable latency.
+    realWorld: |
+      In a high-throughput request router holding 200k route patterns, starting with default capacity caused several
+      resize pauses and elevated p99 latency during warmup. Pre-sizing the map and using an immutable string key
+      removed the spikes; adding an incorrect hashCode that collided heavily caused CPU saturation until the hashing
+      function was fixed.
+    practicalExample: |
+      Pre-size a map that caches tenant settings at startup:
+      Map<String, TenantConfig> configs = new HashMap<>((int) (tenants / 0.75f) + 1);
+    commonMistakes: |
+      Confusing capacity with size; expecting HashMap to be thread-safe; using LinkedList-style assumptions about
+      iteration order; creating maps with tiny capacity for large datasets.
+    interviewerExpectations: |
+      Know the default numbers, the doubling mechanism, why capacity is a power of two, and how load factor trades
+      memory for latency.
+    followUps:
+      - prompt: Why is HashMap capacity always a power of two?
+        answer: It lets index computation use (n - 1) & hash instead of modulo, and during resize nodes split cleanly into two indices using one extra bit.
+      - prompt: Does HashMap preserve insertion order?
+        answer: No. Use LinkedHashMap for insertion or access order, and TreeMap or ConcurrentSkipListMap for sorted keys.
+    references:
+      - title: "OpenJDK HashMap source"
+        url: https://github.com/openjdk/jdk/blob/master/src/java.base/share/classes/java/util/HashMap.java
+
+  - slug: arraylist-vs-linkedlist
+    topic: collections
+    subtopic: list-set-tradeoffs
+    title: "ArrayList vs LinkedList: when would you actually choose LinkedList?"
+    difficulty: EASY
+    experienceLevel: JUNIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 8+"
+    tags: [collections, arraylist, linkedlist]
+    quick: |
+      ArrayList is an array-backed list with O(1) random access and excellent cache locality; LinkedList is a doubly
+      linked list with O(1) insertion at known nodes but O(n) index access. In practice ArrayList wins almost always,
+      and ArrayDeque is the better choice for queue or stack behavior.
+    detailed: |
+      ArrayList keeps a contiguous Object[]; get and set are O(1), amortized append is O(1), and inserting in the
+      middle shifts elements. LinkedList allocates a node per element, so each access chases pointers, hurting CPU
+      cache locality and memory overhead. Its theoretical O(1) add/remove only applies when you already hold the
+      Iterator or node; positional operations still traverse from the nearer end. In most application workloads the
+      constant factors of ArrayList dominate, which is why LinkedList is rarely used. For deque, queue or stack use
+      ArrayDeque, which is also array-backed and avoids synchronization. Choose ArrayList by default, and consider
+      LinkedList only in contrived cases with heavy iterator-based splicing and no random access.
+    realWorld: |
+      A service built an event buffer as LinkedList and iterated it on every batch flush. Replacing it with ArrayList
+      and pre-sizing reduced CPU per request by double digits because the JVM stayed in cache-friendly linear scans.
+    practicalExample: |
+      Use ArrayList for API response lists and ArrayDeque for breadth-first traversal:
+      Deque<Node> queue = new ArrayDeque<>();
+    commonMistakes: |
+      Believing LinkedList is faster for frequent middle inserts without measuring; using Vector or Stack from legacy
+      code; mutating a list while iterating without using Iterator.remove() or removeIf().
+    interviewerExpectations: |
+      Compare backing structure, complexity, memory overhead and cache locality, then justify ArrayList as the default.
+    followUps:
+      - prompt: How do you remove elements while iterating a list safely?
+        answer: Use Iterator.remove(), Collection.removeIf(), or collect into a new list. Removing directly from the list inside a for-each throws ConcurrentModificationException.
+    references:
+      - title: "Java Collections Framework overview"
+        url: https://docs.oracle.com/en/java/javase/21/core/java-collections-framework-overview.html
+
+  - slug: interface-default-methods-diamond
+    topic: oop-solid
+    title: How do default methods in interfaces interact with inheritance and the diamond problem?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 8+"
+    tags: [oop, interfaces, java8]
+    quick: |
+      Default methods let interfaces provide method bodies. When a class inherits conflicting defaults from two
+      interfaces, the compiler forces the class to override and resolve the conflict explicitly, for example with
+      InterfaceName.super.method(). Class methods always win over interface defaults.
+    detailed: |
+      Java 8 introduced default and static methods on interfaces, mainly to evolve APIs such as Collection without
+      breaking implementors, and to support lambdas via functional interfaces. Resolution rules are: a concrete or
+      abstract method declared in the class hierarchy wins; otherwise, if two unrelated interfaces provide default
+      implementations for the same signature, it is a compile-time error and the class must override the method,
+      optionally calling I1.super.m(). If one interface extends another, the more specific subinterface default wins.
+      Default methods cannot access object state and cannot be final or protected. They are useful for optional
+      behavior and mixins, but putting mutable state or complex logic behind them makes interfaces harder to reason
+      about; prefer composition and explicit methods when behavior has real state.
+    realWorld: |
+      A test framework introduced a default describe() method on an interface and later added another interface with
+      the same default, breaking implementors. The fix was an explicit override calling the desired super default,
+      which documented the intended behavior.
+    practicalExample: |
+      A logging mixin interface provides a default log() method while classes can still override it with a real logger.
+    codeExample: |
+      interface A { default String greet() { return "A"; } }
+      interface B { default String greet() { return "B"; } }
+      class C implements A, B {
+          public String greet() { return A.super.greet(); }
+      }
+    commonMistakes: |
+      Assuming default methods can override Object methods such as equals or toString; forgetting that a superclass
+      method takes precedence; abusing default methods to fake multiple inheritance with state.
+    interviewerExpectations: |
+      Know the three resolution rules (class wins, subinterface wins, conflict must be overridden) and why the feature
+      was added for API evolution.
+
+  - slug: checked-vs-unchecked-exceptions
+    topic: exceptions-generics
+    title: "Checked vs unchecked exceptions: how do you design exception handling in a layered service?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [exceptions, design, spring]
+    quick: |
+      Checked exceptions extend Exception and must be declared or caught; unchecked exceptions extend
+      RuntimeException and usually signal programming errors or unrecoverable failures. In layered services, translate
+      low-level exceptions at boundaries, keep business exceptions meaningful and map them to API responses in one
+      place rather than catching and swallowing everywhere.
+    detailed: |
+      Checked exceptions make recoverable conditions explicit, such as IOException or a third-party call failure, but
+      overuse forces signatures to change and encourages empty catch blocks. Unchecked exceptions represent bugs like
+      IllegalArgumentException or illegal state, or domain failures that cannot be sensibly handled at the call site.
+      A robust design uses a small domain exception type, catches technology-specific checked exceptions near the
+      adapter that performs the I/O, wraps them with context and rethrows a runtime exception. In Spring, an
+      @RestControllerAdvice maps domain exceptions to consistent error payloads with correct HTTP status codes, while
+      logs preserve the cause chain. Always clean up with try-with-resources, never swallow interrupts, and avoid
+      catching Throwable unless isolating a framework boundary.
+    realWorld: |
+      A payment integration originally declared checked exceptions through five layers, so higher layers caught
+      Exception and became hard to test. Refactoring to a PaymentException hierarchy plus a single error handler made
+      controllers clean and error responses consistent.
+    practicalExample: |
+      Wrap a checked IOException from a file adapter into StorageException, then map StorageException to HTTP 503 in
+      the API exception handler.
+    codeExample: |
+      try (BufferedReader reader = Files.newBufferedReader(path)) {
+          return reader.lines().toList();
+      } catch (IOException ex) {
+          throw new StorageException("Failed to read " + path, ex);
+      }
+    commonMistakes: |
+      Swallowing exceptions with an empty catch; logging and rethrowing the same exception twice; catching Exception
+      around broad blocks; losing the original cause by not passing it to the constructor.
+    interviewerExpectations: |
+      Distinguish recoverable and programming errors, explain boundary translation and centralised API error mapping,
+      and mention try-with-resources and cause preservation.
+
+  - slug: streams-lazy-evaluation
+    topic: streams-functional
+    title: Explain Stream laziness, intermediate vs terminal operations and when parallel streams hurt.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 8+"
+    tags: [streams, functional, performance]
+    quick: |
+      Stream intermediate operations like map and filter are lazy; nothing runs until a terminal operation such as
+      collect or forEach pulls elements. This allows fusion and short-circuiting. Parallel streams use the common
+      ForkJoinPool and only help for CPU-heavy, large, splittable, side-effect-free workloads; for I/O or small
+      collections they add overhead and can starve the shared pool.
+    detailed: |
+      A stream pipeline has a source, zero or more lazy intermediate operations and one terminal operation. Each
+      element flows through the whole pipeline before the next element is processed, so short-circuiting operations
+      like findFirst, anyMatch or limit can avoid work. A stream can be consumed only once and its source should not
+      be mutated during processing. Collectors build results such as maps or grouping, and Collectors.toMap throws on
+      duplicate keys unless a merge function is supplied. Parallel streams split the source with a Spliterator and
+      execute on the shared ForkJoinPool.commonPool(); this is risky in server applications because blocking tasks
+      can starve unrelated requests. Use them only after measuring, or use an explicit Executor with
+      CompletableFuture for asynchronous work.
+    realWorld: |
+      A report endpoint used parallelStream to call a remote pricing API per order. Under load it saturated the
+      common ForkJoinPool, delaying unrelated parallel operations; switching to a bounded executor with
+      CompletableFuture and batching fixed throughput and latency.
+    practicalExample: |
+      Group orders by status with a single pass:
+      Map<Status, List<Order>> byStatus = orders.stream().collect(Collectors.groupingBy(Order::status));
+    codeExample: |
+      List<String> activeEmails = users.stream()
+          .filter(User::active)
+          .map(User::email)
+          .limit(100)
+          .toList(); // terminal operation triggers evaluation
+    commonMistakes: |
+      Reusing a stream after a terminal operation; side effects inside map/filter; using parallelStream for blocking
+      I/O or tiny collections; forgetting merge functions in Collectors.toMap.
+    interviewerExpectations: |
+      Explain laziness and short-circuiting, know that streams are single-use, and weigh parallel stream benefits
+      against the shared ForkJoinPool and blocking risks.
+    references:
+      - title: "Java SE 21 API - Stream"
+        url: https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/util/stream/Stream.html

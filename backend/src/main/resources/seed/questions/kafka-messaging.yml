@@ -1,0 +1,226 @@
+subject: kafka-messaging
+questions:
+  - slug: kafka-partitions-ordering
+    topic: kafka-fundamentals
+    title: How do Kafka partitions, keys and replication affect ordering and durability?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, partitions, ordering, replication]
+    quick: |
+      A topic is split into partitions; messages within one partition are strictly ordered by offset, but ordering is
+      not guaranteed across partitions. The key determines the partition via hash, so messages with the same key
+      preserve order by going to the same partition. Replication with acks and min.insync.replicas provides
+      durability; consumer parallelism is capped by partition count.
+    detailed: |
+      Each partition is an append-only log with a leader and follower replicas. Producers choose a partition: a
+      non-null key hashes to one (default murmur2), null keys use sticky partitioning/batching. If you need global
+      ordering you would have to use one partition, which limits throughput; design per-entity ordering with keys
+      (for example orderId). Changing partition count changes the key-to-partition mapping, so key ordering across
+      that moment can break. Durability: acks=all with replication factor 3 and min.insync.replicas=2 tolerates one
+      broker loss without losing acknowledged writes; acks=1 risks loss on leader failure. High partition counts
+      improve parallelism but increase metadata, smaller batches and rebalance cost. Retention is per topic, and
+      consumers track offsets independently. Choose partition count based on peak throughput per partition (benchmark,
+      often ~10MB/s+) and target consumer parallelism, with headroom.
+    realWorld: |
+      An orders topic used 24 partitions with orderId as key, preserving per-order state changes while scaling
+      consumers to 24. Increasing partitions later on a high-volume topic would reshuffle keys, so they over-
+      provisioned initially and monitored per-partition throughput.
+    practicalExample: |
+      Key events that must be processed in order for one entity (orderId, userId, deviceId); for independent events
+      null keys or explicit partitioners are fine.
+    codeExample: |
+      ProducerRecord<String, OrderEvent> record =
+          new ProducerRecord<>("orders", order.id(), event);
+      // Same order.id() always maps to the same partition (given unchanged partition count)
+    commonMistakes: |
+      Expecting global ordering with multiple partitions; using null keys when per-entity ordering matters;
+      adding partitions without planning (breaks key ordering); replication factor 1 in production; ignoring
+      consumer lag per partition.
+    interviewerExpectations: |
+      Explain partition log, key hashing, per-partition ordering, replication/acks durability and throughput/
+      parallelism trade-offs.
+    references:
+      - title: "Apache Kafka documentation"
+        url: https://kafka.apache.org/documentation/
+
+  - slug: consumer-groups-offsets-lag
+    topic: consumers-groups
+    title: Explain Kafka consumer groups, offset committing and consumer lag.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, consumer-groups, offsets, lag]
+    quick: |
+      A consumer group coordinates consumers so each partition is assigned to exactly one consumer within the
+      group, providing parallel processing. Offsets are committed to the __consumer_offsets topic to record how far
+      the group has processed; lag is log-end-offset minus committed offset. Committing after processing gives
+      at-least-once delivery; committing before risks data loss.
+    detailed: |
+      Consumers subscribe to a topic; a group coordinator in a broker assigns partitions via group protocol. The
+      number of active consumers beyond partition count sits idle. With enable.auto.commit=true, offsets are
+      committed periodically based on time, which can lose or duplicate messages; manual commit after successful
+      processing (ack) is typical for at-least-once. auto.offset.reset only controls behavior when no committed
+      offset exists (earliest/latest). Lag monitoring per group/topic/partition is essential; Burrow or Kafka
+      exporter can expose it. Replaying is possible by resetting offsets to an earlier timestamp or offset. If a
+      consumer processes a poison message and retries forever, it blocks the partition; use retry topics and DLQs.
+      Session/heartbeat timeouts and max.poll.interval.ms determine liveness; long processing can trigger
+      rebalances.
+    realWorld: |
+      An analytics pipeline's consumer group had lag climbing linearly because processing time exceeded
+      max.poll.interval.ms and the consumer was repeatedly rebalanced. Increasing max.poll.records, reducing batch
+      work and raising max.poll.interval.ms stabilized consumption; lag alerts were added per partition.
+    practicalExample: |
+      Use manual ack after DB commit, configure max.poll.records to keep batches under poll interval, and alert on
+      sustained lag plus partition skew.
+    codeExample: |
+      while (running) {
+          ConsumerRecords<String, Event> records = consumer.poll(Duration.ofMillis(500));
+          for (ConsumerRecord<String, Event> rec : records) {
+              handler.process(rec); // idempotent
+          }
+          if (!records.isEmpty()) {
+              consumer.commitSync(); // commit after processing
+          }
+      }
+    commonMistakes: |
+      Auto-commit with async processing causing data loss; more consumers than partitions expecting more parallelism;
+      ignoring max.poll.interval.ms with long processing; retrying poison messages infinitely in-line; committing
+      offsets manually in a different thread incorrectly.
+    interviewerExpectations: |
+      Explain partition assignment, offset semantics, at-least-once vs at-most-once, lag monitoring and rebalance
+      triggers, and poison-message handling.
+
+  - slug: kafka-delivery-semantics-exactly-once
+    topic: delivery-semantics
+    title: "At-least-once vs exactly-once: what does Kafka actually guarantee and how do you build idempotent consumers?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, exactly-once, idempotency, transactions]
+    quick: |
+      Kafka offers at-most-once (commit before processing), at-least-once (process then commit; duplicates possible)
+      and exactly-once semantics within Kafka via idempotent producers and transactions. End-to-end exactly-once with
+      external systems still requires idempotent consumers or transactional coupling of side effects. In practice,
+      design for at-least-once with deduplication.
+    detailed: |
+      Network retries and rebalances mean producers/consumers can duplicate messages. Idempotent producers prevent
+      duplicates within a producer session; transactions let you write to multiple partitions and commit consumer
+      offsets atomically, used by Kafka Streams processing.guarantee=exactly_once_v2. Even with that, if your
+      consumer writes to an external database or calls an API, the side effect and offset commit are not atomic
+      unless you use a DB transaction plus idempotency key/outbox. Common robust pattern: consumer stores processed
+      message IDs in a unique table within the same DB transaction as business updates; duplicates hit the unique
+      constraint and are skipped. Or design operations naturally idempotent (set status to X, upsert keyed by event
+      id). Consumers must handle out-of-order/duplicates gracefully; producer idempotence and acks=all are still
+      essential. Avoid relying on exactly-once marketing; test failure scenarios.
+    realWorld: |
+      A payment event handler occasionally double-charged due to redelivery after rebalance. Adding a unique
+      constraint on (provider, event_id) in the same transaction as charging and offset processing removed
+      duplicates; Kafka transactions were used only inside the stream processing stage.
+    practicalExample: |
+      Create a processed_events table with primary key (consumer_group, event_id); insert and apply business change
+      in one local transaction; duplicate inserts fail fast and the offset is still committed.
+    codeExample: |
+      @Transactional
+      public void onEvent(Event event) {
+          if (!processedRepo.tryInsert(groupId, event.id())) {
+              return; // duplicate, skip
+          }
+          accountRepository.credit(event.accountId(), event.amount());
+      }
+    commonMistakes: |
+      Claiming exactly-once while doing non-idempotent external calls; committing offsets before processing; relying
+      on dedupe windows only in memory; ignoring producer retries/duplicates and rebalances; mixing transactional
+      and non-transactional writes incorrectly.
+    interviewerExpectations: |
+      Compare the three semantics, explain idempotent producer/transactions scope, and propose practical
+      deduplication with DB constraints/idempotency keys for end-to-end correctness.
+
+  - slug: kafka-rebalancing-cooperative
+    topic: consumers-groups
+    title: What triggers a consumer group rebalance, and how do cooperative rebalancing and static membership reduce disruption?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, rebalance, consumer-groups, operations]
+    quick: |
+      Rebalances occur when consumers join/leave, crash, or subscriptions/partitions change. Eager protocols stop
+      all consumers in the group and reassign every partition (stop-the-world). Cooperative sticky assignment
+      (incremental rebalancing) moves only affected partitions, and static membership (group.instance.id) avoids
+      rebalances for brief restarts within session timeout.
+    detailed: |
+      Group membership is maintained via heartbeats and a group coordinator. Rolling deployments, autoscaling, GC
+      pauses, max.poll.interval.ms overruns or session.timeout.ms expiry trigger rebalances. With eager
+      assignors, all partitions are revoked before reassignment, causing processing pauses and duplicate work when
+      offsets weren't committed. CooperativeStickyAssignor revokes only partitions that are moving, letting other
+      consumers continue. Static membership assigns a stable identity to each consumer instance so a quick restart
+      rejoins without triggering a rebalance until session timeout. Tune session.timeout.ms, heartbeat.interval.ms
+      and max.poll.interval.ms carefully; with Java 21 virtual threads or async processing ensure you do not block
+      past poll intervals. Use partition.assignment.listener to commit offsets and manage state on revocation.
+      Monitor rebalance rate, assignment churn and rebalance duration.
+    realWorld: |
+      Rolling deploys of a 12-consumer group caused 30-second processing pauses every time. Switching to
+      CooperativeStickyAssignor and setting group.instance.id per pod, plus reducing max.poll.records, cut rebalance
+      churn and duplicate processing dramatically.
+    practicalExample: |
+      In Spring Kafka, set partition.assignment.strategy to CooperativeStickyAssignor and give each pod a stable
+      group.instance.id; commit offsets on partition revocation.
+    codeExample: |
+      props.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG,
+          CooperativeStickyAssignor.class.getName());
+      props.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, "orders-consumer-" + podName);
+      props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 100);
+    commonMistakes: |
+      Long processing inside poll loop exceeding max.poll.interval.ms; eager assignor with large groups; static
+      membership with autoscaling where IDs collide; not committing on revocation; ignoring rebalance logs/metrics.
+    interviewerExpectations: |
+      List rebalance triggers, contrast eager vs cooperative vs static membership, discuss timeout tuning and
+      processing-loop hygiene, and explain offset commitment on revocation.
+
+  - slug: kafka-schema-compaction-dlq
+    topic: operations-schema
+    title: How do you evolve Kafka message schemas safely, and when do you use compacted topics and dead-letter topics?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Kafka 3.x+"
+    tags: [kafka, schema-evolution, compaction, dlq]
+    quick: |
+      Use a schema registry (Avro, Protobuf, JSON Schema) with backward/forward compatibility rules: add optional
+      fields with defaults, never change field meaning or reuse names. Compacted topics retain the latest record per
+      key for state/changelog use cases. Dead-letter topics capture poison messages after bounded retries, with
+      alerting and a replay procedure.
+    detailed: |
+      Schema evolution requires compatibility policy between producers and consumers deployed independently.
+      Backward compatibility lets new consumers read old data; forward lets old consumers read new data; full
+      compatibility allows both. Avoid breaking changes like removing required fields or changing types; use new
+      event versions/topics or upcasting in consumers. A schema registry enforces compatibility at publish time and
+      producers send schema id with payload. Compacted topics (cleanup.policy=compact) keep at least the latest
+      value per key (and tombstones for deletes), bounded by delete.retention.ms and segment rules—ideal for
+      changelogs, config, latest-state caches, but not event history. Consumers must tolerate out-of-order/duplicate
+      keys and tombstones. For poison messages: retry via retry topics with backoff, then route to DLQ with headers
+      containing original topic/partition/offset/error; monitor DLQ depth and have an operator tool to inspect,
+      fix and replay. Never silently drop or block a partition forever.
+    realWorld: |
+      A consumer outage filled a DLQ with 500 malformed events from an upstream bug. Because headers preserved the
+      original coordinates and an admin replay endpoint existed, after the producer fix they replayed only affected
+      messages. Compacted user-preferences topic served a state cache rebuilt on startup.
+    practicalExample: |
+      Register schemas in a registry with backward compatibility; wrap consumer handler in bounded retries (3)
+      then publish to orders.DLQ with error headers; alert on DLQ size.
+    codeExample: |
+      // Topic config for latest-state lookup
+      kafka-topics.sh --alter --topic user-preferences \
+        --config cleanup.policy=compact --config min.cleanable.dirty.ratio=0.3
+      // DLQ record includes original topic/partition/offset and exception in headers
+    commonMistakes: |
+      Changing field types or removing fields without a migration plan; assuming compaction is immediate or keeps
+      at least one record after tombstone retention; no DLQ monitoring/replay tooling; retrying forever inline and
+      blocking partitions; using JSON without schema validation.
+    interviewerExpectations: |
+      Discuss compatibility modes and evolution rules, compacted topic semantics and tombstones, and DLQ/retry
+      design with observability and replay.

@@ -1,0 +1,226 @@
+subject: spring-security
+questions:
+  - slug: jwt-stateless-security-filter-chain
+    topic: authentication-jwt
+    title: How does a stateless JWT authentication flow work in Spring Security 6?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, jwt, authentication, stateless]
+    quick: |
+      A login endpoint verifies credentials with an AuthenticationManager and returns a signed JWT. On each request
+      a custom OncePerRequestFilter extracts the Bearer token, validates signature, expiry and issuer, loads user
+      details/authorities, and sets a SecurityContext. The chain is stateless with CSRF disabled for token APIs,
+      formLogin/httpBasic disabled, and proper 401/403 JSON handlers.
+    detailed: |
+      Configure SecurityFilterChain with sessionCreationPolicy(STATELESS), permit only auth and health endpoints,
+      and register the JWT filter before UsernamePasswordAuthenticationFilter. The filter should skip public auth
+      routes, reject malformed/expired tokens with 401, prevent filter-chain errors from bubbling as 500, and never
+      log the token. The JWT secret must be long (at least 256 bits for HS256) and injected from env; tokens carry
+      subject and roles/claims but not sensitive data, and keep expiration short enough with a refresh strategy.
+      Logout in pure stateless JWT is client-side discard or short-lived token plus denylist/refresh rotation.
+      Password checking uses BCrypt/Argon2 through PasswordEncoder. Be careful with role claim mapping: Spring expects
+      authorities like ROLE_USER; use hasRole('ADMIN') vs hasAuthority('ADMIN') consistently. Prefer asymmetric keys
+      if multiple services must verify tokens.
+    realWorld: |
+      A bug let expired tokens trigger 500 errors because JwtException was thrown inside the filter without
+      handling, bypassing the entry point. Wrapping validation and delegating to the entry point with a JSON 401
+      fixed it; tests cover tampered, expired and missing tokens.
+    practicalExample: |
+      A JwtAuthenticationFilter reads Authorization: Bearer, parses claims with jjwt, loads the user (or builds
+      authorities from claims), and sets UsernamePasswordAuthenticationToken with authenticated=true.
+    codeExample: |
+      http
+        .csrf(AbstractHttpConfigurer::disable)
+        .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/api/auth/login", "/api/auth/register", "/api/health").permitAll()
+            .requestMatchers("/api/admin/**").hasRole("ADMIN")
+            .anyRequest().authenticated())
+        .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
+    commonMistakes: |
+      Weak or hardcoded secrets; logging tokens; confusing 401 vs 403; using hasAuthority("ADMIN") with hasRole("ADMIN");
+      forgetting filter-level exception handling; accepting alg=none or not validating issuer/expiry; storing tokens
+      in localStorage without XSS consideration.
+    interviewerExpectations: |
+      Explain login, token validation filter, SecurityContext, stateless configuration, authorization vs
+      authentication failures, and token storage/expiry trade-offs.
+    references:
+      - title: "Spring Security - OAuth2 Resource Server JWT"
+        url: https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html
+
+  - slug: csrf-cors-rest-api
+    topic: authorization
+    title: "CSRF, CORS and cookies: how should they be configured for a decoupled REST API?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, csrf, cors, cookies]
+    quick: |
+      CSRF exploits browser-sent credentials (cookies); it does not affect stateless Authorization header tokens,
+      so token-based APIs disable CSRF. CORS is enforced by browsers and configured server-side to allow only
+      trusted origins and needed methods/headers. If you use cookies for auth, keep CSRF protection and use
+      SameSite plus HttpOnly/Secure settings.
+    detailed: |
+      With Bearer tokens in the Authorization header, browsers do not automatically attach them cross-site, so CSRF
+      risk is low and Spring's CSRF protection is typically disabled for /api while keeping auth stateless. If you
+      authenticate via cookies, keep CSRF tokens (Spring's CookieCsrfTokenRepository with HttpOnly false and
+      XSRF-TOKEN header pattern) and SameSite=Lax/Strict depending on flows. CORS preflights are handled by Spring
+      Security CORS integration: configure allowedOrigins from configuration, never wildcard with credentials, and
+      allow only required headers and methods. Remember CORS does not secure server-to-server calls; it is a browser
+      policy. Also set sensible security headers via headers defaults and use HTTPS in production.
+    realWorld: |
+      A React app on Pages called an API on Render. With credentials false and Bearer tokens, configuring
+      APP_CORS_ALLOWED_ORIGINS to the Pages URL and allowing Authorization, Content-Type, Accept was sufficient.
+      When a later SSO flow used cookies, they enabled CSRF tokens and SameSite=None; Secure and adjusted the
+      frontend to send the header.
+    practicalExample: |
+      CORS origin list comes from environment config; expose it to the security CORS configuration source and test
+      preflight OPTIONS in integration tests.
+    codeExample: |
+      http.cors(Customizer.withDefaults())
+          .csrf(csrf -> csrf.disable()) // stateless Bearer-token API
+          .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
+      // If cookies are used instead: keep CSRF enabled and use CookieCsrfTokenRepository
+    commonMistakes: |
+      Allowing "*" origins with credentials; disabling CSRF while using cookie sessions; manually implementing CORS
+      filters that bypass preflight; forgetting allowedHeaders for Authorization; thinking CORS protects APIs.
+    interviewerExpectations: |
+      Distinguish CSRF vs CORS vs XSS, connect the choice to cookie vs bearer auth, and show correct Spring
+      Security configuration and origin allowlisting.
+
+  - slug: method-security-roles-permissions
+    topic: authorization
+    title: How do you implement fine-grained authorization with Spring Security method security?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, authorization, method-security]
+    quick: |
+      Enable @EnableMethodSecurity and protect service methods with @PreAuthorize/@PostAuthorize using roles,
+      authorities or bean expressions such as @PreAuthorize("@authz.canEdit(authentication, #id)"). Keep URL rules
+      coarse and enforce business ownership checks in the service layer, returning 403 for denied access.
+    detailed: |
+      Request matchers handle broad route protection (public, authenticated, admin). Method security adds
+      defense-in-depth where different methods or resource ownership rules apply. @PreAuthorize runs before the
+      method and can reference parameters, authentication and custom beans; @PostAuthorize filters on the return
+      value; @PreFilter/@PostFilter filter collections. Denied access throws AccessDeniedException, which becomes
+      403 via the global handler (unless the user is unauthenticated, then 401). Avoid scattering role strings;
+      centralize permission checks in an AuthorizationService with clear methods. Use authorities as capabilities
+      for complex domains, and test both allowed and denied paths. Be careful with proxies: method security is
+      AOP-based, so self-invocation and final/private methods are not intercepted.
+    realWorld: |
+      An endpoint checked only the role, so any user could fetch another tenant's order by changing the id. Adding
+      a service-level @PreAuthorize("@orderAuthz.canAccess(#orderId)") that verified ownership against the current
+      principal fixed the IDOR and regression tests were added.
+    practicalExample: |
+      @PreAuthorize("@tenantGuard.hasAccess(authentication, #tenantId)") on service methods provides a single,
+      testable place to enforce tenant isolation.
+    codeExample: |
+      @Service
+      public class OrderService {
+          @PreAuthorize("@orderAuthz.canRead(authentication, #orderId)")
+          public OrderDto find(long orderId) { /* ... */ }
+      }
+      @Component("orderAuthz")
+      public class OrderAuthorization {
+          public boolean canRead(Authentication auth, long orderId) { /* check ownership */ }
+      }
+    commonMistakes: |
+      Only checking roles at controller level and missing object ownership; hardcoding role names everywhere;
+      forgetting proxy/self-invocation limits; returning 404 vs 403 inconsistently; not testing denied cases.
+    interviewerExpectations: |
+      Explain @EnableMethodSecurity, pre/post annotations, custom authorization beans, 401 vs 403 handling, and
+      defense-in-depth with tests.
+
+  - slug: oauth2-resource-server
+    topic: oauth2-security
+    title: "OAuth2 authorization code flow vs resource server: how would you secure microservices with an IdP?"
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [oauth2, oidc, spring-security, microservices]
+    quick: |
+      A user authenticates against an OIDC provider using Authorization Code + PKCE and receives tokens. Backend
+      services act as OAuth2 resource servers: they validate JWT access tokens (issuer, audience, signature via
+      JWKS) and derive authorities from scopes/claims, never storing user passwords or trusting tokens from the
+      frontend blindly. Service-to-service calls use client credentials or token relay with least-privilege scopes.
+    detailed: |
+      OIDC adds identity on top of OAuth2. The SPA or BFF uses Authorization Code with PKCE; backend APIs should
+      not use implicit flow. As a resource server, configure issuer-uri or jwk-set-uri; Spring Security validates
+      signature, exp/iss/aud and maps scopes to SCOPE_ authorities. For roles, customize a JwtAuthenticationConverter
+      to read a claim. Each service must enforce its own authorization even if the gateway checks tokens; never
+      rely on the network boundary. Keep access tokens short-lived and use refresh tokens only in secure contexts
+      (BFF). Validate audience to prevent token reuse across APIs, pin allowed algorithms, and rotate keys. For
+      service-to-service, client credentials with scopes plus mTLS are common; token relay forwards the user's token
+      only when downstream needs user context and must not leak it to untrusted services.
+    realWorld: |
+      A microservices platform used Keycloak. The gateway validated tokens and forwarded them, but one service had
+      no audience check and accepted tokens issued for another API. Adding audience validation and per-service
+      @PreAuthorize scope checks closed a serious privilege gap.
+    practicalExample: |
+      application.yml: spring.security.oauth2.resourceserver.jwt.issuer-uri configured; JwtAuthenticationConverter
+      maps realm roles to ROLE_ authorities; tests use a mock JWT issuer.
+    codeExample: |
+      @Bean
+      SecurityFilterChain api(HttpSecurity http) throws Exception {
+          http.authorizeHttpRequests(a -> a
+                  .requestMatchers("/api/public/**").permitAll()
+                  .anyRequest().hasAuthority("SCOPE_read"))
+              .oauth2ResourceServer(o -> o.jwt(Customizer.withDefaults()));
+          return http.build();
+      }
+    commonMistakes: |
+      Trusting gateway checks only; missing audience validation; storing access tokens in localStorage for SPAs
+      instead of a BFF pattern; long-lived tokens; accepting any signing algorithm; using implicit flow.
+    interviewerExpectations: |
+      Explain authorization code + PKCE, resource server validation with JWKS, scope/claim mapping, audience
+      checks, service-to-service auth and BFF token storage trade-offs.
+
+  - slug: password-storage-and-auth-hardening
+    topic: authentication-jwt
+    title: How should passwords and login endpoints be protected against modern attacks?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Security 6.x"
+    tags: [spring-security, passwords, bcrypt, rate-limiting]
+    quick: |
+      Hash passwords with an adaptive algorithm such as BCrypt (strength 10-12), Argon2 or scrypt, never
+      reversible encryption or MD5/SHA. Verify with PasswordEncoder.matches, enforce sensible length limits,
+      return generic login errors, rate-limit and lock out brute-force attempts, and serve only over HTTPS.
+    detailed: |
+      A password hash needs a unique salt and high cost so offline guessing is expensive. BCrypt embeds salt and
+      cost in the hash; Argon2id is memory-hard and preferred where available. Spring's DelegatingPasswordEncoder
+      stores {bcrypt}$2a$... and allows migration. On login, avoid revealing whether the email exists (same message
+      and similar timing), rate-limit per IP and per account, and monitor credential stuffing. Do not cap password
+      length too low (allow 64+ chars) and accept unicode; don't trim silently. Use BreachedPassword checks if
+      available, and force reset only on genuine compromise signals. Secure registration with email verification,
+      and protect reset tokens with expiry, single use and secure randomness. JWT secrets are separate from user
+      passwords and must be high entropy and rotated carefully.
+    realWorld: |
+      A login endpoint accepted unlimited attempts and leaked "user not found" vs "bad password". Adding a generic
+      error, per-IP and per-account rate limiting, and BCrypt cost 12 with a timing test removed the enumeration
+      and slowed brute force dramatically.
+    practicalExample: |
+      PasswordEncoder bean is BCryptPasswordEncoder(12); a rate limit filter guards /api/auth/login; failed
+      attempts are counted per IP and username with a short window.
+    codeExample: |
+      PasswordEncoder encoder = new BCryptPasswordEncoder(12);
+      String hash = encoder.encode(rawPassword);          // store this
+      boolean ok = encoder.matches(rawPassword, hash);    // verify on login
+    commonMistakes: |
+      SHA-256/MD5 without salt; fast hashing; logging passwords; revealing account existence; no rate limiting;
+      fixed/deterministic salt; low BCrypt cost or shared static pepper without rotation plan.
+    interviewerExpectations: |
+      Discuss adaptive hashing, salting, encoder migration, generic error responses, rate limiting, HTTPS and
+      reset-token security.

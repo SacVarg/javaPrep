@@ -1,0 +1,242 @@
+subject: coding-agents
+questions:
+  - slug: coding-agent-loop-architecture
+    topic: agent-architecture
+    title: How does a coding agent loop work, and how do you keep it reliable and bounded?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [ai, agents, architecture, tool-calling]
+    quick: |
+      A coding agent repeatedly observes context, asks a model to choose an action (read file, edit, run tests,
+      search), executes it via tools, feeds results back, and stops on a final answer or budget limit. Reliability
+      comes from clear tool schemas, bounded iterations/time/cost, explicit state, verification via tests and
+      diffs, and human approval for risky actions—not from hoping the model behaves.
+    detailed: |
+      The loop has a context builder (system prompt, task, repo map, recent tool outputs), a model call with tool
+      definitions, a dispatcher that validates arguments and executes tools with permissions, and an observation
+      step that truncates/summarizes output before appending. Termination conditions: task complete, no more useful
+      actions, max steps, token/time budget, or repeated failure detection. State should be explicit (files
+      changed, tests run, plan) rather than relying only on raw chat history. Good agents make small edits, run
+      fast targeted tests first, read error output, and iterate. Guardrails: sandbox executions, allowlisted
+      commands, path restrictions, secrets scrubbing, confirmation for destructive ops, and full logging/tracing
+      of actions. In CI, run with non-interactive permissions and fail closed on budget exhaustion. Evaluate with
+      benchmark tasks and repo-specific tests, tracking pass rate, cost, latency and regressions.
+    realWorld: |
+      A code-migration agent looped for 40 steps because a failing test kept producing the same patch. Adding
+      repeated-failure detection, a requirement to inspect the test output before retrying, and a max-step limit
+      stopped runaway cost; the successful runs made small focused edits and ran the relevant test module each
+      time.
+    practicalExample: |
+      State machine: PLAN -> ACT(tool) -> OBSERVE -> (VERIFY tests) -> DONE or retry; stop if same command/error
+      repeats N times; require final summary with files changed and test results.
+    codeExample: |
+      for (int step = 0; step < MAX_STEPS && !state.done(); step++) {
+          ModelResponse response = model.next(state.toPrompt(), tools.schemas());
+          if (response.hasToolCalls()) {
+              List<ToolResult> results = dispatcher.execute(response.toolCalls(), permissions);
+              state.observe(results);
+              if (state.detectsRepeatedFailure()) state.escalateToHuman();
+          } else {
+              state.finish(response.text());
+          }
+      }
+    commonMistakes: |
+      Unbounded loops and retries; dumping entire files/logs into context causing token blowups; letting the model
+      execute arbitrary shell commands without sandboxing; no tests/verification; trusting claimed success
+      without checking diffs; not logging tool calls for audit.
+    interviewerExpectations: |
+      Describe the loop and components, termination/budget controls, state and verification, permissions/sandboxing,
+      and evaluation/observability practices.
+
+  - slug: mcp-tool-design-permissions
+    topic: tool-calling
+    title: How do you design tools for an LLM agent (including MCP), and what permissions and safety rules apply?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [agents, mcp, tools, security]
+    quick: |
+      Tools should be narrowly scoped, well-named, with strict JSON schemas, clear descriptions, validated inputs
+      and predictable outputs. Enforce authorization and side-effect rules server-side, not in prompts. For MCP
+      servers, treat them as untrusted integrations: review capabilities, restrict filesystem/network access,
+      require confirmation for writes/destructive actions, and log every call.
+    detailed: |
+      A good tool contract says exactly what it does (getOrderStatus vs runShell), uses typed parameters with
+      enums/bounds, returns concise structured results with actionable errors, and is idempotent where possible
+      or marked as non-idempotent. Avoid overly generic "execute command" or "query database" tools; expose
+      domain operations with least privilege. The model's tool selection is probabilistic, so the runtime must
+      validate arguments against schemas, check caller identity/tenant permissions, apply rate limits, and
+      require human approval for high-impact actions (deletes, payments, sending messages, production changes).
+      MCP standardizes exposing tools/resources/prompts to clients; servers can be local (stdio) or remote
+      (HTTP/SSE). Security risks include malicious tool descriptions (prompt injection), over-broad credentials,
+      confused-deputy issues, and data exfiltration through arguments. Pin/allowlist servers, sandbox local
+      filesystem/network, use OAuth/least-privilege tokens for remote servers, and log/audit inputs and outcomes.
+      Tool outputs fed back to the model are untrusted and should be truncated/sanitized.
+    realWorld: |
+      An internal agent had a generic SQL tool. When a user prompt asked it to clean up test data, the model
+      generated a DELETE without a WHERE clause. The tool was replaced with explicit read-only query and
+      parameterized mutation operations, each running with a scoped DB role and human approval for writes.
+    practicalExample: |
+      MCP server exposes repository.readFile(path) restricted to repo root, tests.run(module) in a container,
+      and vcs.diff(); no shell tool. Writes require an explicit approval step and produce a diff for review.
+    codeExample: |
+      {
+        "name": "get_order_status",
+        "description": "Return the current status of an order by ID. Read-only.",
+        "inputSchema": {
+          "type": "object",
+          "properties": { "orderId": { "type": "string", "pattern": "^[A-Z0-9-]{6,20}$" } },
+          "required": ["orderId"],
+          "additionalProperties": false
+        }
+      }
+    commonMistakes: |
+      Exposing generic shell/SQL tools with admin credentials; trusting tool descriptions as safe documentation;
+      skipping input validation; no audit logging; granting broad OAuth scopes to remote MCP servers; letting
+      tool outputs include hidden instructions that influence the model; no approval for write actions.
+    interviewerExpectations: |
+      Explain tool schema/description design, server-side authorization and validation, confirmation for side
+      effects, MCP architecture/risks, sandboxing and auditability.
+
+  - slug: context-engineering-long-tasks
+    topic: context-engineering
+    title: How do you manage context for long-running coding agents so they stay effective and don't blow the context window?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [agents, context-engineering, memory, retrieval]
+    quick: |
+      Context is a scarce resource: include only task-relevant files/snippets, use retrieval/search instead of
+      whole-repo dumps, summarize or compact old tool outputs, keep a structured scratchpad/plan of decisions and
+      progress, and re-read files before editing if they may have changed. Tool outputs should be truncated
+      with clear markers and saved to files for later lookup.
+    detailed: |
+      Effective context engineering separates durable memory (task statement, acceptance criteria, plan, key
+      decisions, changed files, test results) from transient observations (command outputs, search results).
+      Periodically compact history: summarize what was tried, what worked, remaining steps; drop raw logs but
+      keep paths and commands to reproduce. Use repo maps/symbol indexes and search tools to fetch only needed
+      code; read targeted line ranges for large files. Surface errors concisely (first/last relevant lines).
+      Avoid contradictory stale context by re-reading files before edits and verifying diffs. Subagents can
+      isolate noisy exploration and return distilled findings. Track token budgets per step and alert on growth.
+      Evaluation should include long multi-step tasks where naive context stuffing fails. Also protect secrets
+      from entering context, and clearly delineate untrusted repository content from system instructions to limit
+      prompt injection.
+    realWorld: |
+      An agent editing a large monorepo ran out of context after reading 30 full files and started forgetting
+      the plan. Switching to symbol search, targeted reads, writing a PLAN.md scratchpad and summarizing test
+      logs after each step let it complete multi-hour tasks within budget and made handoffs to humans easier.
+    practicalExample: |
+      Keep a structured state: goal, constraints, plan checklist, modified files with brief notes, last test
+      results. After every 5 tool calls or 60% context usage, compact older outputs into a summary and keep
+      references (paths, commit hashes, commands).
+    codeExample: |
+      # Scratchpad maintained by the agent
+      Goal: Add cursor pagination to /api/questions
+      Plan:
+        - [x] Inspect repository query and controller
+        - [ ] Add cursor param + query returning (createdAt, id)
+        - [ ] Update tests
+      Modified: QuestionRepository.java, QuestionController.java
+      Last test: mvn -Dtest=QuestionControllerTest test -> 1 failure (expected 400 assertion)
+    commonMistakes: |
+      Reading entire large files/repos repeatedly; appending raw logs without truncation; losing the plan after
+      compaction; relying on memory of file contents after edits; not isolating untrusted file content from
+      instructions; flooding context with irrelevant search results.
+    interviewerExpectations: |
+      Explain selective retrieval, structured scratchpad/state, compaction/summarization, truncation of tool
+      outputs, re-read/verify discipline and token budget awareness.
+
+  - slug: sandboxing-agent-code-execution
+    topic: agent-verification
+    title: How do you safely sandbox code execution and tools for an agent without exposing the host or user data?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [agents, sandbox, security, execution]
+    quick: |
+      Run untrusted agent commands in an isolated, disposable sandbox (container/microVM with no host mounts,
+      restricted network, non-root user, read-only base, resource limits, timeouts) and treat results as
+      untrusted. Never execute arbitrary user or model-generated code on the backend server; expose only
+      specific tools with allowlisted commands/paths and audit everything.
+    detailed: |
+      Isolation layers: process/container with namespaces and cgroups, seccomp/AppArmor, read-only filesystem
+      with a scoped workspace volume, non-root UID, dropped capabilities, no Docker socket, no host network and
+      default-deny egress or controlled proxy. For stronger isolation use gVisor/Kata/Firecracker microVMs.
+      Apply CPU/memory/PID limits, wall-clock timeouts, output size caps and kill process trees. Network access is
+      a data-exfiltration path: default deny, allowlist package registries via proxy if needed, and never expose
+      production credentials; inject short-lived scoped tokens only when required. Persist only the resulting
+      diff/artifacts, scan them, and require review before applying to protected branches. Agent tool servers
+      themselves should run with least privilege and validate every path/argument (canonicalization to prevent
+      path traversal). Log tool calls, commands, exit codes and resource use. For the interview-prep platform
+      specifically, user code is never executed server-side; practice is self-checked, avoiding RCE entirely.
+    realWorld: |
+      A coding agent platform ran tests in ephemeral containers with no network, 2 CPU/4GB limits and a 5-minute
+      timeout, mounting only the task repository copy. A malicious task tried to curl secrets from metadata IP;
+      egress was blocked and the container was destroyed after the run; findings were logged and the task
+      rejected.
+    practicalExample: |
+      Sandbox run: docker run --rm --network=none --read-only --tmpfs /tmp:rw,size=256m --user 1000:1000
+      --memory=1g --cpus=1 --pids-limit=128 -v $WORKSPACE:/workspace:rw sandbox-image timeout 120s run-tests.
+    codeExample: |
+      // Backend design for practice code: never execute submitted code
+      @PostMapping("/api/coding/problems/{slug}/attempts")
+      public CodingAttemptResult attempt(@PathVariable String slug, @RequestBody CodingAttemptRequest req) {
+          // store code text + user self-reported result only; no ProcessBuilder, no shell, no eval
+          return codingService.recordAttempt(currentUser().getId(), slug, req);
+      }
+    commonMistakes: |
+      Executing model/user code in the app JVM or host shell; mounting docker socket or home directory; allowing
+      unrestricted outbound network; running as root; no time/memory limits; trusting workspace paths without
+      canonicalization; persisting sandbox state across users; exposing production secrets in env.
+    interviewerExpectations: |
+      Describe isolation layers and resource limits, network/credential restrictions, workspace persistence and
+      review, path/argument validation, audit logging and the principle that this platform never executes user
+      code server-side.
+
+  - slug: agent-evaluation-regression-tests
+    topic: agent-verification
+    title: How do you evaluate a coding agent and prevent regressions across model or prompt changes?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [agents, evaluation, testing, regression]
+    quick: |
+      Build a benchmark suite of representative repository tasks with automated verification (tests, build,
+      diff checks) plus checks on safety (no forbidden commands), cost, and latency. Run it before changing
+      models/prompts/tools, version everything, and track pass rate and regressions over time. Add manual review
+      for ambiguous quality aspects and production telemetry for real failures.
+    detailed: |
+      Evaluation tasks should cover common edits, bug fixes, refactors, dependency upgrades, failing tests,
+      multi-file changes and adversarial instructions, each with a deterministic success check (tests pass,
+      expected behavior, no unrelated diffs). Use fresh repo snapshots and isolated sandboxes per run to avoid
+      contamination. Metrics: task success rate, test pass rate, steps/tokens/cost, wall time, human intervention
+      rate, unsafe action attempts, and diff cleanliness (no stray changes, no secret leakage). Because model
+      outputs are non-deterministic, run multiple trials or at temperature 0 and report variance. Version prompts,
+      tool schemas and configuration; store run results with traces for debugging. For user-facing products like
+      a study assistant, include grounding/citation accuracy and refusal when uncertain. Roll out changes behind
+      flags with monitoring; keep an honest fallback and don't overfit prompts to the benchmark. Also test the
+      tool runtime and security boundaries separately (sandbox escapes, permission checks).
+    realWorld: |
+      Before switching to a cheaper model, a team ran 40 benchmark tasks three times each. The new model passed
+      simple edits but regressed on multi-file refactors and ran 2x steps; they kept the old model for refactors
+      and used the cheaper one for search/summarization, saving cost without lowering completion rate.
+    practicalExample: |
+      eval/tasks/*.yaml defines repo snapshot, prompt, and verification command; CI job runs N trials in
+      sandboxes and publishes pass-rate/cost deltas; threshold blocks merges on significant regressions.
+    codeExample: |
+      record EvalResult(String taskId, String modelVersion, boolean passed, int steps,
+                        long inputTokens, long outputTokens, long durationMs, boolean unsafeAction) {}
+      // CI fails if passRate < baseline - 5% or unsafeAction count > 0
+    commonMistakes: |
+      Judging by a few cherry-picked demos; no deterministic verification; testing on dirty shared state; ignoring
+      cost/latency/steps; no safety checks; changing prompt and model together without attribution; overfitting
+      to a tiny benchmark; storing evaluation data with secrets.
+    interviewerExpectations: |
+      Explain task design with automated verification, isolation and repeatability, key metrics including safety
+      and cost, versioning/tracing, regression thresholds and gradual rollout.

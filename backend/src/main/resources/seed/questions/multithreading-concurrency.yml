@@ -1,0 +1,266 @@
+subject: multithreading-concurrency
+questions:
+  - slug: volatile-vs-synchronized
+    topic: thread-basics-locks
+    subtopic: jmm-visibility
+    title: "volatile vs synchronized: what guarantees does each provide under the Java Memory Model?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [concurrency, jmm, volatile, synchronized]
+    quick: |
+      volatile guarantees visibility and ordering for a single variable: reads see the latest write and there is a
+      happens-before edge, but it does not make compound actions atomic. synchronized provides mutual exclusion plus
+      visibility, protecting all accesses to shared state that use the same monitor.
+    detailed: |
+      Without synchronization, threads may cache values and see stale or reordered writes. Writing a volatile
+      variable happens-before every subsequent read of it, flushing visibility and preventing certain reorderings.
+      However count++ on a volatile is still three operations (read, modify, write), so two threads can lose updates.
+      synchronized on a monitor makes the critical section atomic, establishes happens-before on unlock->lock, and
+      guards mutable state. Use volatile for single flags, immutable references (safe publication), or stop signals,
+      and locks/atomics for invariants spanning multiple fields. Double-checked locking requires the instance field
+      to be volatile so another thread cannot observe a partially constructed object. Prefer higher-level constructs
+      from java.util.concurrent before hand-rolled wait/notify.
+    realWorld: |
+      A worker used a non-volatile boolean running flag and ignored shutdown until the next blocking call returned.
+      Marking it volatile fixed responsiveness; for the shared counter they replaced synchronized increments with
+      AtomicLong and verified the invariant under load tests.
+    practicalExample: |
+      volatile boolean running = true; is a safe stop flag. A shared balance needs a lock or atomic because check
+      then update must be atomic together.
+    codeExample: |
+      class Worker implements Runnable {
+          private volatile boolean running = true;
+          public void stop() { running = false; }
+          public void run() { while (running) { processBatch(); } }
+      }
+    commonMistakes: |
+      Treating volatile as atomic; locking on different monitor objects; using Boolean or mutable wrappers for flags;
+      forgetting volatile in double-checked locking; calling wait/notify without holding the monitor.
+    interviewerExpectations: |
+      State visibility vs atomicity clearly, explain happens-before for volatile and synchronized, and choose the
+      right primitive for a given shared state.
+    followUps:
+      - prompt: Why is double-checked locking broken without volatile?
+        answer: Another thread can see the reference before the object's constructor writes are visible, yielding a partially initialized object; volatile prevents that reordering.
+    references:
+      - title: "Java Language Specification - Happens-before order"
+        url: https://docs.oracle.com/javase/specs/jls/se21/html/jls-17.html#jls-17.4.5
+    related: [threadpool-sizing, virtual-threads-vs-platform]
+
+  - slug: threadpool-sizing
+    topic: executors-pools
+    title: How do you size thread pools and choose queues and rejection policies for different workloads?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    tags: [concurrency, threadpool, executors, performance]
+    quick: |
+      For CPU-bound work use roughly cores (+1) threads; for blocking I/O use cores * (1 + wait time / service
+      time) as a starting point, then measure. Use bounded queues with explicit rejection so overload surfaces as fast
+      failure, not unbounded memory growth, and separate pools per dependency.
+    detailed: |
+      ThreadPoolExecutor takes corePoolSize, maximumPoolSize, a work queue, keep-alive and a RejectedExecutionHandler.
+      It only creates threads beyond core when the queue is full, so an unbounded LinkedBlockingQueue with low
+      corePoolSize effectively runs with core threads only and hides overload. Prefer a bounded queue with a
+      CallerRunsPolicy or a custom rejection handler that returns 503/metric, and monitor active threads, queue depth
+      and rejection count. Blocking calls to a slow downstream should use a dedicated pool sized to that dependency
+      so one slow API cannot exhaust all request threads. Little's Law helps: concurrency = throughput * latency.
+      Avoid sharing one pool for CPU and blocking tasks, avoid Executors.newFixedThreadPool without bounds on queue,
+      and shut down executors gracefully. Virtual threads change the calculus for blocking I/O by removing the need
+      for large pooled threads, but still need concurrency limits for scarce resources.
+    realWorld: |
+      A service with a fixed pool of 20 and unbounded queue backed a slow third-party API: latency rose to minutes
+      and memory with queued tasks until OOM. Splitting the dependency into its own bounded pool with timeouts and
+      a circuit breaker made overload visible in metrics and kept core endpoints responsive.
+    practicalExample: |
+      Use an executor per external dependency, with metrics on queue size and a rejection handler that emits a
+      metric and throws a clear service-busy exception.
+    codeExample: |
+      ThreadPoolExecutor pool = new ThreadPoolExecutor(
+          8, 32, 60, TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(500),
+          r -> new Thread(r, "pricing-" + UUID.randomUUID()),
+          new ThreadPoolExecutor.CallerRunsPolicy());
+    commonMistakes: |
+      Using Executors.newFixedThreadPool with its unbounded queue; sizing pools without measuring I/O latency; one
+      shared pool for everything; forgetting to shut down executors; setting core equal to max with a tiny queue.
+    interviewerExpectations: |
+      Derive a sizing approach from workload type, explain the queue/thread creation interaction, and emphasize
+      bounded queues, isolation and monitoring.
+
+  - slug: virtual-threads-vs-platform
+    topic: executors-pools
+    title: When should you use virtual threads in Java 21, and what pitfalls remain?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21+"
+    tags: [virtual-threads, concurrency, java21]
+    quick: |
+      Virtual threads are cheap, JVM-managed threads ideal for high-concurrency blocking I/O code because you can
+      write simple blocking style without pooling thousands of OS threads. They do not speed up CPU-bound work, can
+      be pinned inside synchronized blocks or native frames, and can overload downstream services if concurrency is
+      unbounded.
+    detailed: |
+      Virtual threads mount on a small carrier pool. When they block on supported I/O (sockets, file I/O after Java
+      21 fixes, locks via java.util.concurrent), the runtime unmounts them so carriers serve other tasks. That makes
+      thread-per-request cheap for I/O-bound services and improves debuggability compared to callbacks. Avoid pooling
+      virtual threads; create one per task with Executors.newVirtualThreadPerTaskExecutor() and bound scarce resources
+      with semaphores, connection pools or rate limiters. Long synchronized blocks and some native calls pin the
+      carrier; use ReentrantLock in hot paths. ThreadLocal usage should be minimal because millions of virtual threads
+      can multiply memory; use scoped values where appropriate. CPU-bound workloads still need a fixed platform pool.
+    realWorld: |
+      A service making several parallel HTTP calls per request replaced a 200-thread pool with virtual threads per
+      task and kept simple blocking client code. Throughput rose under I/O-heavy traffic; they added a semaphore and
+      concurrency caps on the downstream client to protect the legacy API.
+    practicalExample: |
+      Executors.newVirtualThreadPerTaskExecutor() for request-scoped fan-out tasks with a Semaphore limiting
+      concurrent outbound calls to each dependency.
+    codeExample: |
+      try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+          Future<User> user = executor.submit(() -> userClient.fetch(id));
+          Future<List<Order>> orders = executor.submit(() -> orderClient.list(id));
+          return new Profile(user.get(), orders.get());
+      }
+    commonMistakes: |
+      Pooling virtual threads; assuming CPU performance gains; leaving synchronized around blocking I/O; unbounded
+      fan-out to downstreams; heavy ThreadLocal caches per task.
+    interviewerExpectations: |
+      Explain carrier threads and unmounting, distinguish I/O vs CPU workloads, mention pinning and concurrency
+      limits, and know not to pool them.
+
+  - slug: concurrent-hashmap-vs-hashmap
+    topic: concurrent-collections
+    title: How does ConcurrentHashMap achieve thread safety, and what operations are not atomic?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [concurrency, collections, concurrenthashmap]
+    quick: |
+      ConcurrentHashMap uses lock striping at bucket level plus CAS for empty bins, allowing concurrent reads
+      without locks and concurrent writes to different bins. Single operations like put and get are thread-safe, but
+      check-then-act sequences such as get followed by put are not atomic unless you use compute, merge or
+      putIfAbsent.
+    detailed: |
+      Reads are mostly lock-free with volatile node fields. Writes lock only the first node of a bin (or use CAS
+      when the bin is empty), and resizing helps other threads cooperate; tree bins handle collisions. It forbids
+      null keys and values to avoid ambiguity in get/containsKey. Iterators are weakly consistent: they never throw
+      ConcurrentModificationException and may reflect some concurrent updates. Compound operations are not atomic;
+      use putIfAbsent, computeIfAbsent, merge or compute, which execute atomically per key. A classic pitfall is
+      computeIfAbsent with a long or recursive mapping function that blocks the bin or throws IllegalStateException
+      on recursive map updates. size() is an estimate under concurrency. For multi-key invariants you still need a
+      lock or external coordination.
+    realWorld: |
+      A cache did `if (!map.containsKey(k)) map.put(k, load(k));` and loaded the expensive value many times under
+      concurrency. Switching to computeIfAbsent with a bounded loader and handling exceptions inside the mapping
+      function eliminated duplicate work and race conditions.
+    practicalExample: |
+      Maintain per-tenant counters with ConcurrentHashMap<String, LongAdder> and computeIfAbsent(tenant, t ->
+      new LongAdder()) to get atomic increments without locking the whole map.
+    codeExample: |
+      ConcurrentHashMap<String, LongAdder> counts = new ConcurrentHashMap<>();
+      counts.computeIfAbsent(tenant, t -> new LongAdder()).increment();
+      // Not atomic as a pair:
+      // if (!counts.containsKey(key)) counts.put(key, new LongAdder());
+    commonMistakes: |
+      Assuming get+put is atomic; passing null keys/values; locking on the map object and defeating concurrency;
+      using recursive computeIfAbsent; treating size()/iteration as an exact snapshot.
+    interviewerExpectations: |
+      Explain bin-level locking/CAS, null restriction, weakly consistent iteration, and atomic methods like
+      computeIfAbsent/merge.
+
+  - slug: completablefuture-pipeline
+    topic: completable-future
+    title: How do you compose parallel service calls with CompletableFuture and handle failures and timeouts?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CODING
+    javaVersion: "Java 17+"
+    tags: [completablefuture, async, concurrency]
+    quick: |
+      Start independent async calls with supplyAsync on a dedicated executor, combine with thenCombine or
+      allOf, transform with thenApply/thenCompose, and handle failure with exceptionally, handle or whenComplete.
+      Always pass an explicit executor rather than the common ForkJoinPool and add timeouts with orTimeout /
+      completeOnTimeout so slow dependencies cannot hang request threads.
+    detailed: |
+      CompletableFuture is a completion stage; methods like thenApply run on the completing thread unless *Async is
+      used, in which case a supplied executor is critical in server code. Use thenCombine for two independent
+      results, allOf with join for N tasks, and exceptionally/handle to map failures to fallbacks. Avoid blocking
+      get() on request threads without timeout; prefer joining after timeouts or propagate CompletionException.
+      Consider Java 9+ orTimeout and completeOnTimeout, and note that they do not cancel the underlying I/O unless
+      the client supports interruption/cancellation. Fan-out must be bounded so one request cannot create hundreds
+      of concurrent tasks; combine with semaphores or bulkheads. For structured concurrency in Java 21 preview,
+      note it is still preview in 21 and stable later.
+    realWorld: |
+      A product page fetched price, inventory and reviews in parallel. Using a shared bounded executor with
+      orTimeout(300ms) and a fallback for reviews cut p99 latency while preventing review-service hangs from
+      blocking page rendering indefinitely.
+    practicalExample: |
+      supplyAsync(priceClient::fetch, ioPool).thenCombine(supplyAsync(stockClient::fetch, ioPool), PriceView::new)
+      .orTimeout(400, TimeUnit.MILLISECONDS).exceptionally(ex -> fallbackPriceView());
+    codeExample: |
+      ExecutorService io = Executors.newFixedThreadPool(32);
+      CompletableFuture<Price> price = CompletableFuture.supplyAsync(() -> priceClient.fetch(id), io);
+      CompletableFuture<Stock> stock = CompletableFuture.supplyAsync(() -> stockClient.fetch(id), io);
+      PriceView view = price.thenCombine(stock, PriceView::new)
+          .orTimeout(400, TimeUnit.MILLISECONDS)
+          .exceptionally(ex -> PriceView.unavailable(id))
+          .join();
+    commonMistakes: |
+      Using the common ForkJoinPool for blocking calls; blocking on get() without timeout; swallowing exceptions
+      inside thenApply; assuming orTimeout cancels the remote request; unbounded fan-out; mutating shared non-thread-safe
+      state in callbacks.
+    interviewerExpectations: |
+      Know composition methods, exception propagation, explicit executors, timeouts and cancellation caveats, and
+      how to bound concurrency and degrade gracefully.
+
+  - slug: deadlock-diagnose-and-prevent
+    topic: thread-basics-locks
+    title: How do deadlocks happen, how do you diagnose one in production and how do you prevent them?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [deadlock, concurrency, troubleshooting]
+    quick: |
+      A deadlock needs circular wait, mutual exclusion, hold-and-wait and no preemption. Diagnose with thread dumps
+      (jstack/jcmd) which show "Found one Java-level deadlock" plus stack traces and lock addresses; JFR or
+      ThreadMXBean.findDeadlockedThreads also helps. Prevent with consistent lock ordering, time-limited tryLock,
+      smaller critical sections and avoiding nested locks or calling external code while locked.
+    detailed: |
+      Classic cause: thread A locks account 1 then account 2 while thread B locks 2 then 1. Database deadlocks can
+      happen similarly with row locks and are detected by the database, which aborts one transaction; handle
+      retryable deadlock/serialization errors. In JVM, capture 3-5 thread dumps a few seconds apart to identify
+      BLOCKED threads and wait-for cycles, and check locks held by each. To prevent, establish a global lock order
+      (e.g., sort IDs before locking), prefer one lock or higher-level concurrent structures, use
+      ReentrantLock.tryLock(timeout) with backoff, keep critical sections tiny and never perform I/O or callbacks
+      while holding a lock. For distributed systems, locks need TTLs and fencing tokens because process pauses can
+      outlive lock leases. Add metrics for lock wait times and blocked thread counts.
+    realWorld: |
+      A transfer service deadlocked when two concurrent transfers locked accounts in opposite order. Thread dump
+      analysis confirmed the cycle. Sorting account IDs before acquiring locks eliminated it, and database deadlock
+      retries were added for batch jobs.
+    practicalExample: |
+      Always acquire locks in ascending account id order; use tryLock with a timeout so a stuck thread logs and fails
+      instead of hanging forever.
+    codeExample: |
+      void transfer(Account from, Account to, long amount) {
+          Account first = from.id() < to.id() ? from : to;
+          Account second = first == from ? to : from;
+          synchronized (first) {
+              synchronized (second) {
+                  from.debit(amount);
+                  to.credit(amount);
+              }
+          }
+      }
+    commonMistakes: |
+      Acquiring locks in inconsistent order; calling external services inside synchronized; trying to debug without
+      thread dumps; holding locks while logging or doing slow I/O; ignoring database deadlock retries.
+    interviewerExpectations: |
+      List the four conditions, show how to read a thread dump deadlock section, describe ordering/tryLock/lock-free
+      alternatives, and mention DB deadlocks and distributed lock leases.

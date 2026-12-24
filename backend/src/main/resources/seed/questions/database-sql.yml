@@ -1,0 +1,222 @@
+subject: database-sql
+questions:
+  - slug: composite-index-column-order
+    topic: indexing-query-tuning
+    title: How does column order affect a composite B-tree index, and when does an index not get used?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, indexing, postgresql, performance]
+    quick: |
+      A composite B-tree index (a, b, c) can efficiently serve predicates on a, a and b, or all three, and can
+      support ordering by those columns; it generally cannot efficiently serve a query filtering only on b or c.
+      Column order should follow equality predicates first, then range/sort columns. Indexes are skipped when
+      selectivity is low, functions break match, or the planner estimates a sequential scan is cheaper.
+    detailed: |
+      B-tree entries are sorted lexicographically by (a, b, c), like a phone book sorted by last name then first.
+      That is why the leftmost prefix rule matters. Equality columns with high selectivity come first, then range
+      columns, then columns used for ORDER BY or covering data. A query with function(column) = ? does not use a
+      plain index on column unless you create an expression index or functional match. Type mismatches can cause
+      implicit casts that prevent index use. Low-selectivity predicates (e.g., active = true on 90% of rows) may
+      not benefit; partial indexes (`WHERE active`) help. Covering indexes with INCLUDE reduce heap fetches for
+      index-only scans. Indexes cost write amplification and storage, so avoid indexing every column. Use
+      EXPLAIN (ANALYZE, BUFFERS) to verify actual usage and row estimates.
+    realWorld: |
+      A query `WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC` was slow with an index on
+      (created_at, tenant_id). Rebuilding it as (tenant_id, status, created_at) enabled an index scan returning rows
+      already ordered, cutting latency from 400ms to 3ms for large tenants.
+    practicalExample: |
+      For a multi-tenant list endpoint, create an index on (tenant_id, created_at desc) for unfiltered lists or
+      (tenant_id, status, created_at desc) when status is always filtered.
+    codeExample: |
+      CREATE INDEX idx_orders_tenant_status_created
+          ON orders (tenant_id, status, created_at DESC);
+      EXPLAIN (ANALYZE, BUFFERS)
+      SELECT * FROM orders
+      WHERE tenant_id = 42 AND status = 'OPEN'
+      ORDER BY created_at DESC LIMIT 20;
+    commonMistakes: |
+      Leading column that is not used by the query; wrapping columns in functions; too many redundant indexes;
+      relying on OR conditions to use composite indexes; testing only with tiny tables.
+    interviewerExpectations: |
+      Explain leftmost prefix, equality-before-range ordering, covering/partial indexes, write costs and reading the
+      plan.
+    followUps:
+      - prompt: What is a partial index and when is it useful?
+        answer: An index with a WHERE clause over the indexed table, e.g. ON orders(tenant_id, created_at) WHERE status = 'OPEN'. It is smaller and faster when queries consistently target that subset.
+    references:
+      - title: "PostgreSQL docs - Indexes"
+        url: https://www.postgresql.org/docs/current/indexes.html
+
+  - slug: explain-analyze-slow-query
+    topic: indexing-query-tuning
+    title: How do you read EXPLAIN ANALYZE output to find why a query is slow?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, postgresql, explain, query-tuning]
+    quick: |
+      Look at the plan nodes bottom-up: compare estimated rows vs actual rows, inspect scans (Seq Scan on large
+      filtered tables), join methods (nested loop with high row counts, hash join spills), sorts that spill to disk,
+      and buffers read. ANALYZE executes the query and adds actual timing; use BUFFERS for I/O insight and be
+      careful with writes.
+    detailed: |
+      EXPLAIN shows the planner's chosen tree and cost estimates; ANALYZE runs it and reports actual time and rows
+      per node. A large divergence between estimated and actual rows often means stale stats or correlated columns,
+      leading to bad join choices (for example nested loop expected 10 rows but got 100k). Seq Scan is not always
+      bad on small tables or when filtering most rows; it is suspicious on large tables with a selective filter.
+      Look for external merge sort (Sort Method: external merge) suggesting work_mem pressure, high shared read
+      buffers on index scans implying heap fetches, and loops counts in nested loops. Fixes: add/reshape indexes,
+      update statistics (ANALYZE, extended statistics for correlated columns), rewrite OR/subqueries, avoid
+      functions on indexed columns, paginate using keyset instead of OFFSET, or tune work_mem carefully. Verify
+      improvement with real data volumes.
+    realWorld: |
+      A dashboard query estimated 100 rows but returned 2 million due to correlation between tenant and status.
+      The planner chose nested loops causing 90 seconds. Creating extended statistics and a composite index turned
+      it into a hash join with index scans finishing in 300ms.
+    practicalExample: |
+      Run EXPLAIN (ANALYZE, BUFFERS) on the exact SQL with parameters (or generic plan check), and capture actual
+      versus estimated rows for each node.
+    codeExample: |
+      EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)
+      SELECT o.id, o.total FROM orders o JOIN customers c ON c.id = o.customer_id
+      WHERE o.status = 'PAID' AND c.region = 'EU';
+    commonMistakes: |
+      Reading only total cost; ignoring row estimation errors; running ANALYZE on production writes without care;
+      adding indexes without understanding selectivity; measuring on nearly empty test tables.
+    interviewerExpectations: |
+      Explain cost/actual rows, common nodes and warning signs, stats and correlation, and a systematic tuning loop.
+
+  - slug: transaction-isolation-mvcc
+    topic: transactions-isolation
+    title: Explain PostgreSQL isolation levels and MVCC, including phantom reads and write skew.
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, transactions, isolation, mvcc, postgresql]
+    quick: |
+      PostgreSQL implements READ COMMITTED (default), REPEATABLE READ and SERIALIZABLE using MVCC snapshots. READ
+      COMMITTED sees a new snapshot per statement; REPEATABLE READ uses one snapshot per transaction and in
+      PostgreSQL also prevents phantom reads but can allow write skew; SERIALIZABLE adds predicate locks/serialization
+      failures requiring retries. Read committed can see non-repeatable reads.
+    detailed: |
+      MVCC stores row versions with transaction IDs in tuples; readers do not block writers and vice versa. Under
+      READ COMMITTED, each statement sees rows committed before that statement; two updates to the same row cause
+      the second to re-evaluate its WHERE against the updated row. REPEATABLE READ takes one snapshot for the
+      transaction, so repeated reads are consistent, and PostgreSQL raises serialization error if you try to update a
+      row changed after the snapshot. It still permits write skew: two transactions read overlapping data and write
+      disjoint rows violating an invariant. SERIALIZABLE uses Serializable Snapshot Isolation with predicate locks
+      and may abort transactions with SQLSTATE 40001; applications must retry. Use lower isolation for normal CRUD
+      and serializable or explicit locks/atomic SQL for invariants like double-booking or balances. Note long
+      transactions delay vacuum and bloat tables.
+    realWorld: |
+      An on-call scheduling system allowed two doctors to be assigned to overlapping shifts under READ COMMITTED.
+      Unique constraints could not express the range rule, so the booking transaction moved to SERIALIZABLE with
+      retry on 40001 and added an overlap check inside the transaction.
+    practicalExample: |
+      Wrap transaction in a retry helper for serialization failures; keep transactions short; never hold one open
+      across user interaction or HTTP calls.
+    codeExample: |
+      BEGIN ISOLATION LEVEL SERIALIZABLE;
+      -- check no overlapping assignment exists, then insert
+      INSERT INTO shifts (doctor_id, starts_at, ends_at) VALUES (...);
+      COMMIT;
+      -- Retry the transaction on SQLSTATE 40001
+    commonMistakes: |
+      Assuming default READ COMMITTED is serializable; long-running transactions causing vacuum lag/bloat; not
+      retrying serialization/deadlock failures; using application-level check-then-insert without a constraint or
+      proper isolation.
+    interviewerExpectations: |
+      Explain MVCC snapshots, each isolation level's anomalies in PostgreSQL, write skew, serialization failures
+      and retry strategy, and long transaction effects on vacuum.
+
+  - slug: postgres-deadlocks-locks
+    topic: transactions-isolation
+    title: How do row locks and deadlocks behave in PostgreSQL, and how do you prevent deadlocks?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "PostgreSQL 14+"
+    tags: [sql, postgresql, deadlock, locking]
+    quick: |
+      UPDATE/DELETE take row-level locks held until transaction end; concurrent updates to the same rows or
+      foreign key parent checks can block. Deadlocks occur when transactions wait on each other in a cycle;
+      PostgreSQL detects this after deadlock_timeout and aborts one with SQLSTATE 40P01. Prevent by locking rows in
+      consistent order, keeping transactions short, using SELECT ... FOR UPDATE where needed, and retrying.
+    detailed: |
+      PostgreSQL has table-level and row-level locks (FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE). Foreign keys
+      acquire KEY SHARE locks on referenced rows, so a seemingly unrelated parent update can block many inserts.
+      Deadlocks can also arise from multi-statement interactions with indexes and referential integrity. Diagnose by
+      reading the database log (deadlock details show statements and locks) and querying pg_locks/pg_stat_activity
+      during blocking. Prevention: acquire locks in a deterministic order (sort IDs before updating), make
+      transactions short and avoid waiting on application callbacks inside transactions, lower isolation where
+      possible, use a bounded retry on 40P01/40001 with backoff and jitter. `lock_timeout` and
+      `idle_in_transaction_session_timeout` protect the system. In application code, idempotent operations and
+      atomic conditional UPDATEs avoid read-modify-write races.
+    realWorld: |
+      Batch jobs updating account rows in arbitrary order deadlocked with online transfers. Sorting IDs before
+      updates and retrying deadlocks with backoff eliminated user-visible failures; idle_in_transaction_session_timeout
+      cleaned up leaked transactions from a connection pool bug.
+    practicalExample: |
+      Sort entities before locking/updating, add retry for SQLSTATE 40001/40P01 with jitter, and configure
+      lock_timeout and idle_in_transaction_session_timeout.
+    codeExample: |
+      -- Updating two accounts in deterministic order inside one transaction
+      UPDATE accounts SET balance = balance - 100 WHERE id = LEAST(10, 20);
+      UPDATE accounts SET balance = balance + 100 WHERE id = GREATEST(10, 20);
+    commonMistakes: |
+      Retrying immediately with no backoff; holding transactions open during HTTP calls; not sorting lock order;
+      conflating PostgreSQL READ COMMITTED with snapshot isolation; ignoring foreign-key KEY SHARE lock effects.
+    interviewerExpectations: |
+      Explain row locks, deadlock detection and log details, common causes and prevention (ordering, short txns,
+      retries, timeouts), plus diagnosing blocked sessions.
+
+  - slug: connection-pool-sizing-postgres
+    topic: postgres-operations
+    title: How do you size a PostgreSQL connection pool for a Spring Boot service, and why are more connections not always better?
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "PostgreSQL 14+"
+    springVersion: "Spring Boot 3.3.x (HikariCP)"
+    tags: [sql, postgresql, hikaricp, performance]
+    quick: |
+      PostgreSQL forks a backend process per connection and performance degrades with too many concurrent
+      connections due to context switching and memory. Keep pools modest (often 10-20 per instance depending on
+      cores and I/O), limit total across all instances and migrations, use PgBouncer transaction pooling when you
+      need many app instances, and always set pool size, timeouts and leak detection.
+    detailed: |
+      HikariCP default max pool size is 10; PostgreSQL max_connections default 100 shared by all app instances,
+      migrations and admin sessions. The classic PostgreSQL sizing heuristic: connections ≈ (cores * 2) + effective
+      spindles, often far below what frameworks request. Pool size must cover concurrency needed for DB-bound
+      requests: transactions should be short and should not include remote calls, and queueing in the pool is
+      preferable to overloading the DB. Configure connectionTimeout, validationTimeout, maxLifetime below DB/proxy
+      idle limits, leakDetectionThreshold and pool metrics. For serverless/high instance counts, use PgBouncer in
+      transaction mode or a managed pooler like RDS Proxy/Neon pooler; note prepared statements and session state
+      caveats. Monitor active/idle/waiting connections, DB CPU and lock waits.
+    realWorld: |
+      Sixteen pods each with Hikari max 20 tried to open 320 connections against max_connections=200, causing
+      connection failures during autoscaling. Setting per-pod max 8, using PgBouncer for the serverless preview
+      environment and adding pool metrics eliminated timeouts.
+    practicalExample: |
+      Compute a global budget: DB max_connections minus reserved for migrations/admin divided by max replicas,
+      then set Hikari maximum-pool-size accordingly and alert on pending connection threads.
+    codeExample: |
+      spring:
+        datasource:
+          hikari:
+            maximum-pool-size: 8
+            minimum-idle: 2
+            connection-timeout: 30000
+            max-lifetime: 1200000
+            leak-detection-threshold: 20000
+    commonMistakes: |
+      Sizing only for one instance ignoring autoscaling; holding DB transactions during external HTTP calls;
+      unbounded pool with no timeout; ignoring pooler transaction-mode limitations; long maxLifetime than proxy
+      idle timeout causing stale connections.
+    interviewerExpectations: |
+      Explain the process-per-connection model, global connection budget, HikariCP settings, pooler role and
+      latency/throughput trade-offs, and the danger of long transactions.

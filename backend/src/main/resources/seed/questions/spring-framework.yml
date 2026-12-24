@@ -1,0 +1,224 @@
+subject: spring-framework
+questions:
+  - slug: spring-bean-lifecycle-scopes
+    topic: ioc-beans
+    title: Walk through the Spring bean lifecycle and explain the common bean scopes.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, ioc, beans, lifecycle]
+    quick: |
+      Spring instantiates the bean, injects dependencies, runs aware callbacks and BeanPostProcessors before init,
+      invokes @PostConstruct/InitializingBean, then post-processes (often creating AOP proxies) and the bean is
+      ready. On shutdown, @PreDestroy/destroy callbacks run for singletons. Singleton is the default scope; prototype
+      creates a new instance per lookup; request/session scopes exist in web applications.
+    detailed: |
+      Bean definitions come from component scanning, @Bean methods or imports. The container instantiates the bean
+      (constructor injection first), populates properties, calls setBeanName/setBeanFactory if aware, passes through
+      BeanPostProcessor.postProcessBeforeInitialization, invokes @PostConstruct and afterPropertiesSet(), then
+      postProcessAfterInitialization where proxies for @Transactional/@Async are usually created, and finally
+      publishes lifecycle events. Singletons are eagerly created at startup unless @Lazy, are shared across the
+      context and must be stateless/thread-safe. Prototype beans are created on each injection/lookup; Spring does
+      not manage their destruction callbacks automatically. Request and session scopes are web-specific proxies. In
+      Boot, most beans are singletons created by component scanning and auto-configuration, and you rarely call the
+      container directly; preferring constructor injection makes dependencies explicit and final.
+    realWorld: |
+      A service stored per-request user data in a singleton field and leaked data between requests. The fix was
+      keeping the bean stateless and passing context as method parameters; for genuinely request-scoped state they
+      used an explicit request-scoped bean with scoped proxy.
+    practicalExample: |
+      Constructor injection keeps dependencies immutable and reveals missing beans at startup; avoid field injection
+      in new code.
+    codeExample: |
+      @Service
+      public class UserService {
+          private final UserRepository repository;
+          public UserService(UserRepository repository) { this.repository = repository; }
+          @PostConstruct void warmup() { repository.count(); }
+          @PreDestroy void close() { /* release resources */ }
+      }
+    commonMistakes: |
+      Storing mutable request state in singleton beans; injecting prototype beans and expecting a fresh one per
+      method call; ignoring proxy implications for scoped beans; circular field injection hiding design issues.
+    interviewerExpectations: |
+      Cover instantiation, injection, post-processors/proxies, init/destroy callbacks and scope pitfalls, especially
+      thread safety of singletons.
+    references:
+      - title: "Spring Framework - Bean scopes"
+        url: https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html
+
+  - slug: circular-dependencies-spring
+    topic: ioc-beans
+    title: How does Spring handle circular dependencies, and why is the fix usually a design change?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.x"
+    tags: [spring, ioc, circular-dependencies]
+    quick: |
+      Spring can resolve singleton setter/field cycles using early bean references and three-level caching, but
+      constructor cycles fail at startup (and Boot 2.6+ disallows circular references by default). The right fix is
+      usually to extract shared logic, use events, or invert the dependency rather than enabling
+      spring.main.allow-circular-references.
+    detailed: |
+      For singleton beans created via setters/fields, Spring exposes an early reference before full initialization and
+      injects a proxy/reference to break the cycle, with AOP proxies generated carefully. Constructor injection
+      cannot do this because the object cannot exist before its arguments are resolved, so cycles fail fast. Since
+      Spring Boot 2.6 circular references are rejected unless explicitly allowed. Even when allowed, cycles indicate
+      muddled responsibilities and complicate testing and proxy behavior. Refactor by moving the shared behavior into
+      a third bean both depend on, using ApplicationEventPublisher to invert control, or using @Lazy on one
+      injection as a last resort. In a proper layered architecture, services depend on repositories, not on each
+      other in cycles.
+    realWorld: |
+      OrderService and InventoryService injected each other for validation and reservation. Extracting a
+      StockAllocator component used by both and publishing an OrderPlaced event removed the cycle and clarified
+      transaction boundaries.
+    practicalExample: |
+      Replace direct bidirectional calls with a domain event: OrderService publishes OrderPlaced and
+      InventoryListener reserves stock asynchronously or transactionally.
+    codeExample: |
+      // Problem: constructor cycle
+      // OrderService(InventoryService inv) ... InventoryService(OrderService orders)
+      // Fix: extract shared collaborator
+      @Service class StockAllocator { private final InventoryRepository repo; /* ... */ }
+    commonMistakes: |
+      Setting allow-circular-references=true to silence warnings; using field injection to make cycles "work";
+      ignoring proxy behavior for early references; missing the underlying design smell.
+    interviewerExpectations: |
+      Explain constructor vs setter cycle handling, Boot's default rejection, and concrete refactoring options such
+      as extracting a collaborator or events.
+
+  - slug: spring-transaction-propagation
+    topic: transactions
+    title: Explain Spring transaction propagation levels with practical examples.
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, transactions, propagation, database]
+    quick: |
+      Propagation defines what happens when a @Transactional method is called inside an existing transaction.
+      REQUIRED joins or starts one (default); REQUIRES_NEW suspends the outer and starts an independent one;
+      NESTED uses a savepoint; SUPPORTS joins if present; NOT_SUPPORTED suspends; MANDATORY requires existing;
+      NEVER forbids existing. Choose based on whether operations should commit or roll back together.
+    detailed: |
+      With REQUIRED, an inner RuntimeException marks the shared transaction rollback-only, so even if the caller
+      catches it, commit can throw UnexpectedRollbackException. REQUIRES_NEW commits or rolls back independently and
+      is useful for audit logs that must persist despite outer failure, but it consumes another connection and can
+      deadlock if it touches rows locked by the suspended transaction. NESTED rolls back to a savepoint while the
+      outer can continue, supported by JDBC savepoints. SUPPORTS, NOT_SUPPORTED, MANDATORY and NEVER control whether
+      a transaction exists. Remember Spring transactions are proxy-based: self-invocation or private methods bypass
+      them. Also know readOnly, timeout, isolation and rollback rules; and prefer programming DB constraints and
+      idempotency rather than overusing REQUIRES_NEW.
+    realWorld: |
+      An audit service used REQUIRES_NEW so failed business transactions still left an audit trail. When traffic
+      grew, lock contention appeared because audit rows referenced the same order row; they switched to an
+      outbox/event table written in the same transaction and relayed asynchronously.
+    practicalExample: |
+      Use REQUIRED for service operations that must be atomic together; REQUIRES_NEW only for independent
+      side-channels like metrics/audit with understanding of connection and lock implications.
+    codeExample: |
+      @Transactional(propagation = Propagation.REQUIRED)
+      public void placeOrder(Order order) {
+          orderRepository.save(order);
+          inventoryService.reserve(order); // joins transaction; failure rolls back both
+      }
+    commonMistakes: |
+      Catching an exception from a REQUIRED inner method and expecting outer commit; using REQUIRES_NEW
+      indiscriminately; calling transactional methods on self; long transactions holding locks during remote calls.
+    interviewerExpectations: |
+      Enumerate propagation modes, explain rollback-only behavior, REQUIRES_NEW vs NESTED trade-offs, and proxy
+      self-invocation.
+    followUps:
+      - prompt: Why does catching an exception from a REQUIRED method still cause rollback?
+        answer: The inner proxy marks the shared transaction rollback-only on runtime exception; catching it outside cannot clear that flag, so commit fails with UnexpectedRollbackException unless you restructure or use REQUIRES_NEW/NESTED.
+    references:
+      - title: "Spring Framework - Transaction propagation"
+        url: https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html
+
+  - slug: transactional-rollback-rules
+    topic: transactions
+    title: Which exceptions trigger rollback by default, and what else should you configure on @Transactional?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, transactions, rollback]
+    quick: |
+      By default Spring rolls back on unchecked exceptions (RuntimeException and Error) and commits on checked
+      exceptions. Use rollbackFor to include checked exceptions when needed, and consider readOnly, timeout,
+      isolation and propagation. Also remember only public methods called through the proxy are intercepted.
+    detailed: |
+      Declarative transactions use an interceptor around the proxied method. On exit it commits unless the thrown
+      exception matches rollback rules: runtime exceptions and errors roll back, checked exceptions commit unless
+      rollbackFor is set. noRollbackFor can exclude specific runtime exceptions when partial commits are intended
+      (rare; think carefully). Mark read-only transactions for queries so Hibernate skips dirty checking and some
+      databases optimize. Set timeout to avoid runaway transactions holding locks, choose isolation when you truly
+      need it, and keep transactions short—never call remote HTTP services inside a DB transaction. Combine with
+      proper exception translation and test rollback behavior. If a method catches an exception and does not rethrow,
+      Spring sees a normal return and commits.
+    realWorld: |
+      An import job threw a checked CsvFormatException, was silently committed partially, and left bad rows. Adding
+      rollbackFor = Exception.class and validating rows before saving fixed consistency; tests asserted the table
+      stays empty on failure.
+    practicalExample: |
+      Put rollbackFor = Exception.class on batch methods that throw checked domain exceptions, and test commit and
+      rollback paths against a real database.
+    codeExample: |
+      @Transactional(rollbackFor = Exception.class, timeout = 30, readOnly = false)
+      public void importCsv(InputStream in) throws CsvFormatException { /* ... */ }
+    commonMistakes: |
+      Catching exceptions inside the transactional method; expecting checked exceptions to roll back; private or
+      self-invoked methods; doing HTTP calls while holding a transaction; missing tests for rollback.
+    interviewerExpectations: |
+      Know default rollback rules, rollbackFor, readOnly, timeout, proxy limitations and the danger of swallowed
+      exceptions and long transactions.
+
+  - slug: dispatcherservlet-request-flow
+    topic: web-mvc
+    title: Describe how a Spring MVC request flows through DispatcherServlet to a controller and back.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Framework 6.x"
+    tags: [spring, mvc, rest, web]
+    quick: |
+      DispatcherServlet receives the request, asks HandlerMappings for a handler chain, runs interceptors and
+      HandlerAdapters to invoke the controller with resolved arguments, then uses HttpMessageConverters to serialize
+      the return value or exception handler result. View resolution is skipped for @ResponseBody/@RestController,
+      where JSON is written directly.
+    detailed: |
+      DispatcherServlet is the front controller. HandlerMapping maps URL/method to a HandlerMethod and attaches
+      interceptors; HandlerAdapter invokes it after HandlerMethodArgumentResolvers turn request data into parameters
+      (@PathVariable, @RequestBody via HttpMessageConverter, validated @Valid objects, etc.). Return values are
+      handled by ReturnValueHandlers: @RestController methods write bodies via Jackson. Exceptions flow to
+      HandlerExceptionResolvers such as @RestControllerAdvice. Filters (servlet container level, e.g. Spring
+      Security) run before DispatcherServlet, interceptors run inside around handler invocation. This explains why
+      security, CORS, validation and JSON error responses need to be configured at the right layer. In Spring Boot,
+      auto-configuration registers the needed MVC infrastructure and converters.
+    realWorld: |
+      A team added authentication headers in an interceptor but needed body access for HMAC verification; moving
+      that logic into a servlet filter (or a cached request wrapper) avoided consuming the stream before argument
+      resolution. They also centralised error mapping in @RestControllerAdvice.
+    practicalExample: |
+      Use a servlet Filter for cross-cutting request wrapping/security, a HandlerInterceptor for handler metadata
+      checks, and @RestControllerAdvice for consistent JSON errors.
+    codeExample: |
+      @RestController
+      @RequestMapping("/api/orders")
+      class OrderController {
+          @PostMapping
+          ResponseEntity<OrderDto> create(@Valid @RequestBody CreateOrderRequest request) { /* ... */ }
+      }
+    commonMistakes: |
+      Reading the request body in multiple filters/interceptors without caching; putting auth logic in controllers;
+      leaking exceptions without a global handler; confusing filters with interceptors and AOP.
+    interviewerExpectations: |
+      Trace the path through front controller, mappings, adapters, argument resolvers, message converters and
+      exception resolvers, and distinguish filters/interceptors/AOP.

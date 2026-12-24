@@ -1,0 +1,459 @@
+- slug: second-highest-salary
+  title: Second Highest Salary
+  topic: Subqueries
+  difficulty: EASY
+  description: |
+    Given an `employees` table with columns id, name, and salary, write a query that returns the
+    second highest distinct salary. If there is no second highest salary, return NULL.
+  schemaSql: |
+    CREATE TABLE employees (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        salary INTEGER NOT NULL
+    );
+  sampleDataSql: |
+    INSERT INTO employees (name, salary) VALUES
+      ('Alice', 100000),
+      ('Bob', 80000),
+      ('Carol', 80000),
+      ('Dave', 60000);
+  expectedResult: |
+    second_highest_salary
+    ---------------------
+    80000
+  hint: "Use DISTINCT on salary, order descending, and OFFSET 1 LIMIT 1 wrapped in a scalar subquery so NULL is returned when no row exists."
+  solutionSql: |
+    SELECT (
+        SELECT DISTINCT salary
+        FROM employees
+        ORDER BY salary DESC
+        OFFSET 1
+        LIMIT 1
+    ) AS second_highest_salary;
+  explanation: |
+    DISTINCT removes duplicate salaries (two employees earning 80000 should count as one salary level).
+    OFFSET 1 skips the highest, LIMIT 1 picks the next. Wrapping in a scalar subquery ensures a single
+    row with NULL when the table has fewer than two distinct salaries.
+
+- slug: department-top-earner
+  title: Highest-Paid Employee per Department
+  topic: Joins & Aggregation
+  difficulty: MEDIUM
+  description: |
+    Given `departments(id, name)` and `employees(id, name, department_id, salary)`, return each
+    department name and the employee with the highest salary in that department. If a department has
+    a tie, return all tied top earners. Departments with no employees must not appear.
+  schemaSql: |
+    CREATE TABLE departments (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL
+    );
+    CREATE TABLE employees (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        department_id INTEGER REFERENCES departments(id),
+        salary INTEGER NOT NULL
+    );
+  sampleDataSql: |
+    INSERT INTO departments (name) VALUES ('Engineering'), ('Sales'), ('HR');
+    INSERT INTO employees (name, department_id, salary) VALUES
+      ('Alice', 1, 120000), ('Bob', 1, 120000), ('Carol', 1, 90000),
+      ('Dave', 2, 95000), ('Eve', 2, 85000);
+  expectedResult: |
+    department  employee  salary
+    ----------  --------  ------
+    Engineering Alice     120000
+    Engineering Bob       120000
+    Sales       Dave      95000
+  hint: "Use a window function RANK() or DENSE_RANK() partitioned by department_id ordered by salary descending, then filter rank = 1 in an outer query."
+  solutionSql: |
+    SELECT department, employee, salary
+    FROM (
+        SELECT d.name AS department,
+               e.name AS employee,
+               e.salary,
+               RANK() OVER (PARTITION BY e.department_id ORDER BY e.salary DESC) AS rnk
+        FROM employees e
+        JOIN departments d ON d.id = e.department_id
+    ) ranked
+    WHERE rnk = 1
+    ORDER BY department, employee;
+  explanation: |
+    RANK() assigns the same rank to tied salaries (both Alice and Bob get rank 1) and skips subsequent
+    ranks. Filtering rnk = 1 keeps all top earners per department. The inner JOIN excludes departments
+    without employees. GROUP BY with MAX(salary) would also work but needs an extra join and careful
+    tie handling.
+
+- slug: customers-without-orders
+  title: Customers Who Never Placed an Order
+  topic: Joins & Aggregation
+  difficulty: EASY
+  description: |
+    Given `customers(id, name, email)` and `orders(id, customer_id, total, created_at)`, return the
+    name and email of every customer who has never placed an order. Order results by name.
+  schemaSql: |
+    CREATE TABLE customers (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL
+    );
+    CREATE TABLE orders (
+        id SERIAL PRIMARY KEY,
+        customer_id INTEGER NOT NULL REFERENCES customers(id),
+        total NUMERIC(10, 2) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  sampleDataSql: |
+    INSERT INTO customers (name, email) VALUES
+      ('Alice', 'alice@example.com'),
+      ('Bob', 'bob@example.com'),
+      ('Carol', 'carol@example.com');
+    INSERT INTO orders (customer_id, total) VALUES (1, 49.99), (1, 15.00);
+  expectedResult: |
+    name   email
+    -----  ------------------
+    Bob    bob@example.com
+    Carol  carol@example.com
+  hint: "A LEFT JOIN from customers to orders plus WHERE o.id IS NULL works, or use NOT EXISTS."
+  solutionSql: |
+    SELECT c.name, c.email
+    FROM customers c
+    WHERE NOT EXISTS (
+        SELECT 1 FROM orders o WHERE o.customer_id = c.id
+    )
+    ORDER BY c.name;
+  explanation: |
+    NOT EXISTS is null-safe and usually optimizes to an anti-join, which is efficient with an index on
+    orders.customer_id. LEFT JOIN ... WHERE o.id IS NULL is equivalent here but fails if the join
+    column on the right can be NULL in other scenarios; NOT EXISTS is clearer for absence checks.
+
+- slug: monthly-revenue-with-running-total
+  title: Monthly Revenue with Running Total
+  topic: Window Functions
+  difficulty: MEDIUM
+  description: |
+    Given `orders(id, customer_id, total, created_at)`, produce monthly revenue for 2024: the month
+    (YYYY-MM), total revenue for that month, number of orders, and a running cumulative revenue total
+    across months. Return months in chronological order.
+  schemaSql: |
+    CREATE TABLE orders (
+        id SERIAL PRIMARY KEY,
+        customer_id INTEGER NOT NULL,
+        total NUMERIC(10, 2) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
+    );
+  sampleDataSql: |
+    INSERT INTO orders (customer_id, total, created_at) VALUES
+      (1, 100.00, '2024-01-05 10:00:00+00'),
+      (2, 50.00,  '2024-01-20 12:00:00+00'),
+      (1, 200.00, '2024-02-02 09:00:00+00'),
+      (3, 75.00,  '2024-03-15 18:30:00+00'),
+      (2, 25.00,  '2024-03-28 11:00:00+00');
+  expectedResult: |
+    month    revenue  order_count  running_total
+    -------  -------  -----------  -------------
+    2024-01  150.00   2            150.00
+    2024-02  200.00   1            350.00
+    2024-03  100.00   2            450.00
+  hint: "Truncate created_at to month with date_trunc('month', created_at), GROUP BY it, then use SUM(revenue) OVER (ORDER BY month) for the running total."
+  solutionSql: |
+    SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month,
+           SUM(total) AS revenue,
+           COUNT(*) AS order_count,
+           SUM(SUM(total)) OVER (
+               ORDER BY date_trunc('month', created_at)
+               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+           ) AS running_total
+    FROM orders
+    WHERE created_at >= '2024-01-01' AND created_at < '2025-01-01'
+    GROUP BY date_trunc('month', created_at)
+    ORDER BY date_trunc('month', created_at);
+  explanation: |
+    date_trunc produces the first day of each month, which groups cleanly. Window functions run after
+    GROUP BY, so SUM(SUM(total)) OVER (...) computes a cumulative sum of the monthly aggregate. The
+    explicit ROWS frame handles ties consistently and states intent clearly.
+
+- slug: employee-manager-hierarchy
+  title: Employees Earning More Than Their Manager
+  topic: Self Joins
+  difficulty: EASY
+  description: |
+    Given `employees(id, name, salary, manager_id)` where manager_id references employees.id,
+    return the names of employees who earn strictly more than their manager. Order by name.
+  schemaSql: |
+    CREATE TABLE employees (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        salary INTEGER NOT NULL,
+        manager_id INTEGER REFERENCES employees(id)
+    );
+  sampleDataSql: |
+    INSERT INTO employees (name, salary, manager_id) VALUES
+      ('CEO', 200000, NULL),
+      ('Alice', 130000, 1),
+      ('Bob', 90000, 1),
+      ('Carol', 110000, 3),
+      ('Dave', 140000, 2);
+  expectedResult: |
+    employee
+    --------
+    Carol
+    Dave
+  hint: "Self-join employees to itself on e.manager_id = m.id, then filter e.salary > m.salary."
+  solutionSql: |
+    SELECT e.name AS employee
+    FROM employees e
+    JOIN employees m ON e.manager_id = m.id
+    WHERE e.salary > m.salary
+    ORDER BY e.name;
+  explanation: |
+    The self-join pairs each employee row (e) with their manager row (m). The inner join automatically
+    excludes the CEO whose manager_id is NULL. Carol (110k) earns more than manager Bob (90k), and
+    Dave (140k) earns more than manager Alice (130k); Alice earns less than the CEO, so she is excluded.
+
+- slug: continuous-active-user-streaks
+  title: Users with a Login Streak of at Least 3 Days
+  topic: Gaps and Islands
+  difficulty: HARD
+  description: |
+    Given `logins(user_id, login_date)` with at most one row per user per day, find users who logged
+    in on at least 3 consecutive calendar days. Return user_id and the longest streak length.
+  schemaSql: |
+    CREATE TABLE logins (
+        user_id INTEGER NOT NULL,
+        login_date DATE NOT NULL,
+        PRIMARY KEY (user_id, login_date)
+    );
+  sampleDataSql: |
+    INSERT INTO logins (user_id, login_date) VALUES
+      (1, '2025-01-01'), (1, '2025-01-02'), (1, '2025-01-03'), (1, '2025-01-05'),
+      (2, '2025-01-01'), (2, '2025-01-02'),
+      (3, '2025-01-10'), (3, '2025-01-11'), (3, '2025-01-12'), (3, '2025-01-13');
+  expectedResult: |
+    user_id  longest_streak
+    -------  --------------
+    1        3
+    3        4
+  hint: "Subtract ROW_NUMBER() from login_date to get a group key that is constant for consecutive dates (the classic gaps-and-islands trick)."
+  solutionSql: |
+    WITH groups AS (
+        SELECT user_id,
+               login_date,
+               login_date - (ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY login_date))::int AS grp
+        FROM logins
+    ),
+    streaks AS (
+        SELECT user_id, grp, COUNT(*) AS streak_len
+        FROM groups
+        GROUP BY user_id, grp
+    )
+    SELECT user_id, MAX(streak_len) AS longest_streak
+    FROM streaks
+    GROUP BY user_id
+    HAVING MAX(streak_len) >= 3
+    ORDER BY user_id;
+  explanation: |
+    For consecutive dates, login_date - row_number() is constant because both increment by 1 each day.
+    Any gap in dates shifts the difference, starting a new island. Grouping by (user_id, grp) gives
+    streak lengths; taking the max per user and filtering HAVING >= 3 yields the answer.
+
+- slug: product-category-ranking
+  title: Top 2 Products per Category by Revenue
+  topic: Window Functions
+  difficulty: MEDIUM
+  description: |
+    Given `products(id, name, category_id)`, `categories(id, name)`, and `order_items(order_id, product_id, quantity, unit_price)`,
+    return the top 2 products by total revenue within each category. Output category name, product
+    name, and total revenue. Break ties deterministically by product name ascending. Omit empty categories.
+  schemaSql: |
+    CREATE TABLE categories (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL
+    );
+    CREATE TABLE products (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        category_id INTEGER NOT NULL REFERENCES categories(id)
+    );
+    CREATE TABLE order_items (
+        order_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        quantity INTEGER NOT NULL,
+        unit_price NUMERIC(10, 2) NOT NULL
+    );
+  sampleDataSql: |
+    INSERT INTO categories (name) VALUES ('Books'), ('Electronics'), ('Music');
+    INSERT INTO products (name, category_id) VALUES
+      ('Java Book', 1), ('SQL Book', 1), ('Clean Code', 1),
+      ('Laptop', 2), ('Phone', 2), ('Tablet', 2);
+    INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES
+      (1, 1, 2, 40.00), (1, 2, 1, 30.00), (2, 3, 1, 50.00),
+      (3, 4, 1, 1000.00), (3, 5, 2, 500.00), (4, 6, 1, 300.00);
+  expectedResult: |
+    category     product    revenue
+    -----------  ---------  ---------
+    Books        Java Book  80.00
+    Books        Clean Code 50.00
+    Electronics  Laptop     1000.00
+    Electronics  Phone      1000.00
+  hint: "Aggregate order_items per product, join categories, then ROW_NUMBER() OVER (PARTITION BY category ORDER BY revenue DESC, product_name ASC) and filter <= 2."
+  solutionSql: |
+    WITH product_revenue AS (
+        SELECT p.category_id,
+               p.name AS product_name,
+               SUM(oi.quantity * oi.unit_price) AS revenue
+        FROM order_items oi
+        JOIN products p ON p.id = oi.product_id
+        GROUP BY p.category_id, p.id, p.name
+    ),
+    ranked AS (
+        SELECT c.name AS category,
+               pr.product_name,
+               pr.revenue,
+               ROW_NUMBER() OVER (
+                   PARTITION BY pr.category_id
+                   ORDER BY pr.revenue DESC, pr.product_name ASC
+               ) AS rn
+        FROM product_revenue pr
+        JOIN categories c ON c.id = pr.category_id
+    )
+    SELECT category, product_name AS product, revenue
+    FROM ranked
+    WHERE rn <= 2
+    ORDER BY category, rn;
+  explanation: |
+    Aggregation must happen before ranking so the window function sees total revenue per product.
+    ROW_NUMBER gives exactly two rows per category even on ties; use RANK if you want all tied
+    products included. Ordering ties by product_name makes results deterministic for tests.
+    Note the sample data's Books revenue: Java Book 80, Clean Code 50, SQL Book 30.
+
+- slug: find-duplicate-emails
+  title: Find and Deduplicate Duplicate Emails
+  topic: Data Cleaning
+  difficulty: MEDIUM
+  description: |
+    Given `contacts(id, email, created_at)`, first write a query that reports each normalized email
+    (lowercased, trimmed) that appears more than once, along with the count and the IDs of duplicates.
+    The expected result lists duplicate emails sorted by count descending.
+  schemaSql: |
+    CREATE TABLE contacts (
+        id SERIAL PRIMARY KEY,
+        email TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  sampleDataSql: |
+    INSERT INTO contacts (email, created_at) VALUES
+      ('alice@example.com', '2025-01-01'),
+      ('Alice@Example.com ', '2025-01-03'),
+      ('bob@example.com', '2025-01-02'),
+      ('bob@example.com', '2025-01-05'),
+      ('bob@example.com', '2025-01-06'),
+      ('carol@example.com', '2025-01-04');
+  expectedResult: |
+    normalized_email   duplicate_count  ids
+    -----------------  ---------------  ---------
+    bob@example.com    3                3,4,5
+    alice@example.com  2                1,2
+  hint: "Group by lower(trim(email)) and use string_agg(id::text, ',' ORDER BY id) to list duplicate IDs."
+  solutionSql: |
+    SELECT lower(trim(email)) AS normalized_email,
+           COUNT(*) AS duplicate_count,
+           string_agg(id::text, ',' ORDER BY id) AS ids
+    FROM contacts
+    GROUP BY lower(trim(email))
+    HAVING COUNT(*) > 1
+    ORDER BY duplicate_count DESC, normalized_email;
+  explanation: |
+    Normalizing with lower(trim(email)) catches case and whitespace variants before grouping.
+    HAVING COUNT(*) > 1 keeps only duplicates. To clean up, keep the earliest row per normalized
+    email (using ROW_NUMBER() OVER (PARTITION BY lower(trim(email)) ORDER BY created_at, id)) and
+    delete rows with rn > 1 inside a transaction after verifying the result set.
+
+- slug: active-subscriptions-per-month
+  title: Active Subscriptions at Each Month End
+  topic: Joins & Aggregation
+  difficulty: HARD
+  description: |
+    Given `subscriptions(id, user_id, started_at, cancelled_at)` where cancelled_at is NULL for active
+    subscriptions, report for each month in 2025 how many subscriptions were active at the end of that
+    month. A subscription is active at month end if started_at < first day of next month and
+    (cancelled_at IS NULL OR cancelled_at >= first day of next month). Months with zero active
+    subscriptions but at least one subscription event? Simpler: produce only months where at least
+    one subscription was started in 2025, for those month-ends.
+  schemaSql: |
+    CREATE TABLE subscriptions (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        started_at DATE NOT NULL,
+        cancelled_at DATE
+    );
+  sampleDataSql: |
+    INSERT INTO subscriptions (user_id, started_at, cancelled_at) VALUES
+      (1, '2024-12-15', NULL),
+      (2, '2025-01-10', '2025-02-20'),
+      (3, '2025-01-20', NULL),
+      (4, '2025-02-05', NULL),
+      (5, '2025-03-01', '2025-03-10');
+  expectedResult: |
+    month    active_subscriptions
+    -------  --------------------
+    2025-01  3
+    2025-02  3
+    2025-03  3
+  hint: "Generate month-ends with generate_series, then join subscriptions with an overlap condition: started_at < next_month_start AND (cancelled_at IS NULL OR cancelled_at >= next_month_start)."
+  solutionSql: |
+    WITH months AS (
+        SELECT date_trunc('month', d)::date AS month_start,
+               (date_trunc('month', d) + interval '1 month')::date AS next_month_start
+        FROM generate_series('2025-01-01'::date, '2025-03-01'::date, interval '1 month') AS d
+    )
+    SELECT to_char(m.month_start, 'YYYY-MM') AS month,
+           COUNT(s.id) AS active_subscriptions
+    FROM months m
+    LEFT JOIN subscriptions s
+           ON s.started_at < m.next_month_start
+          AND (s.cancelled_at IS NULL OR s.cancelled_at >= m.next_month_start)
+    GROUP BY m.month_start
+    ORDER BY m.month_start;
+  explanation: |
+    Each month generates its boundary dates. The overlap condition checks that the subscription had
+    started before the next month began and had not been cancelled before the month-end boundary.
+    Cancelling on the exact boundary day counts as active through month end, which matches common
+    billing semantics where access is retained for the paid period.
+
+- slug: median-order-value
+  title: Median Order Value per Month
+  topic: Window Functions & Aggregation
+  difficulty: HARD
+  description: |
+    Given `orders(id, total, created_at)`, compute the median order value per month in 2025 using
+    PostgreSQL. Return month, median total, and order count. Order by month.
+  schemaSql: |
+    CREATE TABLE orders (
+        id SERIAL PRIMARY KEY,
+        total NUMERIC(10, 2) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
+    );
+  sampleDataSql: |
+    INSERT INTO orders (total, created_at) VALUES
+      (100, '2025-01-01'), (200, '2025-01-03'), (300, '2025-01-05'),
+      (50,  '2025-02-02'), (150, '2025-02-04'), (250, '2025-02-06'), (350, '2025-02-08');
+  expectedResult: |
+    month    median_total  order_count
+    -------  ------------  -----------
+    2025-01  200.00        3
+    2025-02  200.00        4
+  hint: "Use percentile_cont(0.5) WITHIN GROUP (ORDER BY total) grouped by month, which handles even counts by interpolating; or use row_number()/count() manually."
+  solutionSql: |
+    SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS month,
+           ROUND(percentile_cont(0.5) WITHIN GROUP (ORDER BY total)::numeric, 2) AS median_total,
+           COUNT(*) AS order_count
+    FROM orders
+    WHERE created_at >= '2025-01-01' AND created_at < '2026-01-01'
+    GROUP BY date_trunc('month', created_at)
+    ORDER BY date_trunc('month', created_at);
+  explanation: |
+    percentile_cont(0.5) is an ordered-set aggregate that linearly interpolates the median: for 4 values
+    (50,150,250,350) it returns 200. For an odd count it returns the middle value. PostgreSQL's
+    percentile_disc would return an actual existing order value instead. Use date_trunc grouping for
+    monthly buckets and filter to 2025 for the reporting window.

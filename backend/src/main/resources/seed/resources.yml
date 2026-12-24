@@ -1,0 +1,357 @@
+- url: https://docs.oracle.com/en/java/javase/21/docs/api/index.html
+  title: Java 21 API Specification
+  publisher: Oracle
+  publicationDate: "2023-09"
+  subject: core-java
+  topicLabel: Core Libraries
+  summary: Official Javadoc for JDK 21 classes and interfaces, including collections, streams, records, sealed types, and the new virtual thread APIs.
+  sourceType: OFFICIAL
+  attribution: "Oracle Java Platform documentation. Summaries are original descriptions; follow the link for the authoritative reference."
+
+- url: https://docs.oracle.com/javase/specs/jls/se21/html/index.html
+  title: Java Language Specification, Java SE 21 Edition
+  publisher: Oracle
+  publicationDate: "2023-09"
+  subject: core-java
+  topicLabel: Language Semantics
+  summary: The normative specification of Java syntax and semantics, useful for resolving edge cases in generics, lambdas, records, and pattern matching.
+  sourceType: OFFICIAL
+
+- url: https://dev.java/learn/
+  title: Dev.java Learn Java Tutorials
+  publisher: Oracle
+  subject: core-java
+  topicLabel: Modern Java
+  summary: Guided tutorials from Oracle covering modern Java features such as records, sealed classes, switch pattern matching, and virtual threads.
+  sourceType: OFFICIAL
+
+- url: https://www.baeldung.com/java-concurrency
+  title: Java Concurrency Tutorials
+  publisher: Baeldung
+  subject: multithreading-concurrency
+  topicLabel: Concurrency
+  summary: Practical articles on ExecutorService, CompletableFuture, locks, concurrent collections, and common concurrency pitfalls with runnable examples.
+  sourceType: EDUCATIONAL
+
+- url: https://www.baeldung.com/java-8-new-features
+  title: Java 8 Features Guide
+  publisher: Baeldung
+  subject: advanced-java
+  topicLabel: Lambdas and Streams
+  summary: Overview of lambdas, functional interfaces, streams, Optional, and default methods, a common denominator for modern Java interview questions.
+  sourceType: EDUCATIONAL
+
+- url: https://openjdk.org/jeps/444
+  title: "JEP 444: Virtual Threads"
+  publisher: OpenJDK
+  publicationDate: "2023-09"
+  subject: advanced-java
+  topicLabel: Virtual Threads
+  summary: The official design document for virtual threads, explaining carrier threads, pinning, structured concurrency interactions, and migration guidance.
+  sourceType: OFFICIAL
+
+- url: https://docs.oracle.com/en/java/javase/21/gctuning/
+  title: Java HotSpot Garbage Collection Tuning Guide
+  publisher: Oracle
+  subject: jvm-performance
+  topicLabel: GC Tuning
+  summary: Official guide to G1, ZGC, and other collectors, with tuning flags, pause-time goals, and recommendations for server-class deployments.
+  sourceType: OFFICIAL
+
+- url: https://docs.oracle.com/javase/specs/jvms/se21/html/index.html
+  title: Java Virtual Machine Specification, Java SE 21 Edition
+  publisher: Oracle
+  publicationDate: "2023-09"
+  subject: jvm-performance
+  topicLabel: JVM Internals
+  summary: Specification of class file format, bytecode instructions, linking, and loading, for deep JVM and classloading interview preparation.
+  sourceType: OFFICIAL
+
+- url: https://www.baeldung.com/java-memory-model
+  title: Java Memory Model and Happens-Before
+  publisher: Baeldung
+  subject: jvm-performance
+  topicLabel: Concurrency Memory Model
+  summary: Explanation of visibility, ordering, volatile, and the happens-before relationship, with practical examples of data races.
+  sourceType: EDUCATIONAL
+
+- url: https://refactoring.guru/design-patterns
+  title: Design Patterns Catalog with Java Examples
+  publisher: Refactoring Guru
+  subject: design-patterns
+  topicLabel: GoF Patterns
+  summary: Illustrated catalog of creational, structural, and behavioral patterns with Java examples, trade-offs, and relationships between patterns.
+  sourceType: EDUCATIONAL
+
+- url: https://github.com/iluwatar/java-design-patterns
+  title: Java Design Patterns Repository
+  publisher: iluwatar (GitHub)
+  subject: design-patterns
+  topicLabel: Reference Implementations
+  summary: Community-maintained collection of real-world Java implementations of classic and enterprise design patterns with explanations.
+  sourceType: COMMUNITY
+
+- url: https://docs.spring.io/spring-framework/reference/index.html
+  title: Spring Framework Reference Documentation
+  publisher: Broadcom / VMware
+  subject: spring-framework
+  topicLabel: Core Container and AOP
+  summary: Official reference for IoC container, dependency injection, AOP, transactions, and data access abstractions such as JdbcTemplate.
+  sourceType: OFFICIAL
+
+- url: https://docs.spring.io/spring-boot/reference/index.html
+  title: Spring Boot Reference Documentation
+  publisher: Broadcom / VMware
+  subject: spring-boot
+  topicLabel: Auto-Configuration and Actuator
+  summary: Official documentation for auto-configuration, starters, externalized configuration, profiles, Actuator, and production-ready features.
+  sourceType: OFFICIAL
+
+- url: https://docs.spring.io/spring-security/reference/index.html
+  title: Spring Security Reference
+  publisher: Broadcom / VMware
+  subject: spring-security
+  topicLabel: Authentication and Authorization
+  summary: Official guide to the security filter chain, authentication managers, method security, OAuth2/JWT resource servers, and password encoding.
+  sourceType: OFFICIAL
+
+- url: https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html
+  title: OWASP JWT Cheat Sheet for Java
+  publisher: OWASP
+  subject: spring-security
+  topicLabel: JWT Security
+  summary: Practical guidance on validating JWT signatures, algorithms, claims, expiration, and avoiding common token handling vulnerabilities in Java.
+  sourceType: OFFICIAL
+
+- url: https://docs.jboss.org/hibernate/orm/6.6/userguide/html_single/Hibernate_User_Guide.html
+  title: Hibernate ORM 6.6 User Guide
+  publisher: Red Hat
+  subject: hibernate-jpa
+  topicLabel: ORM and JPA
+  summary: Comprehensive documentation covering entity mapping, fetching strategies, caching, transactions, and common Hibernate performance pitfalls.
+  sourceType: OFFICIAL
+
+- url: https://www.baeldung.com/learn-jpa-hibernate
+  title: Learn JPA and Hibernate
+  publisher: Baeldung
+  subject: hibernate-jpa
+  topicLabel: JPA Fundamentals
+  summary: Structured tutorial track covering entity lifecycle, relationships, N+1 queries, locking, and Spring Data JPA repository patterns.
+  sourceType: EDUCATIONAL
+
+- url: https://www.postgresql.org/docs/current/sql.html
+  title: PostgreSQL SQL Command Reference
+  publisher: PostgreSQL Global Development Group
+  subject: database-sql
+  topicLabel: SQL Reference
+  summary: Official reference for SQL statements in PostgreSQL, including joins, CTEs, window functions, and upserts.
+  sourceType: OFFICIAL
+
+- url: https://www.postgresql.org/docs/current/performance-tips.html
+  title: PostgreSQL Performance Tips
+  publisher: PostgreSQL Global Development Group
+  subject: database-sql
+  topicLabel: Query Performance
+  summary: Official guidance on using EXPLAIN, indexes, avoiding costly joins, and other query and schema design practices for performance.
+  sourceType: OFFICIAL
+
+- url: https://use-the-index-luke.com/
+  title: Use The Index, Luke!
+  publisher: Markus Winand
+  subject: database-sql
+  topicLabel: SQL Indexing
+  summary: Free web book explaining how database indexes work, how to read execution plans, and how to write index-friendly SQL for pagination and joins.
+  sourceType: EDUCATIONAL
+
+- url: https://martinfowler.com/articles/microservices.html
+  title: Microservices
+  publisher: Martin Fowler
+  publicationDate: "2014-03"
+  subject: microservices
+  topicLabel: Architecture
+  summary: The foundational article defining the microservice architecture style, its benefits, trade-offs, and organizational implications.
+  sourceType: EDUCATIONAL
+
+- url: https://microservices.io/patterns/index.html
+  title: Microservice Architecture Patterns
+  publisher: Chris Richardson / microservices.io
+  subject: microservices
+  topicLabel: Distributed Patterns
+  summary: Catalog of patterns for decomposition, data management, sagas, API gateways, service discovery, and observability in microservice systems.
+  sourceType: EDUCATIONAL
+
+- url: https://kafka.apache.org/documentation/
+  title: Apache Kafka Documentation
+  publisher: Apache Software Foundation
+  subject: kafka-messaging
+  topicLabel: Kafka Architecture
+  summary: Official documentation covering topics, partitions, replication, consumer groups, delivery semantics, and configuration tuning.
+  sourceType: OFFICIAL
+
+- url: https://developer.confluent.io/courses/apache-kafka/events/
+  title: Apache Kafka 101 Course
+  publisher: Confluent
+  subject: kafka-messaging
+  topicLabel: Kafka Fundamentals
+  summary: Free short course explaining events, topics, partitions, producers, consumers, and broker internals with hands-on examples.
+  sourceType: EDUCATIONAL
+
+- url: https://www.baeldung.com/spring-kafka
+  title: Spring Kafka Tutorial
+  publisher: Baeldung
+  subject: kafka-messaging
+  topicLabel: Spring Kafka
+  summary: Guide to producing and consuming messages with Spring Kafka, including listener containers, error handling, and JSON serialization.
+  sourceType: EDUCATIONAL
+
+- url: https://redis.io/docs/latest/
+  title: Redis Documentation
+  publisher: Redis
+  subject: redis-caching
+  topicLabel: Redis Data Structures
+  summary: Official documentation for Redis data types, commands, persistence, eviction policies, pub/sub, and high availability configuration.
+  sourceType: OFFICIAL
+
+- url: https://www.baeldung.com/redis
+  title: Redis Tutorials
+  publisher: Baeldung
+  subject: redis-caching
+  topicLabel: Caching with Redis
+  summary: Practical tutorials on Redis with Spring Data Redis, caching abstractions, cache eviction, and common caching patterns.
+  sourceType: EDUCATIONAL
+
+- url: https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html
+  title: AWS Well-Architected Framework
+  publisher: Amazon Web Services
+  subject: aws-cloud
+  topicLabel: Cloud Architecture
+  summary: Official framework covering operational excellence, security, reliability, performance efficiency, cost optimization, and sustainability pillars.
+  sourceType: OFFICIAL
+
+- url: https://docs.aws.amazon.com/whitepapers/latest/aws-overview/introduction.html
+  title: Overview of Amazon Web Services
+  publisher: Amazon Web Services
+  subject: aws-cloud
+  topicLabel: AWS Core Services
+  summary: Whitepaper introducing AWS compute, storage, database, and networking services with guidance on choosing between them.
+  sourceType: OFFICIAL
+
+- url: https://kubernetes.io/docs/home/
+  title: Kubernetes Documentation
+  publisher: The Kubernetes Authors
+  subject: docker-kubernetes
+  topicLabel: Kubernetes Fundamentals
+  summary: Official documentation covering pods, deployments, services, probes, resource limits, config, and cluster operations.
+  sourceType: OFFICIAL
+
+- url: https://docs.docker.com/get-started/
+  title: Docker Get Started Guide
+  publisher: Docker
+  subject: docker-kubernetes
+  topicLabel: Containers
+  summary: Official introduction to images, containers, Dockerfiles, multi-stage builds, and container networking and storage.
+  sourceType: OFFICIAL
+
+- url: https://12factor.net/
+  title: The Twelve-Factor App
+  publisher: Adam Wiggins
+  subject: cicd-devops
+  topicLabel: Cloud-Native Practices
+  summary: Methodology for building portable, scalable services covering configuration, logs, backing services, and deployment processes.
+  sourceType: EDUCATIONAL
+
+- url: https://docs.github.com/en/actions
+  title: GitHub Actions Documentation
+  publisher: GitHub
+  subject: cicd-devops
+  topicLabel: CI/CD
+  summary: Official documentation for building CI/CD pipelines with workflows, jobs, runners, caching, secrets, and matrix builds.
+  sourceType: OFFICIAL
+
+- url: https://sre.google/sre-book/table-of-contents/
+  title: Site Reliability Engineering Book
+  publisher: Google
+  subject: cicd-devops
+  topicLabel: Reliability and Monitoring
+  summary: Free online book covering SLOs, error budgets, monitoring, incident response, and release engineering practices relevant to backend roles.
+  sourceType: OFFICIAL
+
+- url: https://java.testcontainers.org/
+  title: Testcontainers for Java
+  publisher: Testcontainers
+  subject: spring-boot
+  topicLabel: Integration Testing
+  summary: Official Java documentation for running integration tests against disposable PostgreSQL, Kafka, Redis, and other containers.
+  sourceType: OFFICIAL
+
+- url: https://docs.spring.io/spring-boot/how-to/testing.html
+  title: Spring Boot Testing Guide
+  publisher: Broadcom / VMware
+  subject: spring-boot
+  topicLabel: Testing
+  summary: Official guidance on @SpringBootTest, test slices, Mockito beans, test configuration, and Testcontainers integration in Spring Boot applications.
+  sourceType: OFFICIAL
+
+- url: https://docs.spring.io/spring-ai/reference/index.html
+  title: Spring AI Reference Documentation
+  publisher: Broadcom / VMware
+  subject: ai-engineering
+  topicLabel: AI Integration with Spring
+  summary: Reference for integrating large language models into Spring applications, covering chat clients, prompts, RAG, and provider configuration.
+  sourceType: OFFICIAL
+
+- url: https://platform.openai.com/docs/guides
+  title: OpenAI API Guides
+  publisher: OpenAI
+  subject: ai-engineering
+  topicLabel: LLM APIs
+  summary: Guides covering chat completions, structured outputs, embeddings, token usage, rate limits, and production best practices for AI APIs.
+  sourceType: OFFICIAL
+
+- url: https://www.promptingguide.ai/
+  title: Prompt Engineering Guide
+  publisher: DAIR.AI
+  subject: coding-agents
+  topicLabel: Prompting and Agents
+  summary: Open educational resource explaining prompt patterns, reasoning techniques, tool use, RAG, and AI agent design considerations.
+  sourceType: EDUCATIONAL
+
+- url: https://github.com/donnemartin/system-design-primer
+  title: The System Design Primer
+  publisher: Donne Martin (GitHub)
+  subject: microservices
+  topicLabel: System Design Interview
+  summary: Community learning resource with system design interview topics, scalability trade-offs, and sample architecture discussions.
+  sourceType: COMMUNITY
+
+- url: https://roadmap.sh/backend
+  title: Backend Developer Roadmap
+  publisher: roadmap.sh
+  subject: coding-agents
+  topicLabel: Career Roadmap
+  summary: Community-maintained visual roadmap of backend skills, from language fundamentals and databases to deployment and observability.
+  sourceType: COMMUNITY
+
+- url: https://www.baeldung.com/junit-5
+  title: JUnit 5 Guide
+  publisher: Baeldung
+  subject: spring-boot
+  topicLabel: Unit Testing
+  summary: Practical JUnit 5 tutorial covering annotations, lifecycle, parameterized tests, assertions, and Mockito integration.
+  sourceType: EDUCATIONAL
+
+- url: https://github.com/akullpp/awesome-java
+  title: Awesome Java
+  publisher: akullpp (GitHub)
+  subject: core-java
+  topicLabel: Java Ecosystem
+  summary: Curated community list of Java libraries, frameworks, tools, and learning resources across the ecosystem.
+  sourceType: COMMUNITY
+
+- url: https://www.baeldung.com/spring-boot-actuator
+  title: Spring Boot Actuator Guide
+  publisher: Baeldung
+  subject: spring-boot
+  topicLabel: Observability
+  summary: Introduction to Actuator endpoints, health checks, metrics, and Micrometer integration for monitoring Spring Boot services.
+  sourceType: EDUCATIONAL

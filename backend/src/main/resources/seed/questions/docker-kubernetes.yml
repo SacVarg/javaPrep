@@ -1,0 +1,254 @@
+subject: docker-kubernetes
+questions:
+  - slug: multi-stage-java-dockerfile
+    topic: docker-images
+    title: How do you build a small, secure Docker image for a Spring Boot Java 21 application?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CODING
+    javaVersion: "Java 21"
+    tags: [docker, spring-boot, jvm, containers]
+    quick: |
+      Use a multi-stage build: build with a JDK image (cache dependency layer), package with Maven/Gradle, then copy
+      the jar into a slim JRE or distroless runtime image. Run as a non-root user, use a layered jar or
+      -XX:MaxRAMPercentage for container memory awareness, expose one port, add a healthcheck/readiness endpoint, and
+      keep secrets out of image layers.
+    detailed: |
+      Copy pom.xml first and run dependency:go-offline to cache dependencies across code changes, then copy source
+      and package. Runtime stage should use a JRE (eclipse-temurin:21-jre or distroless) to reduce attack surface;
+      copy only the built jar and maybe a dedicated non-root user (USER 10001). Spring Boot layered jars
+      (layertools) improve image layer caching for dependencies vs application classes. Use exec-form ENTRYPOINT
+      with java so SIGTERM reaches the JVM for graceful shutdown. JVM in container: enable
+      -XX:MaxRAMPercentage=75.0 with container-aware defaults and set -XX:+ExitOnOutOfMemoryError or appropriate
+      flags; never hardcode heap bigger than limits. Pin base image tags/digests, scan images (Trivy/Grype) and keep
+      build secrets out (use build secrets/mounts if needed). Publishing to ECR/GHCR with immutable tags and
+      provenance/SBOM completes the supply chain.
+    realWorld: |
+      A 700MB single-stage image was reduced to ~180MB with multi-stage build + JRE, and non-root runtime fixed a
+      security scan finding. Using exec-form ENTRYPOINT and server.shutdown=graceful fixed rolling deploy 502s.
+    practicalExample: |
+      .dockerignore excludes target/, .git, .env; BuildKit cache mounts speed Maven; runtime image non-root with
+      -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError.
+    codeExample: |
+      FROM maven:3.9-eclipse-temurin-21 AS build
+      WORKDIR /app
+      COPY pom.xml .
+      RUN mvn -B -q dependency:go-offline
+      COPY src ./src
+      RUN mvn -B -q -DskipTests package
+
+      FROM eclipse-temurin:21-jre
+      WORKDIR /app
+      RUN useradd --system --uid 10001 appuser
+      COPY --from=build /app/target/*.jar app.jar
+      USER 10001
+      EXPOSE 8080
+      ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/app.jar"]
+    commonMistakes: |
+      Copying whole repo before dependency download (no layer cache); running as root; using full JDK runtime;
+      hardcoded heap -Xmx in image; shell-form ENTRYPOINT swallowing SIGTERM; secrets copied into layers; latest
+      tag drift without digest pinning.
+    interviewerExpectations: |
+      Explain multi-stage and layer caching, non-root, JRE vs JDK, container-aware JVM memory, graceful signals,
+      image scanning and supply-chain basics.
+
+  - slug: kubernetes-deployment-rolling-probes
+    topic: kubernetes-workloads
+    title: How do Kubernetes Deployments, rolling updates, probes and HPA work together for a Spring Boot service?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 21"
+    tags: [kubernetes, deployment, probes, hpa, rolling-update]
+    quick: |
+      A Deployment manages ReplicaSets and Pods; a rolling update replaces pods gradually under maxSurge/
+      maxUnavailable. Readiness probes gate Service traffic, liveness restarts stuck pods, and startup probes give
+      slow Java apps time to start without killing them. HPA scales replicas based on CPU/memory or custom metrics,
+      and services need resource requests for scheduling and HPA percentages.
+    detailed: |
+      Pod templates include labels selected by the Deployment and matched by the Service. During a rollout,
+      Kubernetes creates new pods, waits for readiness before routing traffic, and terminates old pods honoring
+      terminationGracePeriodSeconds and preStop hooks. Readiness should check dependencies needed to serve traffic
+      (DB ping, or at least app ready); liveness should be local and cheap so downstream outages don't restart-loop
+      pods; startupProbe protects long JVM startup from liveness failures. Set resources.requests and limits:
+      requests drive scheduling and HPA CPU utilization; JVM uses MaxRAMPercentage to respect limits. HPA adjusts
+      replicas with stabilization windows; scaling on CPU requires load tests and headroom. PodDisruptionBudgets
+      protect availability during node drains. ConfigMaps/Secrets mounted or env-injected; rollout history and
+      rollback via kubectl rollout. Avoid latest tags; use immutable image digests and GitOps/CI applied manifests.
+    realWorld: |
+      A Spring Boot deployment had liveness on /actuator/health including DB, so a DB failover restarted all pods
+      and worsened the outage. Splitting liveness (process) from readiness (DB) and adding a startupProbe fixed
+      restarts; PDB and HPA with a 60s stabilization window kept capacity during spikes.
+    practicalExample: |
+      Deployment replicas 3, rollingUpdate maxSurge 1 maxUnavailable 0, startupProbe failureThreshold 30*2s,
+      readiness on /actuator/health/readiness, liveness on /actuator/health/liveness, resources requests 500m/768Mi
+      limits 1/1Gi, HPA 3-12 at 70% CPU.
+    codeExample: |
+      readinessProbe:
+        httpGet: { path: /actuator/health/readiness, port: 8080 }
+        periodSeconds: 5
+      livenessProbe:
+        httpGet: { path: /actuator/health/liveness, port: 8080 }
+        periodSeconds: 10
+      startupProbe:
+        httpGet: { path: /actuator/health/liveness, port: 8080 }
+        failureThreshold: 30
+        periodSeconds: 2
+    commonMistakes: |
+      Liveness checking external dependencies; missing startupProbe for JVM; no resource requests (HPA cannot
+      compute utilization); readiness returning UP during shutdown; maxUnavailable too high; using latest tag;
+      no PDB during node maintenance.
+    interviewerExpectations: |
+      Explain Deployment/RS/Pod relationship, rollout mechanics, the three probe types, resource requests/HPA,
+      graceful termination and availability practices.
+
+  - slug: kubernetes-services-ingress-networking
+    topic: networking-storage
+    title: Explain Kubernetes Service types, Ingress, NetworkPolicies and DNS for microservices.
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [kubernetes, networking, ingress, services, networkpolicy]
+    quick: |
+      Pods are ephemeral; a ClusterIP Service gives stable virtual IP and DNS name load-balancing to ready pods.
+      NodePort/LoadBalancer expose outside (LoadBalancer creates cloud LB); Ingress is HTTP(S) routing at L7 with
+      host/path rules and TLS via an ingress controller. NetworkPolicies restrict pod-to-pod traffic by labels;
+      default allow-all unless a policy selects a pod, then only allowed traffic passes.
+    detailed: |
+      A Service selects pods by labels and maintains EndpointSlices of ready pods; kube-proxy/eBPF programs
+      load-balancing. Headless Services (clusterIP: None) expose individual pod DNS for StatefulSets. Ingress
+      controllers (nginx, Traefik, AWS Load Balancer Controller) watch Ingress resources and configure proxies;
+      Gateway API is the newer successor with richer roles. For internal service-to-service use ClusterIP DNS like
+      http://order-service.namespace.svc.cluster.local:8080; configure Spring Boot clients with service names, not
+      pod IPs. NetworkPolicies require a CNI that enforces them (Calico, Cilium, cloud CNIs): default-deny ingress/
+      egress per namespace plus explicit allows by labels/namespace/ports. TLS can be terminated at ingress with
+      cert-manager; service mesh adds mTLS, retries and metrics at cost of complexity. For storage, PersistentVolume
+      Claims bind to StorageClasses; StatefulSets use volumeClaimTemplates and stable network identities.
+    realWorld: |
+      An internal payment API was reachable from every namespace until default-deny egress/ingress NetworkPolicies
+      were applied, allowing only gateway->orders, orders->payments on 8080, and DNS egress. A misconfigured policy
+      that blocked DNS was caught in staging due to explicit kube-dns allowance.
+    practicalExample: |
+      Namespace prod has default-deny ingress/egress; allow DNS (53) egress to kube-dns, allow ingress to app pods
+      from ingress namespace only on 8080, and allow app->db port 5432. Ingress routes /api to the backend Service.
+    codeExample: |
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: { name: allow-orders-ingress, namespace: prod }
+      spec:
+        podSelector: { matchLabels: { app: orders } }
+        policyTypes: [Ingress]
+        ingress:
+          - from:
+              - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+            ports: [{ protocol: TCP, port: 8080 }]
+    commonMistakes: |
+      Assuming NetworkPolicies work without a supporting CNI; hardcoding pod IPs; exposing databases via
+      LoadBalancer; forgetting DNS egress when default-deny is on; Ingress without TLS; relying on Service round
+      robin for gRPC long-lived connections without client-side LB/headless service.
+    interviewerExpectations: |
+      Differentiate ClusterIP/NodePort/LoadBalancer/Ingress/Gateway, explain DNS and endpoints, NetworkPolicy
+      default-deny model and storage basics with StatefulSets/PVCs.
+
+  - slug: k8s-requests-limits-jvm-memory
+    topic: deployments-observability
+    title: How do Kubernetes CPU/memory requests and limits interact with the JVM, and how do you avoid OOMKilled pods?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 21"
+    tags: [kubernetes, jvm, memory, resources, oomkilled]
+    quick: |
+      Requests reserve capacity for scheduling and set relative shares; CPU limits throttle (CFS quota) while
+      memory limits cause OOMKill when exceeded. JVM heap is only part of RSS: metaspace, thread stacks, code cache,
+      direct buffers and GC overhead also count. Set MaxRAMPercentage based on the container memory limit (often
+      65-75%), ensure total RSS fits, and watch for CPU throttling with low CPU limits or high GC threads.
+    detailed: |
+      Since Java 10+ the JVM is container-aware and sizes default heap from cgroup limits; still, -Xmx or
+      MaxRAMPercentage around 65-75% leaves room for non-heap memory and native allocations. Too high (95%) risks
+      OOMKilled with no heap dump; too low wastes memory. Enable Native Memory Tracking, HeapDumpOnOutOfMemoryError
+      to a mounted volume, and monitor RSS vs heap. CPU limits are often controversial: throttling during GC or
+      startup can cause latency spikes; many teams omit CPU limits or set them generously while using requests
+      for fairness/HPA. If limits are set, account for GC/JIT threads (ActiveProcessorCount can limit JVM CPU
+      awareness; newer JVMs respect quotas, but GC thread counts can still surprise). Configure startupProbe for
+      slow cold starts under CPU limits. Monitor container_memory_working_set_bytes, OOMKilled events, GC pause and
+      throttling metrics. For Java 21, consider ZGC/G1 tuned for low pause and always load test with realistic
+      limits.
+    realWorld: |
+      Pods with 512Mi limit and default MaxRAMPercentage ran fine until a batch import allocated direct buffers
+      and threads, causing OOMKilled without heap dump. They set limit 1Gi with MaxRAMPercentage=70, mounted a dump
+      volume, added ExitOnOutOfMemoryError and alerting on working set; load test confirmed stable RSS.
+    practicalExample: |
+      requests: cpu 500m memory 768Mi; limits: memory 1Gi (CPU limit 2 or omitted); env JAVA_TOOL_OPTIONS
+      -XX:MaxRAMPercentage=70 -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps; PVC mounted at /dumps.
+    codeExample: |
+      resources:
+        requests: { cpu: 500m, memory: 768Mi }
+        limits: { memory: 1Gi }
+      env:
+        - name: JAVA_TOOL_OPTIONS
+          value: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"
+      # Check: kubectl describe pod <pod>  -> OOMKilled / throttling metrics in Prometheus
+    commonMistakes: |
+      Setting -Xmx equal to the memory limit; ignoring non-heap memory growth; low CPU limits causing GC throttling;
+      no heap dump volume; not raising startupProbe thresholds under CPU limits; diagnosing only from Kubernetes
+      events without GC/RSS metrics.
+    interviewerExpectations: |
+      Distinguish requests vs limits for CPU and memory, explain JVM container awareness and non-heap memory,
+      detail diagnosis (RSS, GC, OOMKilled events, dumps) and mitigation/tuning approach.
+
+  - slug: statefulset-configmap-secret-jobs
+    topic: kubernetes-workloads
+    title: When do you use StatefulSets, Jobs/CronJobs, ConfigMaps and Secrets instead of a Deployment?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "N/A"
+    tags: [kubernetes, statefulset, jobs, configmap, secrets]
+    quick: |
+      Deployment is for stateless replicated services with interchangeable pods. StatefulSet gives stable identity,
+      ordered scaling and per-pod persistent volumes for stateful software like databases or Kafka. Jobs run
+      one-off tasks to completion; CronJobs schedule them. ConfigMaps hold non-sensitive config; Secrets hold
+      sensitive values (base64 by default, so enable encryption at rest/RBAC, or use external secret stores).
+    detailed: |
+      StatefulSet pods get stable DNS names (pod-0.service), ordinal startup/shutdown and volumeClaimTemplates for
+      dedicated PVCs; it doesn't make an app clustered by itself—the software must handle replication/backups. On
+      managed clouds, prefer managed databases rather than running your own in Kubernetes. Jobs track completions,
+      backoffLimit and activeDeadlineSeconds; CronJobs add schedules and concurrencyPolicy. ConfigMaps can be
+      injected via env or mounted files; env changes don't update running pods unless restarted, mounted files
+      update eventually (unless subPath), so plan rollout triggers on config changes. Secrets via env can leak in
+      process environment/logs; mount files or use CSI driver/External Secrets Operator backed by Vault/AWS Secrets
+      Manager. Use RBAC least privilege and encryption at rest. For app config, immutable Deployments keyed by
+      config hash is a common GitOps pattern.
+    realWorld: |
+      A Spring Boot config file change in a ConfigMap didn't take effect until pods restarted because it was
+      injected as env vars. They moved to a mounted properties file plus deployment checksum annotation so
+      rollouts happened on config changes. CronJob cleanup scripts ran with a Job template and concurrencyPolicy
+      Forbid to avoid overlap.
+    practicalExample: |
+      Stateless API -> Deployment; nightly cleanup -> CronJob with concurrencyPolicy: Forbid; database migration
+      -> Job before rollout (or Flyway at startup with backward-compatible migrations); config via ConfigMap +
+      ExternalSecret.
+    codeExample: |
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata: { name: cleanup-sessions }
+      spec:
+        schedule: "0 3 * * *"
+        concurrencyPolicy: Forbid
+        jobTemplate:
+          spec:
+            template:
+              spec:
+                restartPolicy: OnFailure
+                containers:
+                  - name: cleanup
+                    image: registry.example.com/academy-admin:1.4.2
+    commonMistakes: |
+      Running production databases in StatefulSets without an operator/backups; expecting Deployment pods to have
+      stable identity; secrets committed to git as plain YAML; assuming ConfigMap env injection live-reloads;
+      CronJobs overlapping without concurrencyPolicy; jobs without deadlines/backoff.
+    interviewerExpectations: |
+      Choose the right workload per use case, explain StatefulSet identity/PVCs, Jobs/CronJob semantics,
+      ConfigMap update behavior and secret management/encryption/RBAC.

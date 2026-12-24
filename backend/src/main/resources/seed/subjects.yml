@@ -1,0 +1,438 @@
+- slug: core-java
+  title: Core Java
+  category: Java Core
+  icon: coffee
+  color: "#f89820"
+  description: Language fundamentals, OOP design, collections internals, streams and modern Java features asked in every backend interview.
+  topics:
+    - slug: oop-solid
+      title: OOP & SOLID Principles
+      level: BEGINNER
+      description: Encapsulation, polymorphism, composition over inheritance and SOLID design in Java.
+    - slug: collections
+      title: Collections Framework
+      level: INTERMEDIATE
+      description: List, Map and Set implementations, their internals, complexity and when to use each.
+      subtopics:
+        - slug: hashmap-internals
+          title: HashMap internals
+          description: Buckets, hashing, collisions, resizing and treeification.
+        - slug: list-set-tradeoffs
+          title: List & Set trade-offs
+          description: ArrayList vs LinkedList, HashSet vs TreeSet vs LinkedHashSet.
+    - slug: exceptions-generics
+      title: Exceptions & Generics
+      level: INTERMEDIATE
+      description: Exception hierarchy, try-with-resources, type erasure, wildcards and PECS.
+    - slug: streams-functional
+      title: Streams & Functional Java
+      level: INTERMEDIATE
+      description: Lambda expressions, Stream pipelines, Optional, collectors and parallel streams.
+
+- slug: advanced-java
+  title: Advanced Java
+  category: Java Core
+  icon: cpu
+  color: "#6d28d9"
+  description: Reflection, dynamic proxies, Java I/O and NIO, serialization, and the language features that power frameworks.
+  topics:
+    - slug: reflection-annotations
+      title: Reflection & Annotations
+      level: ADVANCED
+      description: Runtime introspection, custom annotations, retention policies and annotation processing basics.
+    - slug: dynamic-proxies
+      title: Dynamic Proxies
+      level: ADVANCED
+      description: JDK proxies vs CGLIB, invocation handlers and how Spring AOP builds proxies.
+    - slug: io-nio
+      title: I/O & NIO
+      level: INTERMEDIATE
+      description: Streams vs channels, buffers, selectors, memory-mapped files and asynchronous I/O.
+    - slug: serialization
+      title: Serialization & Modern Java
+      level: ADVANCED
+      description: Java serialization pitfalls, records, sealed classes, pattern matching and text blocks.
+
+- slug: jvm-performance
+  title: JVM & Performance
+  category: Java Core
+  icon: gauge
+  color: "#dc2626"
+  description: JVM memory layout, garbage collectors, class loading, JIT compilation and diagnosing production performance issues.
+  topics:
+    - slug: memory-gc
+      title: Memory & Garbage Collection
+      level: ADVANCED
+      description: Heap generations, GC algorithms, stop-the-world pauses and GC tuning.
+      subtopics:
+        - slug: g1-zgc
+          title: G1 vs ZGC
+          description: Throughput vs pause-time collectors and when to choose each.
+    - slug: classloading
+      title: Class Loading
+      level: ADVANCED
+      description: Bootstrap/platform/application class loaders, delegation model and common classpath leaks.
+    - slug: profiling-tuning
+      title: Profiling & Tuning
+      level: EXPERT
+      description: Reading JFR, thread dumps, heap dumps and JVM flags to diagnose latency and memory issues.
+
+- slug: multithreading-concurrency
+  title: Multithreading & Concurrency
+  category: Java Core
+  icon: git-merge
+  color: "#0e7490"
+  description: The Java Memory Model, locks, thread pools, concurrent collections and structured asynchronous programming.
+  topics:
+    - slug: thread-basics-locks
+      title: Threads, Locks & JMM
+      level: INTERMEDIATE
+      description: Thread lifecycle, synchronized, volatile, happens-before, ReentrantLock and condition variables.
+      subtopics:
+        - slug: jmm-visibility
+          title: Java Memory Model
+          description: Visibility, ordering, happens-before and safe publication.
+    - slug: executors-pools
+      title: Executors & Thread Pools
+      level: ADVANCED
+      description: ThreadPoolExecutor sizing, queues, rejection policies and virtual threads.
+    - slug: concurrent-collections
+      title: Concurrent Collections
+      level: ADVANCED
+      description: ConcurrentHashMap, CopyOnWriteArrayList, BlockingQueue and atomic classes.
+    - slug: completable-future
+      title: CompletableFuture & Async
+      level: ADVANCED
+      description: Composing asynchronous pipelines, exception handling and timeouts.
+
+- slug: design-patterns
+  title: Design Patterns
+  category: Java Core
+  icon: shapes
+  color: "#7c3aed"
+  description: Practical design patterns and clean architecture skills used in Spring and enterprise Java codebases.
+  topics:
+    - slug: creational
+      title: Creational Patterns
+      level: INTERMEDIATE
+      description: Factory, builder, singleton and dependency injection trade-offs.
+    - slug: structural
+      title: Structural Patterns
+      level: INTERMEDIATE
+      description: Adapter, decorator, proxy, facade and composite patterns in real codebases.
+    - slug: behavioral
+      title: Behavioral Patterns
+      level: INTERMEDIATE
+      description: Strategy, observer, template method, chain of responsibility and command.
+    - slug: architecture-principles
+      title: Clean Code & Architecture
+      level: ADVANCED
+      description: Coupling, cohesion, hexagonal architecture and pragmatic application of patterns.
+
+- slug: spring-framework
+  title: Spring Framework
+  category: Spring Ecosystem
+  icon: leaf
+  color: "#16a34a"
+  description: Inversion of control, bean lifecycle, AOP, transactions and how Spring MVC processes requests.
+  topics:
+    - slug: ioc-beans
+      title: IoC Container & Beans
+      level: INTERMEDIATE
+      description: Bean definitions, scopes, lifecycle callbacks, dependency resolution and circular dependencies.
+    - slug: aop
+      title: Aspect-Oriented Programming
+      level: ADVANCED
+      description: Proxies, pointcuts, advice ordering and the self-invocation pitfall.
+    - slug: transactions
+      title: Declarative Transactions
+      level: ADVANCED
+      description: Transaction boundaries, propagation, isolation, rollback rules and read-only optimizations.
+    - slug: web-mvc
+      title: Spring MVC & REST
+      level: INTERMEDIATE
+      description: DispatcherServlet flow, argument resolution, exception handling and content negotiation.
+
+- slug: spring-boot
+  title: Spring Boot
+  category: Spring Ecosystem
+  icon: rocket
+  color: "#65a30d"
+  description: Auto-configuration, configuration management, actuator, testing and production-ready Boot applications.
+  topics:
+    - slug: auto-configuration
+      title: Auto-Configuration
+      level: INTERMEDIATE
+      description: How @SpringBootApplication, conditions, starters and auto-configuration imports work.
+    - slug: configuration
+      title: Configuration & Profiles
+      level: INTERMEDIATE
+      description: Property sources, precedence, type-safe configuration, profiles and secrets.
+    - slug: actuator-observability
+      title: Actuator & Observability
+      level: ADVANCED
+      description: Health probes, metrics, Micrometer, logging and graceful shutdown.
+    - slug: testing
+      title: Testing Spring Boot
+      level: INTERMEDIATE
+      description: Slices, context caching, MockMvc, Testcontainers and test data management.
+
+- slug: spring-security
+  title: Spring Security
+  category: Spring Ecosystem
+  icon: shield
+  color: "#059669"
+  description: Authentication, authorization, JWT resource servers, method security and OAuth2/OIDC fundamentals.
+  topics:
+    - slug: authentication-jwt
+      title: Authentication & JWT
+      level: INTERMEDIATE
+      description: Security filter chain, password encoding, stateless sessions and JWT validation.
+    - slug: authorization
+      title: Authorization
+      level: INTERMEDIATE
+      description: Roles vs authorities, request matchers, method security and domain object access.
+    - slug: oauth2-security
+      title: OAuth2, OIDC & Hardening
+      level: ADVANCED
+      description: Authorization code flow, token relay, CSRF, CORS and common security misconfigurations.
+
+- slug: hibernate-jpa
+  title: Hibernate & JPA
+  category: Architecture & Data
+  icon: database
+  color: "#b45309"
+  description: Entity mapping, fetching strategies, transaction boundaries, caching and N+1 problems in real applications.
+  topics:
+    - slug: entity-mapping
+      title: Entity Mapping
+      level: INTERMEDIATE
+      description: Identity, enums, embedded types, converters, schema validation and migration strategy.
+    - slug: relationships-fetching
+      title: Relationships & Fetching
+      level: ADVANCED
+      description: Lazy vs eager loading, N+1 queries, join fetch and projection choices.
+    - slug: caching-performance
+      title: Caching & Performance
+      level: ADVANCED
+      description: First-level cache, second-level cache, batch inserts and query tuning.
+    - slug: transactions-locking
+      title: Transactions & Locking
+      level: ADVANCED
+      description: Optimistic vs pessimistic locking, versioning, flush timing and transaction pitfalls.
+
+- slug: database-sql
+  title: Database & SQL
+  category: Architecture & Data
+  icon: table
+  color: "#0369a1"
+  description: Relational modelling, PostgreSQL indexing, query plans, transactions and isolation levels for backend engineers.
+  topics:
+    - slug: sql-fundamentals
+      title: SQL & Joins
+      level: BEGINNER
+      description: Joins, aggregation, window functions and writing correct analytical queries.
+    - slug: indexing-query-tuning
+      title: Indexing & Query Tuning
+      level: ADVANCED
+      description: B-tree indexes, composite index order, covering indexes and reading EXPLAIN plans.
+    - slug: transactions-isolation
+      title: Transactions & Isolation
+      level: ADVANCED
+      description: ACID, isolation levels, MVCC, deadlocks and optimistic concurrency in PostgreSQL.
+    - slug: postgres-operations
+      title: PostgreSQL Operations
+      level: ADVANCED
+      description: Connection pooling, locking, replication basics, partitioning and vacuum behavior.
+
+- slug: microservices
+  title: Microservices
+  category: Architecture & Data
+  icon: network
+  color: "#2563eb"
+  description: Service decomposition, synchronous and asynchronous communication, resilience, API gateways and distributed data.
+  topics:
+    - slug: decomposition-communication
+      title: Decomposition & Communication
+      level: ADVANCED
+      description: Service boundaries, contracts, REST vs events, BFF and API versioning.
+    - slug: resilience-patterns
+      title: Resilience Patterns
+      level: ADVANCED
+      description: Timeouts, retries with jitter, circuit breakers, bulkheads and rate limiting.
+    - slug: discovery-gateway
+      title: Discovery & Gateway
+      level: ADVANCED
+      description: Service discovery, load balancing, gateways, sidecars and service mesh basics.
+    - slug: distributed-data
+      title: Distributed Data & Sagas
+      level: EXPERT
+      description: Database-per-service, outbox pattern, sagas and eventual consistency.
+
+- slug: kafka-messaging
+  title: Kafka & Messaging
+  category: Architecture & Data
+  icon: radio
+  color: "#1d4ed8"
+  description: Event streaming fundamentals, guarantees, consumer groups, rebalancing and operating Kafka in production.
+  topics:
+    - slug: kafka-fundamentals
+      title: Kafka Fundamentals
+      level: INTERMEDIATE
+      description: Topics, partitions, offsets, replication and log retention.
+    - slug: delivery-semantics
+      title: Delivery Semantics
+      level: ADVANCED
+      description: At-least-once vs exactly-once, idempotent producers and transactional consumers.
+    - slug: consumers-groups
+      title: Consumers & Rebalancing
+      level: ADVANCED
+      description: Consumer groups, offset commits, rebalance protocols and lag monitoring.
+    - slug: operations-schema
+      title: Operations & Schema Evolution
+      level: ADVANCED
+      description: Schema registry, compaction, dead-letter topics and Kafka Streams basics.
+
+- slug: redis-caching
+  title: Redis & Caching
+  category: Architecture & Data
+  icon: zap
+  color: "#dc2626"
+  description: Caching strategies, Redis data structures, persistence, eviction and distributed coordination pitfalls.
+  topics:
+    - slug: caching-strategies
+      title: Caching Strategies
+      level: INTERMEDIATE
+      description: Cache-aside, write-through, TTLs, stampede protection and invalidation.
+    - slug: data-structures
+      title: Redis Data Structures
+      level: INTERMEDIATE
+      description: Strings, hashes, sorted sets, streams and choosing the right model.
+    - slug: eviction-persistence
+      title: Eviction & Persistence
+      level: ADVANCED
+      description: maxmemory policies, RDB/AOF, replication and Redis Cluster basics.
+    - slug: distributed-locks
+      title: Distributed Locks & Rate Limiting
+      level: ADVANCED
+      description: Redlock criticism, fencing tokens, Lua scripts and rate limiter patterns.
+
+- slug: aws-cloud
+  title: AWS & Cloud
+  category: Cloud & DevOps
+  icon: cloud
+  color: "#f59e0b"
+  description: Core AWS services, resilient architectures, messaging, serverless and cloud cost and security basics.
+  topics:
+    - slug: core-services
+      title: Compute & Networking
+      level: INTERMEDIATE
+      description: EC2, ECS, Lambda, VPC networking, load balancers and Route 53.
+    - slug: storage-databases
+      title: Storage & Databases
+      level: INTERMEDIATE
+      description: S3, EBS, RDS/Aurora, DynamoDB and ElastiCache trade-offs.
+    - slug: messaging-serverless
+      title: Messaging & Serverless
+      level: ADVANCED
+      description: SQS, SNS, EventBridge, Step Functions and event-driven design on AWS.
+    - slug: security-cost
+      title: Security, IAM & Cost
+      level: ADVANCED
+      description: IAM least privilege, KMS, secrets and pragmatic cost control.
+
+- slug: docker-kubernetes
+  title: Docker & Kubernetes
+  category: Cloud & DevOps
+  icon: box
+  color: "#0284c7"
+  description: Container images, Kubernetes workloads, networking, storage, probes and reliable deployments.
+  topics:
+    - slug: docker-images
+      title: Docker & Images
+      level: INTERMEDIATE
+      description: Layers, multi-stage builds, JVM container memory and image security.
+    - slug: kubernetes-workloads
+      title: Kubernetes Workloads
+      level: INTERMEDIATE
+      description: Deployments, StatefulSets, Jobs, HPA and rolling updates.
+    - slug: networking-storage
+      title: Networking & Storage
+      level: ADVANCED
+      description: Services, Ingress, NetworkPolicies, ConfigMaps, Secrets and persistent volumes.
+    - slug: deployments-observability
+      title: Operations & Observability
+      level: ADVANCED
+      description: Probes, resource requests/limits, logs, metrics, tracing and troubleshooting pods.
+
+- slug: cicd-devops
+  title: CI/CD & DevOps
+  category: Cloud & DevOps
+  icon: workflow
+  color: "#4f46e5"
+  description: Build pipelines, deployment strategies, infrastructure as code, observability and incident readiness.
+  topics:
+    - slug: ci-pipelines
+      title: CI Pipelines
+      level: INTERMEDIATE
+      description: Reproducible builds, test stages, caching, artifacts and quality gates.
+    - slug: deployment-strategies
+      title: Deployment Strategies
+      level: ADVANCED
+      description: Rolling, blue-green, canary, feature flags and database migrations.
+    - slug: infrastructure-as-code
+      title: Infrastructure as Code
+      level: INTERMEDIATE
+      description: Terraform fundamentals, state, modules and environment promotion.
+    - slug: monitoring-sre
+      title: Monitoring, SLOs & Incidents
+      level: ADVANCED
+      description: SLIs/SLOs, alerting, on-call runbooks and postmortems.
+
+- slug: ai-engineering
+  title: AI Engineering for Backend
+  category: Modern Engineering
+  icon: sparkles
+  color: "#9333ea"
+  description: "Integrating LLMs into Java backends responsibly: providers, RAG, embeddings, evaluation, cost and safety."
+  topics:
+    - slug: llm-fundamentals
+      title: LLM Fundamentals
+      level: BEGINNER
+      description: Tokens, context windows, temperature, structured output and failure modes.
+    - slug: spring-ai-integration
+      title: Java & Spring AI Integration
+      level: INTERMEDIATE
+      description: Provider abstraction, HTTP clients, retries, streaming and timeouts.
+    - slug: rag-embeddings
+      title: RAG & Embeddings
+      level: ADVANCED
+      description: Chunking, vector search, reranking and grounding answers in trusted content.
+    - slug: ai-safety-evaluation
+      title: Safety, Cost & Evaluation
+      level: ADVANCED
+      description: Prompt injection, PII handling, rate limits, offline evaluation and graceful degradation.
+
+- slug: coding-agents
+  title: Coding Agents & Tooling
+  category: Modern Engineering
+  icon: bot
+  color: "#0d9488"
+  description: "How agentic coding systems work: tool calling loops, context management, sandboxing and verification."
+  topics:
+    - slug: agent-architecture
+      title: Agent Architecture
+      level: INTERMEDIATE
+      description: Planning loops, state, termination conditions and human-in-the-loop checkpoints.
+    - slug: tool-calling
+      title: Tool Calling & MCP
+      level: INTERMEDIATE
+      description: Schemas, tool selection, idempotency, permissions and the Model Context Protocol.
+    - slug: context-engineering
+      title: Context Engineering
+      level: ADVANCED
+      description: Retrieval, summarization, memory files and keeping long-running agents effective.
+    - slug: agent-verification
+      title: Verification & Guardrails
+      level: ADVANCED
+      description: Sandboxed execution, tests as feedback, diff review and preventing unsafe actions.

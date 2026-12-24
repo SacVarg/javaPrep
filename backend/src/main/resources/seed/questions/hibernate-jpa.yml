@@ -1,0 +1,240 @@
+subject: hibernate-jpa
+questions:
+  - slug: n-plus-one-queries-jpa
+    topic: relationships-fetching
+    title: What is the N+1 query problem in JPA, how do you detect it, and how do you fix it?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x (Hibernate 6)"
+    tags: [hibernate, jpa, performance, n-plus-one]
+    quick: |
+      N+1 happens when one query loads N parent entities and then each lazy association triggers another query.
+      Detect it with Hibernate SQL logging/statistics, p6spy or a datasource proxy and query counts in tests. Fix
+      it with join fetch or @EntityGraph for needed associations, batch fetching, DTO projections with a single
+      join query, or two-step in-memory assembly.
+    detailed: |
+      Typical example: fetch 50 orders, then lazily access order.getCustomer() for each, issuing 50 selects. Fixes
+      depend on cardinality and pagination. For to-one associations, JPQL join fetch or @EntityGraph avoids extra
+      queries; for collections, joining one collection is okay but fetching multiple bags causes
+      MultipleBagFetchException or Cartesian products. With pagination, join fetching collections breaks in-memory
+      pagination, so use two queries (IDs then fetch) or @BatchSize / hibernate.default_batch_fetch_size to load
+      associations in chunks. Even better, map DTO projections directly in a query selecting only needed columns.
+      Always check generated SQL and query counts; set hibernate.generate_statistics in tests or use datasource
+      proxies in dev, and add tests asserting query counts for hot endpoints.
+    realWorld: |
+      An order list endpoint fetched 100 orders and took 2.4 seconds due to 101 queries. Loading order IDs with a
+      pageable query, then fetching customers with a second query and mapping to DTOs reduced it to 2 queries and
+      under 80ms. A test with Hibernate statistics prevents regressions.
+    practicalExample: |
+      Use @EntityGraph(attributePaths = {"customer"}) on a repository finder for to-one, and a two-query approach for
+      collections with pagination.
+    codeExample: |
+      @EntityGraph(attributePaths = {"customer"})
+      @Query("select o from Order o where o.status = :status")
+      Page<Order> findByStatus(@Param("status") Status status, Pageable pageable);
+      // DTO projection option:
+      @Query("select new com.acme.OrderView(o.id, c.name) from Order o join o.customer c")
+      List<OrderView> findViews();
+    commonMistakes: |
+      Setting everything EAGER to silence the issue and causing deeper query explosions; join fetching collections
+      with pagination; using Hibernate statistics in production unnecessarily; ignoring @BatchSize; mapping entities
+      directly to API responses.
+    interviewerExpectations: |
+      Explain the pattern, demonstrate detection, and give correct fixes for to-one, collections and pagination,
+      including DTO projections and batch fetching.
+    followUps:
+      - prompt: Why does join fetch with pagination warn or paginate in memory?
+        answer: Hibernate cannot apply SQL LIMIT safely when a fetched collection multiplies rows; it fetches all rows and paginates the distinct roots in memory, or warns. Use two queries or batch fetching instead.
+    references:
+      - title: "Hibernate ORM User Guide - Fetching"
+        url: https://docs.jboss.org/hibernate/orm/6.5/userguide/html_single/Hibernate_User_Guide.html#fetching
+
+  - slug: lazy-vs-eager-and-session
+    topic: relationships-fetching
+    title: Why does LazyInitializationException happen, and what is the right way to structure fetching around the persistence context?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, lazy, jpa, transactions]
+    quick: |
+      Lazy associations load only within an open Hibernate Session. The exception occurs when code accesses a
+      lazy proxy after the transaction/session has closed, often in controllers or view rendering with
+      open-in-view disabled. Fix it by fetching needed data inside the service transaction via join fetch/EntityGraph
+      or DTO projections, not by enabling open-session-in-view.
+    detailed: |
+      Spring Data repositories run in their own transaction and close the EntityManager when it ends. If a
+      controller later calls order.getItems(), the proxy has no session and throws LazyInitializationException.
+      Keeping OSIV=true masks it by holding the session for the whole web request, but ties DB connections/latency
+      to rendering and hides N+1. Better: define service methods @Transactional(readOnly = true), map entities to
+      DTOs inside the boundary (or fetch graphs), and return detached DTOs. If you need lazy access in a template,
+      fetch explicitly. For detached entities, Hibernate.initialize() can force loading only while a session is
+      open. Also watch out for accessing getId() on proxies (usually safe) vs other getters (may initialize).
+    realWorld: |
+      After disabling spring.jpa.open-in-view, several endpoints failed with LazyInitializationException. They
+      added explicit EntityGraphs and DTO projections in services, which also revealed and fixed N+1 queries and
+      avoided leaking entities with lazy fields into JSON.
+    practicalExample: |
+      Return OrderDto from the service, built inside the transaction from an EntityGraph fetch, and never serialize
+      JPA entities directly in controllers.
+    codeExample: |
+      @Transactional(readOnly = true)
+      public OrderDto getOrder(long id) {
+          Order order = orderRepository.findByIdWithItems(id)
+              .orElseThrow(() -> new NotFoundException("Order"));
+          return OrderDto.from(order); // touches items while session is open
+      }
+    commonMistakes: |
+      Re-enabling OSIV to hide the error; serializing entities directly to JSON and triggering lazy loads; using
+      EAGER everywhere; accessing lazy fields in mappers outside transactions.
+    interviewerExpectations: |
+      Explain session/transaction scope, the role of OSIV and its trade-offs, and the service-layer DTO/entity-graph
+      solution.
+
+  - slug: optimistic-vs-pessimistic-locking
+    topic: transactions-locking
+    title: "Optimistic vs pessimistic locking in JPA: how do they work and how do you choose?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, locking, concurrency]
+    quick: |
+      Optimistic locking uses a @Version field; updates include the version in WHERE and fail with
+      OptimisticLockException if another transaction changed the row. It avoids long-held locks and suits low
+      contention with retry. Pessimistic locking (PESSIMISTIC_WRITE/FOR UPDATE) acquires database row locks for
+      the transaction, serializing writers and risking deadlocks/timeouts; use for short, high-conflict critical
+      sections.
+    detailed: |
+      With @Version, Hibernate increments the version on flush and checks rows affected; stale updates throw
+      OptimisticLockException (Spring translates to ObjectOptimisticLockingFailureException). The application must
+      retry with fresh state or return 409 Conflict. Version checks protect against lost updates without holding DB
+      locks during user think time. Pessimistic locks (lock mode PESSIMISTIC_WRITE) execute SELECT ... FOR UPDATE
+      within an active transaction; they guarantee exclusivity for balance updates or inventory reservations but
+      hold resources and can deadlock if lock order varies. Timeouts are essential. In distributed systems with
+      multiple instances, JPA locks only cover one database row; use DB constraints, conditional updates
+      (UPDATE ... WHERE stock >= ?), or distributed coordination where needed. Also note that transactions should
+      be short and lock scope minimal.
+    realWorld: |
+      Account withdrawals used optimistic locking and retried up to three times on version conflicts; inventory
+      reservation used a conditional SQL update for hot items, avoiding long row locks. Both returned clear 409
+      responses when conflicts persisted.
+    practicalExample: |
+      Add @Version long version to editable aggregates, map optimistic failures to 409 and retry idempotent
+      operations with backoff; keep pessimistic locks only for short critical transactions.
+    codeExample: |
+      @Entity
+      class Account {
+          @Id Long id;
+          BigDecimal balance;
+          @Version long version;
+      }
+      // Conditional update alternative:
+      @Modifying
+      @Query("update Inventory i set i.reserved = i.reserved + :qty where i.sku = :sku and i.available >= :qty")
+      int reserve(@Param("sku") String sku, @Param("qty") int qty);
+    commonMistakes: |
+      Catching OptimisticLockException inside the same transaction and continuing with stale state; using
+      pessimistic locks during user interaction; forgetting retry or 409 mapping; long transactions with remote calls;
+      using locks without consistent ordering (deadlocks).
+    interviewerExpectations: |
+      Explain version-based checks and SQL mechanics, lock modes and trade-offs, retry/409 handling, and cases
+      needing atomic conditional updates or external coordination.
+
+  - slug: persistence-context-flush-dirty-checking
+    topic: caching-performance
+    title: How do the persistence context, flush timing and dirty checking work, and how can they surprise you?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, persistence-context, flush]
+    quick: |
+      The persistence context is Hibernate's first-level cache of managed entities. It tracks snapshots for dirty
+      checking and flushes pending changes before queries (FlushMode AUTO) and at commit. Managed entities are
+      updated automatically on transaction commit even without calling save, which can surprise developers and
+      trigger unexpected updates or constraint violations early.
+    detailed: |
+      Entities loaded in a transaction are managed; changes to them are detected by comparing against the loaded
+      snapshot and written on flush. Queries may trigger auto-flush so results reflect pending changes, which can
+      cause additional SQL before read queries; JPQL has FlushModeType.COMMIT to defer where safe, and readOnly
+      transactions can skip dirty checking (Hibernate may use read-only snapshots). The persistence context is
+      identity-mapped: find() twice returns the same instance. Detached entities (after transaction) are not
+      tracked, so changes require merge or saving in a new transaction. A classic surprise: mapping an incoming
+      request DTO onto a managed entity loaded inside the transaction can persist unintended fields; use explicit
+      mapping. Also, bulk @Modifying queries bypass the persistence context—clear or flush appropriately so stale
+      cached entities are not returned. Keep transactions around one unit of work; avoid long-lived entities across
+      requests.
+    realWorld: |
+      An endpoint loaded a User entity, copied only two allowed fields from a request using BeanUtils, and
+      accidentally allowed mass assignment of role because the mapping copied all matching properties; dirty
+      checking then persisted the privilege escalation. Explicit DTO mapping fixed it. In another case, bulk updates
+      left stale entities in the context and required flush/clear ordering.
+    practicalExample: |
+      Map DTO -> entity explicitly, avoid merging detached graphs with untrusted fields, and use flush/clear around
+      bulk modifications or use readOnly transactions for pure reads.
+    codeExample: |
+      @Transactional
+      public void updateEmail(long id, String email) {
+          User user = repository.findById(id).orElseThrow();
+          user.setEmail(email); // dirty checking updates on commit
+      }
+      @Modifying(clearAutomatically = true, flushAutomatically = true)
+      @Query("update User u set u.role = 'USER' where u.id = :id")
+      int downgrade(@Param("id") long id);
+    commonMistakes: |
+      Assuming changes are not persisted without save(); mass-assigning DTO fields onto managed entities; ignoring
+      auto-flush SQL; using bulk updates without clearing the context; keeping managed entities in web sessions.
+    interviewerExpectations: |
+      Explain first-level cache, dirty checking, flush modes, identity map, detached/merge semantics and practical
+      mass-assignment/bulk-update pitfalls.
+
+  - slug: jpa-repository-vs-jdbc-projection
+    topic: entity-mapping
+    title: When would you bypass JPA entities and use projections or plain JDBC for a query?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+"
+    springVersion: "Spring Boot 3.3.x"
+    tags: [hibernate, jpa, jdbc, dto, performance]
+    quick: |
+      Use JPA for write operations and domain model persistence; for read-heavy lists, reports or wide joins, use
+      DTO projections in JPQL/native queries, Spring Data interface projections or JdbcTemplate/JdbcClient. This
+      avoids loading unnecessary entities, lazy traps and dirty checking, and gives control over SQL for complex
+      aggregations.
+    detailed: |
+      Entity loading fetches all mapped columns and creates managed objects with snapshots; for dashboards fetching
+      hundreds of rows with joins, that is wasteful. Constructor expressions (`select new com.acme.view.OrderRow(...)`)
+      fetch only needed columns and are strongly typed. Interface projections map aliases lazily; they are handy
+      but can trigger extra selects if not careful. Native SQL with JdbcClient is best for window functions,
+      bulk upserts or PostgreSQL-specific features, and gives explicit mapping and performance. Keep transaction
+      scripts clear: command side uses repositories/entities and validation; query side can use a read model.
+      Don't abandon JPA for everything—CRUD with simple queries benefits from its consistency and dirty checking.
+      Measure and pick per endpoint; mixing is normal.
+    realWorld: |
+      An analytics endpoint used entity graphs and consumed gigabytes of heap. Replacing it with a native aggregation
+      query using JdbcClient and mapping to DTOs reduced memory and latency by an order of magnitude, while the
+      write path stayed on JPA.
+    practicalExample: |
+      Use JPA entities for create/update invariants, constructor-projection queries for list endpoints, and
+      JdbcClient for complex reports/bulk operations.
+    codeExample: |
+      @Query("""
+          select new com.acme.report.TopicMastery(t.id, t.title, count(q), sum(case when p.status = 'MASTERED' then 1 else 0 end))
+          from Topic t join Question q on q.topicId = t.id left join UserProgress p on p.entityId = q.id and p.entityType = 'QUESTION' and p.userId = :userId
+          group by t.id, t.title
+          """)
+      List<TopicMastery> mastery(@Param("userId") long userId);
+    commonMistakes: |
+      Loading full entities for read-only reports; returning entities from controllers; interface projections with
+      lazy nested entities triggering N+1; raw JDBC without parameter binding (SQL injection); duplicating mapping
+      logic everywhere.
+    interviewerExpectations: |
+      Discuss read vs write model needs, projection types, JdbcTemplate/JdbcClient use cases, SQL control, and
+      avoiding premature abandonment of JPA.

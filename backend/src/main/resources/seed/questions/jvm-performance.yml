@@ -1,0 +1,208 @@
+subject: jvm-performance
+questions:
+  - slug: jvm-runtime-memory-areas
+    topic: memory-gc
+    title: Describe the JVM runtime memory areas and where common OutOfMemoryErrors originate.
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [jvm, memory, oom, heap]
+    quick: |
+      Each thread has a stack for frames and locals; shared state lives on the heap (objects) and metaspace (class
+      metadata), plus native memory, code cache and thread stacks. Java heap OOM comes from too many live objects or
+      leaks; Metaspace OOM from classloader leaks; direct buffer OOM from off-heap ByteBuffers; unable-to-create
+      native thread OOM from too many threads or stack sizes.
+    detailed: |
+      The heap is split into young generation (eden + survivor spaces) and old generation; minor GCs collect young
+      objects and promote survivors. Metaspace holds class metadata off-heap and grows by default, but can still
+      OOM if classes are never unloaded (often a classloader leak in app servers or dynamic proxies). Each Java
+      thread reserves stack space (default around 1MB, configurable with -Xss) holding frames and local variables;
+      StackOverflowError is recursion or deep frames, while native OOM arises when the OS cannot allocate more thread
+      stacks. Direct buffers, JIT code cache and GC structures live outside the heap, so container limits must cover
+      total RSS, not only -Xmx. Enabling HeapDumpOnOutOfMemoryError and GC logging is standard practice.
+    realWorld: |
+      A container with -Xmx512m in a 1GB limit was killed (exit 137) when thread count grew and metaspace plus direct
+      buffers pushed RSS over the limit. Capping the thread pool, setting MaxRAMPercentage and inspecting Native
+      Memory Tracking identified the gap.
+    practicalExample: |
+      Run with -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps and capture GC logs to distinguish heap leaks
+      from native or metaspace pressure.
+    codeExample: |
+      // StackOverflowError: unbounded recursion
+      long factorial(int n) { return n <= 1 ? 1 : n * factorial(n - 1); }
+      // OOM heap: retaining rows in a static list
+      static final List<byte[]> CACHE = new ArrayList<>();
+    commonMistakes: |
+      Setting -Xmx equal to the container limit; ignoring non-heap memory; treating OOM as always a heap leak; never
+      rotating heap dumps or GC logs.
+    interviewerExpectations: |
+      Map areas correctly, distinguish heap vs metaspace vs native OOM, and mention container memory accounting and
+      diagnostic flags.
+    followUps:
+      - prompt: "What is the difference between StackOverflowError and OutOfMemoryError: unable to create native thread?"
+        answer: StackOverflowError means one thread's stack ran out of frames, usually deep recursion. Native thread OOM means the OS/process cannot reserve another thread stack, often too many threads or RLIMIT_NPROC/container memory limits.
+    references:
+      - title: "HotSpot JVM memory management basics"
+        url: https://docs.oracle.com/en/java/javase/21/gctuning/introduction-garbage-collection-tuning.html
+
+  - slug: g1-vs-zgc
+    topic: memory-gc
+    subtopic: g1-zgc
+    title: "G1 vs ZGC: how do they work and how do you choose a garbage collector?"
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 17+ (ZGC generational in Java 21)"
+    tags: [jvm, gc, g1, zgc, latency]
+    quick: |
+      G1 is region-based, generational and concurrent, balancing throughput with a soft pause target (default 200ms).
+      ZGC uses colored pointers and load barriers to perform almost all work concurrently, targeting sub-millisecond
+      pauses even on large heaps, at some throughput and memory overhead cost. Choose based on latency SLAs versus
+      throughput and memory budget.
+    detailed: |
+      G1 divides the heap into equal regions, marks concurrently, and evacuates the regions with most garbage first
+      during short stop-the-world pauses. It is the default collector since Java 9 and works well for typical
+      services with heaps from a few hundred MB to tens of GB and pause goals around 50-200ms. ZGC performs
+      concurrent marking and relocation using colored pointers and read barriers; Java 21 added generational ZGC,
+      making younger-object collection more efficient. ZGC pauses are typically sub-millisecond and independent of heap
+      size, making it attractive for large heaps and strict p99 latency, but it can use more memory and slightly
+      reduce throughput. Other options are Parallel GC for batch throughput and Shenandoah for low pauses. Always
+      measure with realistic load; avoid setting tons of GC flags blindly, and watch allocation rate first.
+    realWorld: |
+      A pricing service with a 16GB heap had p99 spikes of 300ms under G1 despite tuning. Moving to generational ZGC
+      on Java 21 with the same heap reduced GC pauses below a few milliseconds, while a nightly batch job stayed on
+      Parallel GC for throughput.
+    practicalExample: |
+      Enable generational ZGC with -XX:+UseZGC -XX:+ZGenerational and validate with GC logs, allocation profiling and
+      latency percentiles before rolling out.
+    codeExample: |
+      // Container-aware sizing rather than fixed flags
+      // -XX:MaxRAMPercentage=70 -XX:+UseZGC -XX:+ZGenerational
+    commonMistakes: |
+      Tuning GC flags without measuring allocation rate; assuming ZGC fixes leaks; ignoring container limits;
+      choosing a collector based on benchmarks without reproducing workload characteristics.
+    interviewerExpectations: |
+      Explain G1 regions and evacuation, ZGC concurrent relocation and barriers, generational ZGC in Java 21, and a
+      clear decision framework around latency, throughput and memory.
+
+  - slug: classloading-parent-delegation
+    topic: classloading
+    title: Explain the classloader delegation model and common classloading leaks.
+    difficulty: MEDIUM
+    experienceLevel: SENIOR
+    questionType: CONCEPTUAL
+    javaVersion: "Java 17+"
+    tags: [jvm, classloading, metaspace]
+    quick: |
+      Class loaders are organized in a hierarchy: bootstrap loads core JDK classes, platform loads some JDK modules,
+      and the application classloader loads the classpath. By default a loader delegates to its parent first. Leaks
+      happen when a long-lived reference (thread, static, ThreadLocal, JDBC driver) holds a class loaded by a
+      disposable loader, preventing the whole loader and its classes from being unloaded.
+    detailed: |
+      A class is identified by its fully qualified name plus its defining classloader, so the same class name loaded
+      by two loaders is two distinct types. loadClass asks the parent first; findClass is called if the parent
+      cannot load it. Containers, plugin systems and application servers create child loaders per application and
+      unload them on redeploy. If a JDK thread, static cache, logging context, ThreadLocal or driver registered in a
+      parent loader holds an object or Class from the child loader, the child loader cannot be garbage collected,
+      leaking its classes into Metaspace. Fix by clearing ThreadLocals, shutting down executors and deregistering
+      drivers in lifecycle callbacks, and verifying with class histogram diagnostics.
+    realWorld: |
+      A plugin reload in a support tool repeatedly added new classloaders while old ones stayed reachable from a
+      ThreadLocal cache in a worker thread. Clearing the ThreadLocal on undeploy stopped Metaspace growth across
+      hot redeploys.
+    practicalExample: |
+      A custom URLClassLoader for plugins implements Closeable and clears all ThreadLocals and shuts down its executor
+      on close.
+    codeExample: |
+      // Leak: static map in a long-lived class holding plugin instances
+      static Map<String, Object> cache = new HashMap<>();
+      cache.put("plugin", pluginLoadedByChildLoader);
+      // Fix: clear references and shut down executors in plugin lifecycle shutdown
+    commonMistakes: |
+      Assuming class name equality means same class; storing plugin objects in static caches of parent loaders; not
+      shutting down threads created by a module; forgetting the API/implementation split in plugin design.
+    interviewerExpectations: |
+      Cover parent-first delegation, class identity, the role of the three built-in loaders, and concrete leak
+      scenarios with cleanup steps.
+
+  - slug: diagnose-high-cpu-production
+    topic: profiling-tuning
+    title: A production Java service pegged all CPUs after a deploy. Walk through your diagnosis.
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [troubleshooting, performance, profiling, jvm]
+    quick: |
+      Confirm scope from dashboards (CPU, GC, latency, error rate), check recent deploy and traffic changes, then
+      capture thread dumps and a JFR profile from one unhealthy instance before removing it from the load balancer.
+      Look for hot loops, runaway GC, lock contention, retry storms or regex/crypto CPU, mitigate, then fix the root
+      cause.
+    detailed: |
+      Start by checking whether CPU is in the JVM (top/pidstat, container metrics) and whether GC time is high; GC
+      logs distinguish allocation storms from application CPU. Take several jstack or jcmd Thread.print samples to
+      spot threads stuck in loops or regex, or run JFR for two minutes for allocation and CPU samples. Compare with
+      the previous version and inspect the new code path. Look for an infinite retry loop, unbounded parallel stream,
+      expensive logging, JSON serialization of huge graphs, or a synchronized block turning hot. If the service is
+      burning CPU due to retries, break the feedback loop with timeouts and circuit breakers. Drain the bad instance,
+      roll back if needed, preserve dumps/logs and write a postmortem with a regression test and alert.
+    realWorld: |
+      A release added an unbounded cache lookup using regex on a large input. JFR showed most CPU in
+      Pattern.matcher inside a hot method. Rolling back restored service, then the regex was replaced by a linear
+      parser and load-tested before redeploy.
+    practicalExample: |
+      jcmd <pid> Thread.print twice a few seconds apart, jcmd <pid> JFR.start duration=60s filename=hot.jfr, then
+      inspect with jfr summary / JDK Mission Control.
+    codeExample: |
+      // Runaway retry and logging example to avoid:
+      while (true) {
+          try { return client.call(); }
+          catch (IOException e) { log.warn("retrying {}", payload); } // spins CPU and logs noise
+      }
+    commonMistakes: |
+      Restarting without capturing evidence; debugging on the only instance; blaming the JVM before checking
+      container CPU throttling; ignoring GC logs and thread dumps; not comparing with the previous release.
+    interviewerExpectations: |
+      Show a structured incident approach: metrics, logs, thread dumps/JFR, mitigation (drain/rollback), root cause
+      evidence and preventive tests/alerts.
+
+  - slug: memory-leak-heap-dump-analysis
+    topic: profiling-tuning
+    title: How do you confirm and locate a memory leak using heap dumps and GC behavior?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: TROUBLESHOOTING
+    javaVersion: "Java 17+"
+    tags: [jvm, memory-leak, heap-dump, profiling]
+    quick: |
+      A leak shows as old-gen usage growing after full GCs and eventually OOM or container kills. Capture heap dumps
+      at intervals with -XX:+HeapDumpOnOutOfMemoryError or jcmd GC.heap_dump, compare dominators and retained sizes
+      in Eclipse MAT or JFR, and trace the GC roots holding the growing objects.
+    detailed: |
+      First separate leak from high cache warm-up or allocation spikes: look at heap after full GC, GC logs and
+      live-set trend. Enable heap dumps safely, preferably near OOM or on a drained instance to avoid long pauses.
+      Open two dumps in MAT, compare the histogram and dominator tree to find classes whose retained size grows.
+      Inspect paths to GC roots for references from static fields, ThreadLocals, caches without eviction, event
+      listeners, or classloaders. Common causes include unbounded maps, incorrect equals/hashCode preventing cache
+      eviction, unclosed resources, huge HTTP sessions and queues without capacity. Fix with bounded caches
+      (Caffeine), proper lifecycle cleanup, and add monitoring of heap and cache size. Verify with a load test and
+      repeated GCs that old-gen stabilizes.
+    realWorld: |
+      A notification service leaked because a metrics label included a raw userId, creating a new Micrometer series
+      per user. Heap dump comparison showed unbounded tag maps. Bounded labels and a cache for user-specific data
+      fixed the leak; cardinality lint was added in review.
+    practicalExample: |
+      Take dump A after warmup and dump B an hour later, compare in MAT, and look at paths to GC roots for the
+      largest growing dominator.
+    codeExample: |
+      // Leak-prone: unbounded per-user cache
+      ConcurrentHashMap<String, byte[]> cache = new ConcurrentHashMap<>();
+      cache.put(userId, payload); // never evicted
+      // Fix: Caffeine.newBuilder().maximumSize(10_000).expireAfterWrite(Duration.ofMinutes(10)).build();
+    commonMistakes: |
+      Calling every heap growth a leak; taking only one dump so trends are invisible; analyzing on a production
+      instance at peak without draining; ignoring off-heap/native and Metaspace growth.
+    interviewerExpectations: |
+      Distinguish leak from churn, describe dump capture safely, explain MAT retained size and GC root paths, list
+      common leak patterns and how to verify the fix.

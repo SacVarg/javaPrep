@@ -1,0 +1,239 @@
+subject: cicd-devops
+questions:
+  - slug: ci-pipeline-fast-feedback
+    topic: ci-pipelines
+    title: What stages and quality gates belong in a reliable CI pipeline for a Java/React repository?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "Java 21"
+    tags: [ci, cd, github-actions, testing]
+    quick: |
+      A good pipeline runs cheap, fast checks first: build/lint/format, unit tests, then integration tests with
+      real dependencies (Testcontainers/Postgres service), frontend typecheck/tests/build, and finally packaging
+      and container image build/scan. Cache dependencies safely, use isolated ephemeral environments, require
+      branch protection checks, and produce artifacts once with immutable versions.
+    detailed: |
+      Fast feedback matters: fail within minutes on compile/lint/unit failures before spending on integration
+      suites. Use dependency caching keyed by lockfiles/pom with fallback, but never cache build outputs that
+      could hide changes. Run unit tests and frontend tests in parallel where possible; integration tests use
+      service containers (PostgreSQL) and Testcontainers or a real DB service in CI; avoid H2 fidelity gaps.
+      Produce build artifacts/jars once and reuse them for deployment (no rebuilding per environment). Container
+      builds with BuildKit cache and image scanning (Trivy) and SBOM generation. Secure secrets via CI secret
+      store/OIDC to cloud, never echoed in logs; pin action versions by SHA for supply chain safety. Add branch
+      protection requiring checks on main, conventional commit/PR review, and automated dependency updates. Keep
+      pipeline definition versioned and reusable (workflows, matrix). Measure flakiness and duration, quarantine
+      flaky tests responsibly, and ensure logs/artifacts are accessible for debugging failures.
+    realWorld: |
+      A repo's pipeline took 20 minutes because integration tests ran before unit tests and every job re-ran
+      Maven downloads. Splitting jobs, caching ~/.m2 keyed by pom, running a PostgreSQL service for integration
+      tests and building the frontend in parallel cut PR feedback to under 6 minutes and reduced merge queue wait.
+    practicalExample: |
+      Jobs: backend (mvn verify with Postgres service), frontend (npm ci, lint, test, build), docker (build/push
+      on main only, scan). Branch protection requires backend and frontend on PR.
+    codeExample: |
+      jobs:
+        backend:
+          runs-on: ubuntu-latest
+          services:
+            postgres:
+              image: postgres:17
+              env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: academy_test }
+              ports: ["5432:5432"]
+          steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-java@v4
+              with: { distribution: temurin, java-version: "21", cache: maven }
+            - run: mvn -B verify
+    commonMistakes: |
+      No dependency caching or caching too broadly; running slow e2e tests on every typo commit without fast
+      unit gate; relying on local dev DB config; secrets in logs; unpinned actions; rebuilding artifacts per
+      environment; ignoring flaky tests.
+    interviewerExpectations: |
+      Order stages by speed/confidence, explain caching, real DB integration tests, artifact reuse, secrets/OIDC,
+      branch protection and flaky test management.
+
+  - slug: blue-green-canary-feature-flags
+    topic: deployment-strategies
+    title: Compare rolling, blue-green and canary deployments, and where do feature flags and backward-compatible migrations fit?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21"
+    tags: [cd, deployment, canary, blue-green, feature-flags]
+    quick: |
+      Rolling replaces instances gradually with minimal extra infrastructure but mixed versions during rollout.
+      Blue-green runs two full environments and switches traffic atomically, enabling instant rollback at double
+      capacity cost. Canary sends a small percentage of traffic to the new version and expands based on metrics.
+      Feature flags decouple deploy from release; backward-compatible DB migrations (expand/contract) keep mixed
+      versions safe in all strategies.
+    detailed: |
+      Rolling updates are default in Kubernetes, simple and resource efficient; pair with readiness probes,
+      maxUnavailable 0 and drain. Blue-green gives fast rollback and clean cutover but needs double infra and careful
+      session/DB compatibility. Canary needs traffic splitting (ingress/service mesh/service fabric) and automated
+      analysis of error rate/latency/business KPIs before promoting; good for high-risk changes. Feature flags let
+      dark-launch code, run A/B tests and kill features without redeploying; but flags add branching complexity and
+      must be cleaned up. Databases are the hard part: use expand/contract migrations—add nullable columns/new
+      tables, dual-write/backfill, switch reads, then remove old paths in later release—never make a single
+      destructive schema change that old pods can't handle. Ensure sessions are stateless or use compatible
+      token/session formats during mixed versions.
+    realWorld: |
+      A checkout change shipped via canary to 5% of traffic with automated rollback on 5xx/latency regression.
+      Database changes followed expand/contract over three releases; a risky pricing feature was gated behind a
+      flag and enabled per tenant after support confirmed behavior.
+    practicalExample: |
+      Migration 1: add nullable column and index concurrently. Release 1 writes both old/new. Backfill in batches.
+      Release 2 reads new. Release 3 stops old writes and drops old column after metrics show stable.
+    codeExample: |
+      // Feature flag guarding new behavior, default off
+      if (featureFlags.isEnabled("new-pricing", userId)) {
+          return newPricing.calculate(cart);
+      }
+      return legacyPricing.calculate(cart);
+    commonMistakes: |
+      Destructive migrations in the same release as code that stops using old schema; blue-green sharing a DB
+      with incompatible session formats; canary without automated metric analysis; leaving feature flags forever;
+      no rollback plan for data written by new version.
+    interviewerExpectations: |
+      Compare trade-offs of all three, explain mixed-version compatibility, expand/contract migrations, feature
+      flags and canary automation with rollback criteria.
+
+  - slug: terraform-state-modules-plan
+    topic: infrastructure-as-code
+    title: How do you structure Terraform for multiple environments and avoid state and drift pitfalls?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "N/A"
+    tags: [terraform, iac, devops, cloud]
+    quick: |
+      Use modules for reusable infrastructure, separate root configurations per environment/account, and remote
+      encrypted state with locking (S3+DynamoDB or Terraform Cloud) per environment. Never commit state or
+      secrets. Always review terraform plan, pin provider/module versions, and use workspaces or separate state
+      only deliberately. Detect drift with scheduled plans and reconcile deliberately.
+    detailed: |
+      Structure: modules/ (network, service, database) with inputs/outputs; envs/dev, envs/staging, envs/prod each
+      with its own backend and variable files, sharing modules with environment-specific sizing. Remote state
+      avoids local file loss and allows collaboration; locking prevents concurrent applies. State contains
+      sensitive resource attributes, so restrict access and encryption. Use data sources for existing shared
+      resources, and remote state outputs carefully (prefer explicit interfaces). Pin terraform and provider
+      versions; upgrade deliberately with plan reviews. CI should run fmt/validate/tflint and plan on PR, apply
+      only on main with approvals/OIDC role, no long-lived cloud keys. Drift happens when people change console
+      resources manually; scheduled plan/apply detection plus access controls and policy-as-code (OPA/Sentinel)
+      reduces it. Avoid giant state files; split by blast radius/lifecycle (network, data, app) so changes don't
+      risk everything, but avoid excessive cross-state dependencies.
+    realWorld: |
+      A team stored state locally and lost track after a laptop failure; migrating to S3+DynamoDB locking and
+      separating network/data/app states made plans readable and rollbacks safer. Manual console changes to
+      security groups showed up in a weekly drift plan and were reverted via code.
+    practicalExample: |
+      CI job: terraform init -backend-config=...; terraform validate; terraform plan -out=tfplan on PR; on main
+      after approval apply tfplan with OIDC role; state in versioned encrypted bucket with locking.
+    codeExample: |
+      terraform {
+        backend "s3" {
+          bucket         = "academy-tfstate-prod"
+          key            = "prod/app/terraform.tfstate"
+          region         = "eu-west-1"
+          dynamodb_table = "academy-tf-locks"
+          encrypt        = true
+        }
+      }
+    commonMistakes: |
+      Local state or state committed to git; one giant state for all environments; manual console changes
+      ignored; unpinned providers/modules causing surprise upgrades; using admin cloud credentials in CI;
+      cross-state references turning into tight coupling; secrets in tfvars.
+    interviewerExpectations: |
+      Explain module/root structure, remote state/locking/encryption, environment isolation, CI plan/apply with
+      OIDC, version pinning and drift detection.
+
+  - slug: slo-error-budget-alerting
+    topic: monitoring-sre
+    title: How do you define SLIs, SLOs and error budgets, and what should alerting look like for a backend service?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [sre, slo, monitoring, alerting, devops]
+    quick: |
+      SLIs are measured service quality indicators (availability, latency, error rate, throughput); SLOs are
+      targets over a window (e.g., 99.9% of requests < 300ms over 30 days). Error budget is 100% minus SLO. Alert
+      on user-visible SLO burn rate (multi-window, multi-burn-rate) rather than every CPU spike; page for fast
+      burn and ticket for slow burn, with runbooks and dashboards.
+    detailed: |
+      Choose SLIs that reflect user experience: successful HTTP responses for availability (excluding client
+      errors like 400), request latency percentiles, freshness for async pipelines. Define SLO expectations with
+      product owners; 100% is expensive and unrealistic. Error budgets balance reliability and release speed; if
+      budget is exhausted, prioritize reliability fixes and freeze risky launches. Burn-rate alerts: a 1h window
+      at 14.4x burn means ~2% of monthly budget consumed in an hour—page; slower burns (6h/3d) create tickets.
+      Avoid alert fatigue: symptoms over causes, dedupe, actionable runbooks, ownership. Use RED metrics for
+      services (Rate, Errors, Duration) and USE for resources; structured logs/traces correlated by trace ID;
+      synthetic checks for critical paths. Postmortems blamelessly capture timeline, impact, root cause, and
+      action items with owners. Track alert precision and mean time to recovery.
+    realWorld: |
+      A checkout service SLO: 99.9% availability and 95% of requests under 400ms measured at the load balancer.
+      Multi-window burn alerts paged on rapid errors; during a dependency outage, the error budget burn triggered
+      a rollback before dashboards showed CPU issues. After the incident they revisited noisy CPU alerts.
+    practicalExample: |
+      Prometheus recording rules for 5m and 1h error ratios; alerts: 5m burn >14.4 and 1h burn >14.4 page;
+      6h burn >6 ticket; dashboards show SLI, SLO, remaining budget and top failing endpoints by route.
+    codeExample: |
+      // Recording rule example (PromQL)
+      # sli_error_ratio:sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+      #               / sum(rate(http_server_requests_seconds_count[5m]))
+      ALERT HighErrorBurnRate
+        IF sli_error_ratio > (14.4 * 0.001)
+        FOR 5m
+        LABELS { severity="page" }
+    commonMistakes: |
+      Alerting on raw CPU for every threshold; SLOs nobody agreed on; including 4xx client errors as availability
+      failures; measuring averages instead of percentiles; no runbooks/ownership; missing alerts for silent
+      failures like queue lag.
+    interviewerExpectations: |
+      Define SLI/SLO/error budget precisely, explain burn-rate alerting and symptom-based paging, discuss
+      dashboards/tracing/logs and postmortem culture.
+
+  - slug: zero-downtime-db-migrations-pipeline
+    topic: deployment-strategies
+    title: How do you run database migrations safely in a CI/CD pipeline with zero downtime?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21 + Flyway"
+    tags: [cd, flyway, postgresql, zero-downtime]
+    quick: |
+      Version migrations in git, run them as part of deployment before new code (or at startup), and keep them
+      backward compatible with the previous app version. Use expand/contract: additive changes first, backfill in
+      batches, switch reads/writes across releases, drop old schema later. Avoid long locks: create indexes
+      concurrently, set lock/statement timeouts, and never run destructive DDL while old pods run.
+    detailed: |
+      Flyway/Liquibase track applied versions with checksums; never modify applied migrations—write a new one.
+      With multiple pods, either run migrations in a dedicated job/init step with a lock, and ensure idempotent
+      startup checks; avoid every pod racing. PostgreSQL DDL notes: ADD COLUMN nullable is fast; adding NOT NULL
+      with default may rewrite in older versions—validate via CHECK ... NOT VALID then VALIDATE; CREATE INDEX
+      CONCURRENTLY cannot run inside a transaction and needs careful migration configuration; ALTER TYPE can lock;
+      renames/removals break old code. For data backfills, process in batches with throttling and idempotent
+      predicates, monitor replication lag and locks. Test migrations against a production-like snapshot and
+      time them; have a rollback plan (often roll forward since data may be written under new schema). Align with
+      blue-green/canary deployment so failures don't corrupt data; keep backups/PITR.
+    realWorld: |
+      Adding a NOT NULL index-backed column to a 200M-row table froze the app briefly. They split into: add
+      nullable column, backfill in batches, add CHECK NOT VALID, validate, create index concurrently, switch
+      reads, then drop old column two releases later. Migrations ran as a pre-deploy job with statement timeout.
+    practicalExample: |
+      Flyway migration file V5__add_email_verified.sql adds nullable column; app writes both; batch backfill; V6
+      adds constraint valid after cleanup; V7 drops legacy column in a later release after old pods are gone.
+    codeExample: |
+      -- V5: additive and fast
+      ALTER TABLE users ADD COLUMN email_verified BOOLEAN;
+      -- V6: index without blocking writes (non-transactional Flyway migration)
+      CREATE INDEX CONCURRENTLY idx_users_email_verified ON users(email_verified);
+      -- V7: destructive cleanup after all pods use new schema
+      ALTER TABLE users DROP COLUMN legacy_flag;
+    commonMistakes: |
+      Editing applied Flyway migrations (checksum failure); running destructive DDL during rolling deploy;
+      CREATE INDEX without CONCURRENTLY on large tables; unbounded backfill transactions; long ACCESS EXCLUSIVE
+      locks without timeouts; no rollback/recovery plan or backup verification.
+    interviewerExpectations: |
+      Explain expand/contract phases, Flyway rules and multi-pod execution, PostgreSQL lock/concurrent index
+      specifics, batched backfills, production-like testing and rollback planning.

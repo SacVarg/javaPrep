@@ -1,0 +1,105 @@
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+  forward-headers-strategy: framework
+  error:
+    include-stacktrace: never
+    include-message: never
+
+spring:
+  application:
+    name: backend-interview-academy
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  datasource:
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:8}
+      minimum-idle: 2
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1200000
+      keepalive-time: 300000
+      pool-name: academy-pool
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+  mvc:
+    problemdetails:
+      enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    db:
+      enabled: true
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
+app:
+  jwt:
+    secret: ${APP_JWT_SECRET:}
+    expiration-minutes: ${APP_JWT_EXPIRATION_MINUTES:1440}
+    issuer: backend-interview-academy
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:4173}
+  registration:
+    enabled: ${APP_REGISTRATION_ENABLED:true}
+  admin-email: ${APP_ADMIN_EMAIL:}
+  seed:
+    enabled: ${APP_SEED_ENABLED:true}
+    only: ${APP_SEED_ONLY:false}
+  demo-user:
+    email: ${APP_SEED_DEMO_USER_EMAIL:}
+    password: ${APP_SEED_DEMO_USER_PASSWORD:}
+    display-name: ${APP_SEED_DEMO_USER_NAME:Demo Engineer}
+  bootstrap-admin:
+    email: ${APP_BOOTSTRAP_ADMIN_EMAIL:}
+    password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+    display-name: ${APP_BOOTSTRAP_ADMIN_NAME:Academy Admin}
+  rate-limit:
+    auth-per-minute: ${APP_AUTH_RATE_LIMIT_PER_MINUTE:30}
+  ai:
+    api-key: ${AI_API_KEY:}
+    base-url: ${AI_BASE_URL:https://api.openai.com/v1}
+    model: ${AI_MODEL:gpt-4o-mini}
+    api-key-env-var: ${AI_API_KEY_ENV_VAR:AI_API_KEY}
+    enabled: ${AI_ENABLED:true}
+    max-output-tokens: ${AI_MAX_OUTPUT_TOKENS:700}
+    temperature: ${AI_TEMPERATURE:0.2}
+    daily-request-limit: ${AI_DAILY_REQUEST_LIMIT:40}
+    timeout-seconds: ${AI_TIMEOUT_SECONDS:45}
+  ingestion:
+    connect-timeout-seconds: 5
+    request-timeout-seconds: 8
+    max-bytes: 524288
+    max-redirects: 3
+    max-summary-chars: 700

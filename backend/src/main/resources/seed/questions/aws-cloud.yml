@@ -1,0 +1,227 @@
+subject: aws-cloud
+questions:
+  - slug: aws-vpc-alb-basics
+    topic: core-services
+    title: How do VPC, subnets, security groups and an Application Load Balancer fit together for a Java service?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [aws, vpc, alb, networking]
+    quick: |
+      A VPC is an isolated network with public subnets for load balancers/NAT and private subnets for app instances
+      and databases. An ALB sits in public subnets, terminates TLS, health-checks targets and forwards traffic to
+      targets in private subnets registered via target groups. Security groups are stateful instance-level
+      firewalls: ALB allows 443 from internet, app allows app port only from ALB's security group, DB allows its
+      port only from app security group.
+    detailed: |
+      Span at least two Availability Zones for high availability. Public subnets route 0.0.0.0/0 to an Internet
+      Gateway; private subnets route outbound to NAT Gateway for dependency updates, while databases usually have
+      no internet route. An ALB spans public subnets, listeners handle HTTP/HTTPS and rules route by host/path to
+      target groups, which health check paths and drain deregistering targets (configure deregistration delay to
+      match graceful shutdown). Instances or ECS tasks in private subnets register to target groups; their
+      security group only accepts traffic from the ALB SG. Route 53 alias records point the domain to the ALB.
+      Use ACM for certificates. VPC endpoints for S3/ECR/CloudWatch avoid NAT costs and exposure. Avoid public IPs
+      on app servers; use bastion/SSM Session Manager for access and VPC flow logs for visibility.
+    realWorld: |
+      A Spring Boot service ran in private subnets behind an ALB with ASG across two AZs. Public traffic hit ALB
+      only; outbound calls went via NAT. During deploys, rolling instances took 10s to drain, so ALB
+      deregistration delay was set to 30s and the app used graceful shutdown, eliminating 502s.
+    practicalExample: |
+      Three security groups chained: sg-alb (443 from 0.0.0.0/0), sg-app (8080 from sg-alb), sg-db (5432 from
+      sg-app). App targets private subnets; ALB in public subnets with ACM cert.
+    codeExample: |
+      # Simplified security group rules
+      sg-alb: ingress 443 from 0.0.0.0/0; egress all
+      sg-app: ingress 8080 from sg-alb; egress 5432 to sg-db, 443 to NAT/endpoints
+      sg-db:  ingress 5432 from sg-app; no public route
+    commonMistakes: |
+      Putting databases in public subnets; allowing 0.0.0.0/0 on app or DB security groups; single AZ for HA;
+      health check on / that hits dependencies (causing cascading restarts); forgetting deregistration delay vs
+      graceful shutdown.
+    interviewerExpectations: |
+      Draw request flow, distinguish public/private subnets and SG referencing, explain HA across AZs, TLS and
+      health checks, and security best practices.
+
+  - slug: rds-vs-dynamodb-tradeoffs
+    topic: storage-databases
+    title: When would you choose RDS/Aurora PostgreSQL vs DynamoDB for a new backend service?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "N/A"
+    tags: [aws, rds, aurora, dynamodb, databases]
+    quick: |
+      Choose RDS/Aurora PostgreSQL for relational data, transactions, joins, constraints and ad-hoc queries; it's
+      the default for most OLTP backends. DynamoDB suits known access patterns at massive scale with single-digit
+      ms latency, flexible schema and serverless operations, but requires designing around partition keys and has
+      limited query/transaction flexibility and higher modeling effort.
+    detailed: |
+      RDS/Aurora gives familiar PostgreSQL, ACID transactions, rich SQL, foreign keys, indexes and mature
+      tooling. Scaling is mostly vertical plus read replicas; Aurora separates compute and storage and scales reads;
+      serverless v2 scales capacity with load. Costs are per instance-hour and I/O/storage. DynamoDB is managed
+      key-value/document storage with partition keys and sort keys, GSIs for alternate access patterns, on-demand
+      or provisioned capacity and streams for events; it scales horizontally and has no connection pooling pain,
+      fitting serverless and very high throughput. Downsides: every query pattern must be modeled upfront, joins
+      are client-side, transactions are limited in item count/size, hot partitions throttle, and ad-hoc analytics
+      are poor. Choose DynamoDB when access patterns are simple and scale/latency predictable; choose PostgreSQL
+      unless you have a compelling reason. Polyglot is possible but increases operational complexity.
+    realWorld: |
+      A product catalog read-heavy at massive scale used DynamoDB keyed by productId with GSIs for category; the
+      ordering and finance services stayed on Aurora PostgreSQL for transactional integrity and reporting. Putting
+      orders in DynamoDB initially caused painful migration because of evolving query patterns.
+    practicalExample: |
+      Orders/billing -> PostgreSQL with transactions and foreign keys. High-volume session or activity feed with
+      known key lookups and TTL -> DynamoDB with streams to S3 for analytics.
+    codeExample: |
+      -- PostgreSQL for a query that needs joins and constraints
+      CREATE TABLE orders (
+          id BIGSERIAL PRIMARY KEY,
+          customer_id BIGINT NOT NULL REFERENCES customers(id),
+          status VARCHAR(20) NOT NULL,
+          total NUMERIC(12,2) NOT NULL
+      );
+      -- DynamoDB for key-based lookups: PK=PRODUCT#123, SK=META / REVIEW#timestamp
+    commonMistakes: |
+      Choosing DynamoDB for inherently relational/transactional data; poor partition key causing hot partitions;
+      ignoring DynamoDB item size and scan costs; treating RDS as infinitely scalable without pool/read planning;
+      not modeling GSIs for query patterns.
+    interviewerExpectations: |
+      Compare data model, transactions, scaling, query flexibility and operations; map access patterns to each
+      and justify a choice with trade-offs.
+
+  - slug: sqs-sns-eventbridge-differences
+    topic: messaging-serverless
+    title: "SQS vs SNS vs EventBridge: how do you choose for asynchronous communication on AWS?"
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "N/A"
+    tags: [aws, sqs, sns, eventbridge, messaging]
+    quick: |
+      SQS is a durable queue for point-to-point work distribution with competing consumers, retries and DLQs. SNS
+      is pub/sub fan-out (one message to many subscribers, optionally filtered). EventBridge is an event bus with
+      rich routing rules, schemas, third-party integrations and archival/replay. Common pattern: SNS/EventBridge
+      fan-out to SQS queues consumed by services; never SNS directly to consumers without buffering.
+    detailed: |
+      SQS offers standard queues (at-least-once, high throughput) and FIFO queues (ordering per message group,
+      dedupe with content-based or explicit IDs, lower throughput). Visibility timeout hides a message while a
+      consumer processes it; delete after success, use redrive policy with DLQ after maxReceiveCount. SNS pushes to
+      HTTP/Lambda/SQS endpoints and supports filter policies so subscribers receive only relevant events. EventBridge
+      adds event buses, pattern matching on JSON, partner/SaaS sources, schema registry and archive/replay; good
+      for decoupled domain events and AWS service events. For workflow orchestration with long waits use Step
+      Functions. Design idempotent consumers because SQS standard and SNS deliver at least once. Keep payloads
+      small and store large payloads in S3 with claim-check. IAM and encryption (KMS) per topic/queue matter.
+    realWorld: |
+      Order events were published to EventBridge; rules routed to SQS queues for fulfillment, email and analytics.
+      Each consumer had its own DLQ and visibility timeout tuned to its processing; large invoices were stored in S3
+      with a reference in the event.
+    practicalExample: |
+      OrderPlaced event -> EventBridge rule routed by detail-type/tenant to SQS queues; consumer processes with
+      idempotency key and DLQ after 5 receives; alarms on DLQ depth.
+    codeExample: |
+      // Spring Cloud AWS SQS listener (conceptually)
+      @SqsListener(value = "order-placed-queue", deletionPolicy = SqsMessageDeletionPolicy.ON_SUCCESS)
+      public void onOrder(OrderPlaced event) {
+          fulfillmentService.processIdempotently(event);
+      }
+    commonMistakes: |
+      Using SNS directly for HTTP consumers without queue buffering/retries; forgetting DLQ/redrive; visibility
+      timeout shorter than processing causing duplicate delivery; assuming FIFO across different message groups is
+      ordered; no idempotency; huge message payloads.
+    interviewerExpectations: |
+      Contrast queue vs pub/sub vs event bus, explain standard/FIFO, visibility timeout, DLQ, filters and
+      idempotency, and propose a fan-out-to-queues pattern.
+
+  - slug: lambda-vs-ecs-fargate-java
+    topic: core-services
+    title: How do you choose between Lambda, ECS Fargate and EC2 for running Java services, considering cold starts and cost?
+    difficulty: HARD
+    experienceLevel: SENIOR
+    questionType: ARCHITECTURE
+    javaVersion: "Java 21 + SnapStart"
+    tags: [aws, lambda, ecs, fargate, ec2]
+    quick: |
+      Lambda is event-driven, scales per request to zero and fits sporadic/queue-driven workloads, but has cold
+      starts, execution time limits and less control. ECS Fargate runs containers without managing hosts and suits
+      long-running services with steady traffic and predictable latency; EC2 gives maximum control and often lowest
+      steady-state cost with more ops work. Java cold starts can be reduced with SnapStart, smaller bundles and
+      warmed/provisioned concurrency.
+    detailed: |
+      Lambda charges per request/duration with generous free tier; cold starts for JVM can be hundreds of ms to a
+      few seconds depending on framework; Spring Boot adds startup cost, so lightweight frameworks, GraalVM native
+      or Lambda SnapStart help. Lambda fits SQS/S3/EventBridge processors, scheduled jobs and low-traffic APIs.
+      API Gateway/ALB limits and streaming/WebSocket needs also matter. ECS Fargate schedules containers, integrates
+      with ALB and service discovery, supports autoscaling; per-task pricing can be higher than EC2 for 24/7
+      steady load, while EC2 with reserved/savings plans is cheaper at scale and allows spot for batch. Pick
+      Fargate for containerized Spring Boot APIs with moderate/variable traffic and small ops team; EC2/ASG when
+      optimizing cost at high baseline or needing daemons/custom networking. Serverless Java should be measured with
+      load tests, not assumptions.
+    realWorld: |
+      An event processor consuming SQS bursts moved from Fargate to Lambda with SnapStart and smaller payloads,
+      cutting idle cost and handling spikes. The public API stayed on Fargate behind ALB because p99 latency and
+      WebSocket connections didn't fit Lambda well.
+    practicalExample: |
+      Use Lambda for queue/event handlers and cron; Fargate for always-on APIs; EC2 or EKS for large sustained
+      workloads or stateful daemons, with cost comparison over 30 days.
+    codeExample: |
+      // AWS Lambda Java handler (plain Java)
+      public class OrderHandler implements RequestHandler<SQSEvent, Void> {
+          public Void handleRequest(SQSEvent event, Context ctx) {
+              event.getRecords().forEach(r -> service.process(r.getBody()));
+              return null;
+          }
+      }
+    commonMistakes: |
+      Putting a heavy Spring Boot app on Lambda without measuring cold starts; using Lambda for long-running WebSocket
+      or >15-minute tasks; ignoring concurrency limits and downstream throttling; comparing on-demand Fargate cost
+      with no savings plans at steady scale; forgetting RDS connection limits with Lambda concurrency.
+    interviewerExpectations: |
+      Compare triggers, scaling, limits, cold start mitigations, pricing model and operational overhead, and give a
+      reasoned recommendation per workload with connections/downstream limits considered.
+
+  - slug: iam-least-privilege-secrets-cost
+    topic: security-cost
+    title: How do you implement least-privilege IAM and manage application secrets on AWS?
+    difficulty: MEDIUM
+    experienceLevel: MID
+    questionType: CONCEPTUAL
+    javaVersion: "N/A"
+    tags: [aws, iam, secrets-manager, security]
+    quick: |
+      Grant the minimum actions and resources: separate roles per workload (task role, Lambda role), no long-lived
+      access keys, scope policies to specific buckets/queues/tables and use conditions where relevant. Store secrets
+      in AWS Secrets Manager or SSM Parameter Store (SecureString) with KMS encryption, fetch at startup via the SDK
+      or inject from the platform, rotate regularly, and never commit secrets or bake them into images.
+    detailed: |
+      IAM roles assumed by ECS tasks, EC2 instance profiles or Lambda execution roles issue short-lived
+      credentials automatically; prefer these over IAM users with access keys. Start from narrow permissions:
+      specific S3 prefixes, SQS queue ARNs, DynamoDB table ARNs, no wildcard "*" unless truly required. Use separate
+      roles for execution (pull image/logs) and task (app permissions). For cross-account access use role
+      assumption with external IDs/trust policies. Guard with IAM Access Analyzer, CloudTrail and periodic reviews.
+      Secrets Manager supports automatic rotation for RDS credentials and fine-grained KMS; cache secrets in memory
+      and refresh on rotation rather than calling per request. ECS secrets can inject environment variables from
+      Secrets Manager/SSM at task launch. Avoid printing config on startup; keep audit logs of access. Use
+      Organizations SCPs and permission boundaries for guardrails, and monitor cost with Budgets/tags.
+    realWorld: |
+      An app had S3FullAccess on its task role and secrets hardcoded in env files. They scoped the role to one
+      bucket prefix, moved DB/JWT secrets into Secrets Manager with task-definition secret references, and rotated
+      them; CloudTrail access analysis confirmed unused permissions were removed.
+    practicalExample: |
+      Task role policy grants s3:GetObject/PutObject on arn:aws:s3:::academy-uploads/* only, sqs:ReceiveMessage/
+      DeleteMessage on the one queue; secrets referenced in task definition or fetched via SDK with caching.
+    codeExample: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [{
+          "Effect": "Allow",
+          "Action": ["s3:GetObject", "s3:PutObject"],
+          "Resource": "arn:aws:s3:::academy-uploads/*"
+        }]
+      }
+    commonMistakes: |
+      Wildcard admin policies on app roles; long-lived access keys in config/env; secrets in git or container
+      images; one shared role across services; no rotation; logging secrets; overly broad KMS keys.
+    interviewerExpectations: |
+      Explain roles vs users, scoped resource ARNs, secret storage/rotation/caching, KMS, CloudTrail and auditing,
+      and how ECS/Lambda obtain credentials without static keys.
