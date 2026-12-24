@@ -112,5 +112,6 @@ npx wrangler pages deploy dist --project-name backend-interview-academy
 
 - **backend:** Java 21 + Postgres 17 service, `mvn -B verify` (unit, integration and Testcontainers IT since GitHub runners have Docker), uploads surefire reports.
 - **frontend:** Node 22, `npm ci`, `npm test`, `npm run build`.
+- **containers:** builds `backend/Dockerfile` and `frontend/Dockerfile` images to verify container packaging on every push.
 
-Deployment is provider-driven: Render auto-deploys from `main` for its services, and Cloudflare Pages auto-deploys on git pushes once connected. No deploy tokens are stored in the repository.
+Deployment is provider-driven: Render auto-deploys from `main` for its services, and Cloudflare Pages auto-deploys on git pushes once connected. No deploy tokens are stored in the repository. For a step-by-step Cloudflare + Render + Neon walkthrough and the limitation remediation roadmap, see `docs/COMPLETION_GUIDE.md`.

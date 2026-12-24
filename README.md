@@ -89,3 +89,4 @@ scripts/    Smoke test and local verification helpers
 - [Deployment](docs/DEPLOYMENT.md)
 - [Content guidelines](docs/CONTENT_GUIDELINES.md)
 - [Project progress](docs/PROJECT_PROGRESS.md)
+- [Completion guide](docs/COMPLETION_GUIDE.md) — Cloudflare Pages / Render / Neon deployment and limitation remediation roadmap

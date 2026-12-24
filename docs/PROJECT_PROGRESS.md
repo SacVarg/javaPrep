@@ -38,6 +38,7 @@ The application is implemented as a working full-stack project:
 | `docs/DEPLOYMENT.md` | Free-tier deployment instructions, production env, hardening and CI/CD |
 | `docs/CONTENT_GUIDELINES.md` | Seed schema, quality bar and honest content-volume note |
 | `docs/PROJECT_PROGRESS.md` | This verification and remaining-work report |
+| `docs/COMPLETION_GUIDE.md` | Step-by-step Cloudflare Pages + Render + Neon deployment and limitation remediation roadmap |
 
 ### Backend (`backend/src/main/java/com/academy/`)
 
@@ -115,7 +116,8 @@ Observed result:
   - Backend surefire: 66 tests, 0 failures, 0 errors, 0 skipped.
   - Backend failsafe: `PostgresTestcontainersIT` **1 test run, 0 failures, 0 skipped** — started `postgres:17-alpine`, applied Flyway, seeded content and served authenticated curriculum requests.
   - Frontend: `npm ci`, 11 tests passed, production build succeeded.
-- CI logs only show non-failing deprecation annotations for Node 20-based GitHub Actions (checkout/setup-node/setup-java/upload-artifact).
+- CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v7`, `setup-node@v7`, `upload-artifact@v7`) and a `containers` job now builds both Docker images.
+- See `docs/COMPLETION_GUIDE.md` for the Cloudflare Pages + Render + Neon deployment walkthrough and a prioritized plan to close the remaining limitations.
 - `BUILD SUCCESS`.
 
 ### Frontend tests and build
@@ -143,7 +145,7 @@ Observed result:
 
 | Item | Why | What exists instead |
 | --- | --- | --- |
-| Docker image builds and `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI workflow currently runs tests only and does not build images |
+| Docker image builds and `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI `containers` job builds both images. Local `docker compose up` is still unexecuted |
 | Local Testcontainers execution | No Docker socket locally; the test was skipped there | `PostgresTestcontainersIT` ran and passed in GitHub Actions CI (see above) after upgrading Testcontainers to 1.21.4 |
 | Cloud deployment to Render / Cloudflare Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml`, `wrangler.toml`, `_redirects`, `_headers`, `docs/DEPLOYMENT.md` step-by-step instructions |
 | Live AI provider call (chat / AI mock evaluation) | No `AI_API_KEY` configured | Provider abstraction, status/config/chat endpoints, quota tracking, strict response validation and graceful 409/429 behavior verified; rule-based evaluator tested |
