@@ -169,4 +169,39 @@ class InterviewQaExtractorTest {
         assertTrue(extractor.extract(html, "text/html", uri).isEmpty());
         assertTrue(extractor.extract("", "text/html", uri).isEmpty());
     }
+
+    @Test
+    void extractsMediumStyleHeadingQuestionsWithSectionHeadingsListsAndCode() {
+        String html = """
+                <html><body><article>
+                <h1>Top Java Interview Questions</h1>
+                <h2>Section 1: Core Java Basics</h2>
+                <h2>Q1. What is the difference between JDK, JRE, and JVM?</h2>
+                <p>JVM runs Java bytecode. JRE includes the JVM and class libraries. JDK includes the JRE and developer tools.</p>
+                <ul><li>JRE for end users</li><li>JDK for developers</li></ul>
+                <pre><span>String a = new String("hello");<br>String b = new String("hello");</span></pre>
+                <h2>Q2. What are the eight primitive data types?</h2>
+                <p>Java has byte, short, int, long, float, double, char and boolean.</p>
+                <blockquote><p>Use wrapper classes when working with generics.</p></blockquote>
+                <p><strong>does NOT execute when:</strong> this bold sentence fragment must not become a question.</p>
+                </article></body></html>
+                """;
+        List<InterviewQaExtractor.ExtractedQa> qa = extractor.extract(html, "text/html; charset=utf-8", uri);
+        assertEquals(2, qa.size(), qa.toString());
+        assertTrue(qa.stream().noneMatch(q -> q.question().contains("Section 1")), qa.toString());
+        InterviewQaExtractor.ExtractedQa first = qa.stream()
+                .filter(q -> q.question().contains("JDK, JRE, and JVM")).findFirst().orElseThrow();
+        assertEquals("What is the difference between JDK, JRE, and JVM?", first.question());
+        assertTrue(first.answer().contains("- JRE for end users"), first.answer());
+        assertTrue(first.answer().contains("- JDK for developers"), first.answer());
+        assertTrue(first.answer().contains("```"), first.answer());
+        assertTrue(first.answer().contains("String a = new String"), first.answer());
+        assertTrue(first.codeExample() != null && first.codeExample().contains("String b = new String"),
+                "Medium-style <br> line breaks in <pre> must be preserved: " + first.codeExample());
+        assertTrue(first.codeExample().contains("\n"), "code lines must remain separated");
+        InterviewQaExtractor.ExtractedQa second = qa.stream()
+                .filter(q -> q.question().contains("primitive data types")).findFirst().orElseThrow();
+        assertEquals("What are the eight primitive data types?", second.question());
+        assertTrue(second.answer().contains("wrapper classes"), second.answer());
+    }
 }

@@ -52,7 +52,7 @@ See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/
 ## Tests
 
 ```bash
-# Backend: 89 unit/integration tests + 1 Testcontainers IT (auto-skips without Docker)
+# Backend: 92 unit/integration tests + 1 Testcontainers IT (auto-skips without Docker)
 cd backend && mvn verify
 
 # Frontend: 12 Vitest/RTL tests + production build

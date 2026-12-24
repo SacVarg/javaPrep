@@ -88,7 +88,7 @@ public class AppProperties {
     public static class Ingestion {
         private int connectTimeoutSeconds = 5;
         private int requestTimeoutSeconds = 8;
-        private int maxBytes = 524288;
+        private int maxBytes = 2_000_000;
         private int maxRedirects = 3;
         private int maxSummaryChars = 700;
         private int maxContentChars = 20000;

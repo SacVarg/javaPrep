@@ -105,7 +105,7 @@ mvn verify
 
 `AcademyApiIntegrationTest` uses `src/test/resources/application-test.yml` (DB `academy_test`, test-only JWT secret, bootstrap admin `admin@test.local` / `AdminPass123!`, high auth rate limit). Override the DB with `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD` if needed.
 
-The suite is 89 tests: unit tests (JWT, SM-2 scheduling, URL safety, robots parsing, rule-based evaluator, DB URL normalization) and integration tests. `PostgresTestcontainersIT` is a full-stack Testcontainers test disabled automatically when Docker is unavailable (`@Testcontainers(disabledWithoutDocker = true)`); with Docker running it creates a fresh `postgres:17-alpine` database, migrates, seeds and serves an authenticated request. It is skipped in environments without Docker (as in the local verification environment) and has been verified passing in GitHub Actions CI (67 backend tests total there). Testcontainers is pinned to 1.21.4 for compatibility with Docker Engine 29 API requirements.
+The suite is 92 tests: unit tests (JWT, SM-2 scheduling, URL safety, robots parsing, rule-based evaluator, DB URL normalization) and integration tests. `PostgresTestcontainersIT` is a full-stack Testcontainers test disabled automatically when Docker is unavailable (`@Testcontainers(disabledWithoutDocker = true)`); with Docker running it creates a fresh `postgres:17-alpine` database, migrates, seeds and serves an authenticated request. It is skipped in environments without Docker (as in the local verification environment) and has been verified passing in GitHub Actions CI (67 backend tests total there). Testcontainers is pinned to 1.21.4 for compatibility with Docker Engine 29 API requirements.
 
 Frontend:
 

@@ -6,8 +6,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
-import org.jsoup.nodes.Node;
-import org.jsoup.nodes.TextNode;
 import org.jsoup.select.Elements;
 import org.springframework.stereotype.Component;
 
@@ -45,12 +43,6 @@ public class InterviewQaExtractor {
             "(?i)^(what|why|how|when|where|which|who|whom|whose|is|are|was|were|can|could|do|does|did|should|would|will|explain|describe|define|compare|differentiate|difference|write|implement|design|discuss|tell me|walk me|give an example)\\b.*");
     private static final Pattern CODE_HINT = Pattern.compile("[;{}()=<>]|\\b(class|interface|public|private|select|from|where|import|return|new)\\b");
 
-    private static final Set<String> SKIP_TAGS = Set.of(
-            "script", "style", "noscript", "svg", "template", "iframe", "canvas", "form", "nav", "footer", "aside", "button");
-    private static final Set<String> BLOCK_TAGS = Set.of(
-            "p", "div", "section", "article", "main", "header", "footer", "li", "ul", "ol", "tr", "table",
-            "blockquote", "pre", "dl", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6", "figure", "figcaption");
-
     private final ObjectMapper objectMapper;
 
     public InterviewQaExtractor(ObjectMapper objectMapper) {
@@ -82,9 +74,7 @@ public class InterviewQaExtractor {
         extractJsonLd(doc, found);
         extractMicrodata(doc, found);
 
-        doc.select("script,style,noscript,svg,template,iframe,canvas,footer,nav,aside,form").remove();
-        doc.select("body > header").remove();
-        Element root = chooseMainRoot(doc);
+        Element root = HtmlTextExtractor.prepareContentRoot(doc);
 
         extractDetails(root, found);
         extractTables(root, found);
@@ -92,27 +82,8 @@ public class InterviewQaExtractor {
         extractHeadings(root, found);
         extractClassBased(root, found);
         extractStrongBlocks(root, found);
-        extractPlainTextInto(domToText(root), "text", found);
+        extractPlainTextInto(HtmlTextExtractor.toText(root), "text", found);
         return limit(found);
-    }
-
-    private Element chooseMainRoot(Document doc) {
-        Element body = doc.body();
-        if (body == null) return doc;
-        int bodyLength = body.text().length();
-        Element best = body;
-        int bestLength = 0;
-        Elements candidates = doc.select("main, article, [role=main], .post-content, .entry-content, .article-content, "
-                + ".article-body, .markdown-body, .docs-content, .documentation, #content, .content, .faq");
-        for (Element candidate : candidates) {
-            int length = candidate.text().length();
-            if (length > bestLength) {
-                bestLength = length;
-                best = candidate;
-            }
-        }
-        if (best != body && bodyLength > 0 && bestLength < bodyLength * 0.30) return body;
-        return best;
     }
 
     // ------------------------------------------------------------------
@@ -209,7 +180,7 @@ public class InterviewQaExtractor {
         if (answer.indexOf('<') >= 0 || answer.indexOf('&') >= 0 && answer.matches("(?s).*&(?:#\\d+|lt|gt|amp|quot|nbsp);.*")) {
             Document fragment = Jsoup.parseBodyFragment(answer);
             String code = firstCode(fragment);
-            return new ParsedAnswer(domToText(fragment), code);
+            return new ParsedAnswer(HtmlTextExtractor.toText(fragment), code);
         }
         return new ParsedAnswer(normalizePlainText(answer), extractFencedCode(answer));
     }
@@ -226,7 +197,7 @@ public class InterviewQaExtractor {
             for (Element answerEl : answerEls) {
                 Element textEl = answerEl.selectFirst("[itemprop=text]");
                 Element target = textEl == null ? answerEl : textEl;
-                String answer = domToText(target);
+                String answer = HtmlTextExtractor.toText(target);
                 String code = firstCode(target);
                 add(found, question, answer, code, "microdata");
             }
@@ -252,7 +223,7 @@ public class InterviewQaExtractor {
             String question = cleanQuestion(summary.text());
             Element clone = details.clone();
             clone.select("summary").remove();
-            String answer = domToText(clone);
+            String answer = HtmlTextExtractor.toText(clone);
             String code = firstCode(clone);
             if (looksLikeQuestion(question) || question.length() >= MIN_QUESTION) {
                 add(found, question, answer, code, "details-accordion");
@@ -278,7 +249,7 @@ public class InterviewQaExtractor {
                     if (looksLikeQuestion(sibling.text()) || siblingLevel <= level) break;
                 }
                 if (looksLikeQuestionBlock(sibling)) break;
-                appendWithNewline(answerSb, domToText(sibling));
+                appendWithNewline(answerSb, HtmlTextExtractor.toText(sibling));
                 if (code.isEmpty()) {
                     String c = firstCode(sibling);
                     if (c != null && !c.isBlank()) code.append(c);
@@ -334,12 +305,12 @@ public class InterviewQaExtractor {
                 String question = cleanQuestion(cells.get(qIdx).text());
                 String answer;
                 if (hasHeader && answerIndex >= 0) {
-                    answer = domToText(cells.get(aIdx));
+                    answer = HtmlTextExtractor.toText(cells.get(aIdx));
                 } else {
                     StringBuilder sb = new StringBuilder();
                     for (int i = 0; i < cells.size(); i++) {
                         if (i == qIdx) continue;
-                        appendWithNewline(sb, domToText(cells.get(i)));
+                        appendWithNewline(sb, HtmlTextExtractor.toText(cells.get(i)));
                     }
                     answer = sb.toString();
                 }
@@ -363,7 +334,7 @@ public class InterviewQaExtractor {
                 int j = i + 1;
                 while (j < children.size() && children.get(j).tagName().equalsIgnoreCase("dd")) {
                     Element dd = children.get(j);
-                    appendWithNewline(answer, domToText(dd));
+                    appendWithNewline(answer, HtmlTextExtractor.toText(dd));
                     if (code.isEmpty()) {
                         String c = firstCode(dd);
                         if (c != null) code.append(c);
@@ -388,7 +359,7 @@ public class InterviewQaExtractor {
             String question = cleanQuestion(rawQuestion);
             Element answerEl = findAnswerForQuestion(el, root);
             if (answerEl == null) continue;
-            String answer = domToText(answerEl);
+            String answer = HtmlTextExtractor.toText(answerEl);
             String code = firstCode(answerEl);
             add(found, question, answer, code, "faq-block");
         }
@@ -451,10 +422,16 @@ public class InterviewQaExtractor {
             if (bold.closest("details") != null) continue;
             String raw = bold.text();
             if (!looksLikeQuestion(raw)) continue;
+            // Bold text inside an answer often starts with a question word
+            // ("does NOT execute when:") without being a question. Only treat
+            // bold blocks as questions when they are explicitly marked or end
+            // with a question mark.
+            String boldText = raw.strip();
+            if (!boldText.endsWith("?") && !QUESTION_PREFIX.matcher(boldText).find()) continue;
             String question = cleanQuestion(raw);
             Element parent = bold.parent();
             if (parent != null) {
-                String parentText = domToText(parent);
+                String parentText = HtmlTextExtractor.toText(parent);
                 String strippedParent = parentText.strip();
                 if (strippedParent.startsWith(raw.strip()) && strippedParent.length() > raw.strip().length() + MIN_ANSWER) {
                     String remainder = strippedParent.substring(raw.strip().length()).strip();
@@ -474,7 +451,7 @@ public class InterviewQaExtractor {
             while (sibling != null && count++ < 8) {
                 if (isHeadingTag(sibling.tagName()) || looksLikeQuestionBlock(sibling)) break;
                 if (sibling.select("strong,b").stream().anyMatch(e -> looksLikeQuestion(e.text()))) break;
-                appendWithNewline(answer, domToText(sibling));
+                appendWithNewline(answer, HtmlTextExtractor.toText(sibling));
                 if (code.isEmpty()) {
                     String c = firstCode(sibling);
                     if (c != null) code.append(c);
@@ -667,51 +644,6 @@ public class InterviewQaExtractor {
         return String.join("\n", out).strip();
     }
 
-    private String domToText(Element root) {
-        if (root == null) return "";
-        StringBuilder sb = new StringBuilder();
-        walk(root, sb);
-        return normalizePlainText(sb.toString());
-    }
-
-    private void walk(Node node, StringBuilder sb) {
-        if (node instanceof TextNode tn) {
-            String text = tn.getWholeText();
-            if (text == null || text.isBlank()) return;
-            String collapsed = text.replace('\u00a0', ' ').replaceAll("[ \\t\\x0B\\f\\r\\n]+", " ");
-            if (collapsed.isBlank()) return;
-            char last = sb.length() == 0 ? '\n' : sb.charAt(sb.length() - 1);
-            if (last != '\n' && last != ' ' && !collapsed.startsWith(" ")) sb.append(' ');
-            sb.append(collapsed);
-            return;
-        }
-        if (!(node instanceof Element el)) return;
-        String tag = el.normalName();
-        if (SKIP_TAGS.contains(tag)) return;
-        if (tag.equals("br")) {
-            sb.append('\n');
-            return;
-        }
-        if (tag.equals("pre")) {
-            ensureNewline(sb);
-            String code = el.wholeText().replace("\r\n", "\n").replace('\r', '\n');
-            String[] codeLines = code.split("\n", -1);
-            sb.append("```\n");
-            for (String line : codeLines) sb.append(line.replaceAll("[ \\t]+$", "")).append('\n');
-            sb.append("```\n");
-            return;
-        }
-        boolean block = BLOCK_TAGS.contains(tag);
-        if (block) ensureNewline(sb);
-        if (tag.equals("li")) sb.append("- ");
-        for (Node child : el.childNodes()) walk(child, sb);
-        if (block) ensureNewline(sb);
-    }
-
-    private void ensureNewline(StringBuilder sb) {
-        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
-    }
-
     private void appendWithNewline(StringBuilder sb, String text) {
         if (text == null || text.isBlank()) return;
         if (sb.length() > 0) sb.append('\n');
@@ -721,7 +653,7 @@ public class InterviewQaExtractor {
     private String firstCode(Element root) {
         if (root == null) return null;
         for (Element pre : root.select("pre")) {
-            String code = pre.wholeText().trim();
+            String code = HtmlTextExtractor.preformattedText(pre).trim();
             if (code.length() >= 10) return cleanCode(code);
         }
         for (Element codeEl : root.select("code")) {

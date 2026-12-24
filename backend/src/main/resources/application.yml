@@ -100,7 +100,7 @@ app:
   ingestion:
     connect-timeout-seconds: 5
     request-timeout-seconds: 8
-    max-bytes: 524288
+    max-bytes: ${APP_INGESTION_MAX_BYTES:2000000}
     max-redirects: 3
     max-summary-chars: 700
     max-content-chars: ${APP_INGESTION_MAX_CONTENT_CHARS:20000}

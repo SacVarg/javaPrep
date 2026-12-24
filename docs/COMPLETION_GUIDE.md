@@ -41,7 +41,7 @@ cd frontend && npm test && npm run build && cd ..
 cd backend && mvn -B verify && cd ..
 ```
 
-Acceptance: 89 local backend tests + frontend 12 tests pass; Testcontainers IT runs in CI. CI also verifies the GitHub Pages subpath build (`VITE_BASE_PATH=/javaPrep/`) and both Docker images.
+Acceptance: 92 local backend tests + frontend 12 tests pass; Testcontainers IT runs in CI. CI also verifies the GitHub Pages subpath build (`VITE_BASE_PATH=/javaPrep/`) and both Docker images.
 
 ### 2.1 Create the database (Neon)
 

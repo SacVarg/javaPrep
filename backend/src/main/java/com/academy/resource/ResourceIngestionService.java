@@ -10,6 +10,9 @@ import com.academy.question.QuestionRepository;
 import com.academy.question.Subject;
 import com.academy.question.SubjectRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,8 +28,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * End-to-end admin resource ingestion:
@@ -80,18 +81,11 @@ public class ResourceIngestionService {
 
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of("text/html", "application/xhtml+xml", "text/plain");
     private static final int MAX_REDIRECTS = 3;
-    private static final int MAX_FETCH_BYTES = 524_288;
+    private static final int MAX_FETCH_BYTES = 2_000_000;
     private static final int MAX_ROBOTS_BYTES = 65_536;
     private static final int INGEST_PER_MINUTE = 10;
 
-    private static final Pattern TITLE = Pattern.compile("(?is)<title[^>]*>(.*?)</title>");
-    private static final Pattern H1 = Pattern.compile("(?is)<h1[^>]*>(.*?)</h1>");
-    private static final Pattern META = Pattern.compile("(?is)<meta\\s+([^>]*?)/?>");
-    private static final Pattern ATTR = Pattern.compile("(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))");
-    private static final Pattern REMOVE_BLOCKS = Pattern.compile("(?is)<(script|style|noscript|svg|template|nav|footer|header)\\b[^>]*>.*?</\\1>");
-    private static final Pattern BLOCK_BREAK = Pattern.compile("(?is)</(p|div|section|article|li|h[1-6]|tr|blockquote|pre|table|ul|ol)>|<br\\s*/?>");
-    private static final Pattern TAG = Pattern.compile("(?s)<[^>]+>");
-    private static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(x?)([0-9a-fA-F]+);");
+    private static final String READER_PROXY_SUFFIX = ".translate.goog";
 
     private final AppProperties properties;
     private final UrlSafetyValidator safetyValidator;
@@ -261,12 +255,16 @@ public class ResourceIngestionService {
                 throw ApiException.badRequest("ROBOTS_DISALLOWED",
                         "The site's robots.txt disallows fetching this path");
             }
-            FetchResult page = fetchWithRedirects(initial, false);
+            FetchAttempt attempt = fetchForIngestion(initial);
+            FetchResult page = attempt.page();
             job.setHttpStatus(page.status());
             job.setContentType(trimToLength(page.contentType(), 160));
             if (page.status() < 200 || page.status() >= 300) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "FETCH_FAILED",
-                        "The page returned HTTP " + page.status() + " and was not ingested");
+                        "The page returned HTTP " + page.status()
+                                + (attempt.fallbackAttempted()
+                                ? " directly and could not be retrieved through the alternate reader fallback either" : "")
+                                + "; nothing was ingested");
             }
             if (!page.contentType().isEmpty() && !isAllowedContentType(page.contentType())) {
                 throw ApiException.badRequest("UNSUPPORTED_CONTENT_TYPE",
@@ -278,19 +276,38 @@ public class ResourceIngestionService {
             }
             String body = new String(page.body(), page.charset());
             ExtractedPage extracted = extractPage(body, page.contentType(), page.finalUri());
-
             List<InterviewQaExtractor.ExtractedQa> qaPairs = qaExtractor.extract(body, page.contentType(), page.finalUri());
+            boolean fallbackCheckedForExtraction = false;
+            if (qaPairs.isEmpty() && !"READER_FALLBACK".equals(page.via())) {
+                fallbackCheckedForExtraction = true;
+                FetchResult fallback = fetchViaReaderFallback(page.finalUri());
+                if (fallback != null) {
+                    String fallbackBody = new String(fallback.body(), fallback.charset());
+                    ExtractedPage fallbackExtracted = extractPage(fallbackBody, fallback.contentType(), fallback.finalUri());
+                    List<InterviewQaExtractor.ExtractedQa> fallbackQa =
+                            qaExtractor.extract(fallbackBody, fallback.contentType(), fallback.finalUri());
+                    if (!fallbackQa.isEmpty()) {
+                        page = fallback;
+                        body = fallbackBody;
+                        extracted = fallbackExtracted;
+                        qaPairs = fallbackQa;
+                        job.setHttpStatus(page.status());
+                        job.setContentType(trimToLength(page.contentType(), 160));
+                    }
+                }
+            }
             if (qaPairs.isEmpty()) {
+                String fallbackNote = fallbackCheckedForExtraction || attempt.fallbackAttempted()
+                        ? " An alternate reader fallback was also checked." : "";
                 String failure = extracted.text == null || extracted.text.isBlank()
-                        ? "The page was fetched (HTTP " + page.status() + "), but no readable content or question-and-answer pairs could be extracted. It may require JavaScript or login; nothing was imported."
-                        : "The page was fetched (HTTP " + page.status() + "), but no existing question-and-answer pairs could be extracted from its layout. It may render questions with JavaScript or use an unsupported format; nothing was imported.";
+                        ? "The page was fetched (HTTP " + page.status() + "), but no readable content or question-and-answer pairs could be extracted. It may require JavaScript or login; nothing was imported." + fallbackNote
+                        : "The page was fetched (HTTP " + page.status() + "), but no existing question-and-answer pairs could be extracted from its layout. It may render questions with JavaScript or use an unsupported format; nothing was imported." + fallbackNote;
                 job.setGenerationStatus("FAILED");
                 job.setGenerationMessage(failure);
                 job.setQuestionCount(0);
                 job = jobRepository.save(job);
                 throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "QA_EXTRACTION_FAILED", failure);
             }
-
             String title = extracted.title == null || extracted.title.isBlank()
                     ? fallbackTitle(page.finalUri()) : extracted.title;
             String description = extracted.description == null || extracted.description.isBlank()
@@ -364,12 +381,14 @@ public class ResourceIngestionService {
             job = jobRepository.save(job);
 
             auditService.record(job.getRequestedBy(), "RESOURCE_INGESTED", "RESOURCE", resource.getId(),
-                    page.finalUri().toString() + " status=" + outcomeStatus + " questions=" + saved.savedCount()
-                            + " duplicates=" + saved.duplicateCount());
+                    page.finalUri().toString() + " via=" + page.via() + " status=" + outcomeStatus
+                            + " questions=" + saved.savedCount() + " duplicates=" + saved.duplicateCount());
 
+            String retrievalNote = "READER_FALLBACK".equals(page.via())
+                    ? " The site blocked direct server requests, so the page was retrieved through an alternate reader fallback." : "";
             String base = "Extracted content was saved as a draft resource"
                     + (classification.topicCreated() ? " under new topic '" + classification.topicTitle() + "'" : "")
-                    + " in " + classification.subjectTitle() + ".";
+                    + " in " + classification.subjectTitle() + "." + retrievalNote;
             String message = base + " " + outcomeMessage;
             return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
                     outcomeStatus, outcomeMessage, saved.savedCount(),
@@ -796,8 +815,113 @@ public class ResourceIngestionService {
     // Fetch / extract / robots
     // ------------------------------------------------------------------
 
-    private record FetchResult(URI finalUri, int status, String contentType, byte[] body, Charset charset) {
+    private record FetchResult(URI finalUri, int status, String contentType, byte[] body, Charset charset,
+                               String via) {
+        FetchResult(URI finalUri, int status, String contentType, byte[] body, Charset charset) {
+            this(finalUri, status, contentType, body, charset, "DIRECT");
+        }
     }
+
+    private record FetchAttempt(FetchResult page, boolean fallbackAttempted, String fallbackFailure) {
+    }
+
+    private FetchAttempt fetchForIngestion(URI initial) {
+        FetchResult direct = null;
+        ApiException directError = null;
+        try {
+            direct = fetchWithRedirects(initial, false);
+            if (isSuccessful(direct) && !looksLikeBotChallenge(direct)
+                    && (direct.contentType().isEmpty() || isAllowedContentType(direct.contentType()))) {
+                return new FetchAttempt(direct, false, null);
+            }
+        } catch (ApiException ex) {
+            if (!isFallbackEligible(ex)) throw ex;
+            directError = ex;
+        }
+        URI fallbackTarget = direct != null && direct.finalUri() != null ? direct.finalUri() : initial;
+        FetchResult fallback = fetchViaReaderFallback(fallbackTarget);
+        if (fallback != null) {
+            return new FetchAttempt(fallback, true, null);
+        }
+        if (directError != null) {
+            throw new ApiException(directError.getStatus(), directError.getCode(),
+                    directError.getMessage() + " An alternate reader fallback was also unavailable.");
+        }
+        if (direct != null && isSuccessful(direct) && looksLikeBotChallenge(direct)) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "FETCH_FAILED",
+                    "The page returned a bot-protection challenge and could not be retrieved through the alternate reader fallback either; nothing was ingested");
+        }
+        return new FetchAttempt(direct, true, "alternate reader fallback unavailable");
+    }
+
+    private FetchResult fetchViaReaderFallback(URI target) {
+        URI proxy = buildReaderProxyUri(target);
+        if (proxy == null) return null;
+        try {
+            FetchResult candidate = fetchWithRedirects(proxy, false);
+            if (!isSuccessful(candidate) || looksLikeBotChallenge(candidate)) return null;
+            if (!candidate.contentType().isEmpty() && !isAllowedContentType(candidate.contentType())) return null;
+            return new FetchResult(target, candidate.status(), candidate.contentType(), candidate.body(),
+                    candidate.charset(), "READER_FALLBACK");
+        } catch (ApiException ex) {
+            log.debug("Reader fallback failed for {}: {}", target, ex.getMessage());
+            return null;
+        }
+    }
+
+    URI buildReaderProxyUri(URI target) {
+        if (target == null) return null;
+        String scheme = target.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) return null;
+        if (target.getRawUserInfo() != null) return null;
+        int port = target.getPort();
+        if (port != -1 && port != 80 && port != 443) return null;
+        String host = target.getHost();
+        if (host == null || host.isBlank()) return null;
+        host = host.toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") || host.endsWith("]")) return null;
+        if (host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$")) return null;
+        if (host.endsWith(READER_PROXY_SUFFIX) || host.endsWith(".translate.goog")) return null;
+        if (!host.matches("[a-z0-9.-]+") || !host.contains(".") || host.startsWith(".")
+                || host.endsWith(".") || host.contains("..")) return null;
+        String proxyHost = host.replace('.', '-') + READER_PROXY_SUFFIX;
+        String rawPath = target.getRawPath();
+        if (rawPath == null || rawPath.isEmpty()) rawPath = "/";
+        else if (!rawPath.startsWith("/")) rawPath = "/" + rawPath;
+        String rawQuery = target.getRawQuery();
+        StringBuilder query = new StringBuilder();
+        if (rawQuery != null && !rawQuery.isBlank()) query.append(rawQuery).append('&');
+        query.append("_x_tr_sl=auto&_x_tr_tl=en&_x_tr_hl=en");
+        try {
+            return new URI("https://" + proxyHost + rawPath + "?" + query);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private boolean looksLikeBotChallenge(FetchResult page) {
+        if (page == null) return false;
+        if (page.status() == 403 || page.status() == 429 || page.status() == 503) return true;
+        if (!page.contentType().toLowerCase(Locale.ROOT).contains("html")) return false;
+        int length = Math.min(page.body().length, 20_000);
+        if (length <= 0) return false;
+        Charset charset = page.charset() == null ? StandardCharsets.UTF_8 : page.charset();
+        String preview = new String(page.body(), 0, length, charset).toLowerCase(Locale.ROOT);
+        return preview.contains("just a moment...") || preview.contains("cf-chl") || preview.contains("__cf_chl")
+                || preview.contains("attention required! | cloudflare")
+                || preview.contains("enable javascript and cookies to continue")
+                || preview.contains("checking your browser before accessing")
+                || preview.contains("captcha-delivery.com") || preview.contains("px-captcha");
+    }
+
+    private boolean isSuccessful(FetchResult page) {
+        return page != null && page.status() >= 200 && page.status() < 300;
+    }
+
+    private boolean isFallbackEligible(ApiException ex) {
+        return "FETCH_FAILED".equals(ex.getCode());
+    }
+
 
     private FetchResult fetchWithRedirects(URI start, boolean robots) {
         URI current = start;
@@ -946,83 +1070,92 @@ public class ResourceIngestionService {
     // Readable content extraction
     // ------------------------------------------------------------------
 
-    private record ExtractedPage(String title, String description, String text, String siteName,
-                                 String author, String publishedTime) {
+    record ExtractedPage(String title, String description, String text, String siteName,
+                         String author, String publishedTime) {
     }
 
-    private ExtractedPage extractPage(String body, String contentType, URI uri) {
+    ExtractedPage extractPage(String body, String contentType, URI uri) {
         String baseType = contentType == null ? "" : contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+        String host = uri == null || uri.getHost() == null ? "" : uri.getHost();
         if (baseType.equals("text/plain")) {
             String text = normalizePlainText(body);
             String title = null;
             if (!text.isBlank()) {
-                String firstLine = text.split("\\r?\\n", 2)[0].trim();
+                String firstLine = text.split("\r?\n", 2)[0].trim();
                 if (!firstLine.isEmpty() && firstLine.length() <= 200) title = firstLine;
             }
-            if (title == null) title = fallbackTitle(uri);
-            return new ExtractedPage(title, null, text, uri.getHost(), null, null);
+            if (title == null) title = uri == null ? "Text resource" : fallbackTitle(uri);
+            return new ExtractedPage(title, null, text, host, null, null);
         }
 
-        String html = body;
-        String title = null;
-        Matcher tm = TITLE.matcher(html);
-        if (tm.find()) {
-            title = decodeEntities(TAG.matcher(tm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
+        String html = body == null ? "" : body;
+        Document doc = Jsoup.parse(html, uri == null ? "" : uri.toString());
+        String title = firstNonBlank(
+                metaContent(doc, "meta[property=og:title]"),
+                metaContent(doc, "meta[name=twitter:title]"));
+        if (title == null) {
+            title = doc.select("title").stream()
+                    .map(el -> normalizeSpace(el.text()))
+                    .filter(text -> !text.isEmpty())
+                    .max(Comparator.comparingInt(String::length))
+                    .orElse(null);
         }
-        String h1 = null;
-        Matcher hm = H1.matcher(html);
-        if (hm.find()) {
-            h1 = decodeEntities(TAG.matcher(hm.group(1)).replaceAll(" ")).replaceAll("\\s+", " ").trim();
+        if (title == null) {
+            title = doc.select("h1").stream()
+                    .map(el -> normalizeSpace(el.text()))
+                    .filter(text -> !text.isEmpty())
+                    .findFirst().orElse(null);
         }
-        String ogTitle = null;
-        String metaDescription = null;
-        String ogDescription = null;
-        String siteName = null;
-        String author = null;
-        String published = null;
+        String metaDescription = metaContent(doc, "meta[name=description]");
+        String ogDescription = metaContent(doc, "meta[property=og:description]");
+        String twitterDescription = metaContent(doc, "meta[name=twitter:description]");
+        String siteName = firstNonBlank(
+                metaContent(doc, "meta[property=og:site_name]"),
+                metaContent(doc, "meta[name=application-name]"),
+                host);
+        String author = firstNonBlank(
+                metaContent(doc, "meta[name=author]"),
+                metaContent(doc, "meta[property=article:author]"),
+                metaContent(doc, "meta[name=twitter:creator]"));
+        if (author != null && (author.startsWith("http://") || author.startsWith("https://"))) {
+            author = doc.select("a[rel=author], [itemprop=author] [itemprop=name]").stream()
+                    .map(el -> normalizeSpace(el.text()))
+                    .filter(text -> !text.isEmpty())
+                    .findFirst().orElse(null);
+        }
+        String published = firstNonBlank(
+                metaContent(doc, "meta[property=article:published_time]"),
+                metaContent(doc, "meta[name=date]"),
+                metaContent(doc, "meta[itemprop=datePublished]"),
+                doc.select("time[datetime]").stream().map(el -> el.attr("datetime"))
+                        .filter(value -> !value.isBlank()).findFirst().orElse(null));
 
-        Matcher mm = META.matcher(html);
-        while (mm.find()) {
-            Map<String, String> attrs = parseAttributes(mm.group(1));
-            String name = lower(attrs.get("name") != null ? attrs.get("name") : attrs.get("property"));
-            String content = decodeEntities(attrs.get("content") == null ? "" : attrs.get("content"))
-                    .replaceAll("\\s+", " ").trim();
-            if (content.isEmpty()) continue;
-            switch (name) {
-                case "description" -> metaDescription = content;
-                case "og:description" -> ogDescription = content;
-                case "og:title" -> ogTitle = content;
-                case "og:site_name" -> siteName = content;
-                case "author" -> author = content;
-                case "article:published_time", "date", "datepublished", "og:updated_time" -> published = content;
-                default -> {
-                }
-            }
-        }
-        if (title == null || title.isBlank()) title = ogTitle;
-        if (title == null || title.isBlank()) title = h1;
-
-        String text = extractReadableText(html);
-        String description = null;
-        if (metaDescription != null && !metaDescription.isBlank()) description = metaDescription;
-        else if (ogDescription != null && !ogDescription.isBlank()) description = ogDescription;
-        else if (text != null && !text.isBlank()) description = text.replaceAll("\\s+", " ").trim();
+        Element root = HtmlTextExtractor.prepareContentRoot(doc);
+        String text = HtmlTextExtractor.toText(root);
+        String description = firstNonBlank(metaDescription, ogDescription, twitterDescription);
+        if (description == null && text != null && !text.isBlank()) description = text.replaceAll("\s+", " ").trim();
 
         return new ExtractedPage(cleanText(title, 280), cleanText(description, 2000), text,
                 cleanText(siteName, 140), cleanText(author, 140), cleanText(published, 50));
     }
 
-    private String extractReadableText(String html) {
-        String cleaned = REMOVE_BLOCKS.matcher(html).replaceAll(" ");
-        cleaned = BLOCK_BREAK.matcher(cleaned).replaceAll("\n");
-        String stripped = TAG.matcher(cleaned).replaceAll(" ");
-        String decoded = decodeEntities(stripped);
-        List<String> lines = new ArrayList<>();
-        for (String line : decoded.split("\\r?\\n")) {
-            String normalized = line.replace('\u00a0', ' ').replaceAll("[ \\t\\x0B\\f\\r]+", " ").trim();
-            if (!normalized.isEmpty()) lines.add(normalized);
+    private String metaContent(Document doc, String selector) {
+        for (Element meta : doc.select(selector)) {
+            String content = normalizeSpace(meta.attr("content"));
+            if (!content.isEmpty()) return content;
         }
-        return String.join("\n", lines).trim();
+        return null;
+    }
+
+    private String normalizeSpace(String value) {
+        return value == null ? "" : value.replace('\u00a0', ' ').replaceAll("\s+", " ").trim();
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) return value.trim();
+        }
+        return null;
     }
 
     private String normalizePlainText(String body) {
@@ -1064,47 +1197,11 @@ public class ResourceIngestionService {
         return uri.getHost() + path + " resource";
     }
 
-    private Map<String, String> parseAttributes(String raw) {
-        Map<String, String> attrs = new LinkedHashMap<>();
-        Matcher m = ATTR.matcher(raw);
-        while (m.find()) {
-            String value = m.group(3) != null ? m.group(3) : m.group(4) != null ? m.group(4) : m.group(5);
-            attrs.put(m.group(1).toLowerCase(Locale.ROOT), value == null ? "" : value);
-        }
-        return attrs;
-    }
-
     private String cleanText(String value, int max) {
         if (value == null) return null;
         String cleaned = value.replaceAll("\\s+", " ").trim();
         if (cleaned.isEmpty()) return null;
         return cleaned.length() <= max ? cleaned : cleaned.substring(0, max);
-    }
-
-    private String decodeEntities(String text) {
-        if (text == null) return "";
-        String result = text
-                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-                .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
-                .replace("&nbsp;", " ").replace("&mdash;", "—").replace("&ndash;", "–")
-                .replace("&hellip;", "…").replace("&rsquo;", "’").replace("&lsquo;", "‘")
-                .replace("&ldquo;", "“").replace("&rdquo;", "”");
-        Matcher numeric = NUMERIC_ENTITY.matcher(result);
-        StringBuilder sb = new StringBuilder();
-        while (numeric.find()) {
-            try {
-                int code = Integer.parseInt(numeric.group(2), numeric.group(1).isEmpty() ? 10 : 16);
-                if (code > 0 && code < 0x110000 && !(code >= 0xD800 && code <= 0xDFFF)) {
-                    numeric.appendReplacement(sb, Matcher.quoteReplacement(new String(Character.toChars(code))));
-                } else {
-                    numeric.appendReplacement(sb, "");
-                }
-            } catch (NumberFormatException ex) {
-                numeric.appendReplacement(sb, "");
-            }
-        }
-        numeric.appendTail(sb);
-        return sb.toString();
     }
 
     private boolean isAllowedContentType(String contentType) {
