@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
+import CodeEditor from '../components/CodeEditor';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft, Bookmark, CheckCircle2, ChevronDown, ChevronUp, Clock, Code2, Eye, Lightbulb, Play,
@@ -230,7 +230,7 @@ export default function CodingProblemPage() {
               <h2 className="flex items-center gap-2 text-sm font-bold"><Code2 className="h-4 w-4 text-indigo-500" /> Java Solution</h2>
               <span className="flex items-center gap-1 text-[11px] text-slate-400"><Terminal className="h-3 w-3" /> Editor runs locally · saved as draft</span>
             </div>
-            <Editor
+            <CodeEditor
               height="460px"
               language="java"
               theme={theme === 'dark' ? 'vs-dark' : 'light'}

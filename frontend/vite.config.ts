@@ -23,8 +23,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('monaco-editor')) return 'monaco';
-          if (id.includes('node_modules')) return 'vendor';
+          // Monaco is loaded lazily by CodeEditor; let Rollup split it naturally
+          // so the initial page does not preload the multi-megabyte editor chunk.
+          if (id.includes('node_modules') && !id.includes('monaco-editor')) return 'vendor';
         },
       },
     },

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
+import CodeEditor from '../components/CodeEditor';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Database, Eye, Lightbulb, Save, Terminal } from 'lucide-react';
 import { api } from '../services/api';
@@ -146,7 +146,7 @@ export default function SqlPage() {
               <h2 className="flex items-center gap-2 text-sm font-bold"><Terminal className="h-4 w-4 text-indigo-500" /> Your SQL</h2>
               <span className="text-[11px] text-slate-400">Runs locally · saved as draft</span>
             </div>
-            <Editor
+            <CodeEditor
               height="300px"
               language="sql"
               theme={theme === 'dark' ? 'vs-dark' : 'light'}

@@ -72,6 +72,7 @@ jobs:
         run: |
           npm run build
           grep -q "/${{ github.event.repository.name }}/assets/" dist/index.html
+          ! grep -q 'assets/monaco' dist/index.html
           cp dist/index.html dist/404.html
           test -f dist/404.html
 
