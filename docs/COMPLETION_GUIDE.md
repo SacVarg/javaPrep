@@ -9,21 +9,23 @@ Secrets must only be entered in provider dashboards, GitHub Actions secrets, or 
 ## 1. Target architecture (recommended free-tier split)
 
 ```
-Cloudflare Pages                  Render Web Service              Neon PostgreSQL
-https://app.pages.dev   ──API──▶  https://api.onrender.com  ──▶    postgresql://... (sslmode=require)
-React/Vite static bundle          Spring Boot Docker image        Flyway + seeded content
-  VITE_API_BASE_URL                 SPRING_PROFILES_ACTIVE=prod
-  _redirects / _headers             APP_CORS_ALLOWED_ORIGINS=https://app.pages.dev
+Cloudflare Pages or GitHub Pages   Render Web Service              Neon PostgreSQL
+https://app.pages.dev     ──API──▶  https://api.onrender.com  ──▶   jdbc:postgresql://...?sslmode=require
+React/Vite static bundle           Spring Boot Docker image        Flyway + seeded content
+  VITE_API_BASE_URL                  SPRING_PROFILES_ACTIVE=prod
+                                     APP_CORS_ALLOWED_ORIGINS=<frontend origin>
 ```
 
-- **Frontend:** Cloudflare Pages (fast global static hosting, existing `_redirects` SPA fallback and `_headers` security headers).
+- **Frontend:** Cloudflare Pages (existing `_redirects`/`_headers` config) or GitHub Pages (requires the small base-path/404 workflow adjustments described separately).
 - **Backend:** Render free Web Service using `backend/Dockerfile` and `/api/health`.
-- **Database:** Neon free PostgreSQL (or Render Postgres if you prefer one provider). The backend's `DatabaseUrlEnvironmentPostProcessor` accepts native `postgres://` or `postgresql://` URLs and converts them to JDBC URLs.
+- **Database:** Neon free PostgreSQL. The backend's `DatabaseUrlEnvironmentPostProcessor` accepts native `postgres://` or `postgresql://` URLs and converts them to JDBC URLs.
 - **AI:** optional. Leave `AI_ENABLED=false` initially; everything core works. Enable later with your own OpenAI-compatible key.
 
 ### Render Blueprint note
 
-`render.yaml` currently declares a database, a backend web service **and** a Render static site (`java-prep-web`). If you use Cloudflare Pages for the frontend, delete the `java-prep-web` block from `render.yaml` before creating the Blueprint (or simply do not use the Blueprint and create the backend service manually). Keep only one frontend deployment to avoid confusion over CORS origins.
+`render.yaml` is now **backend-only** and expects an external PostgreSQL database (Neon recommended). It no longer provisions a Render database or static frontend. When you create the Blueprint, Render prompts for the `sync: false` values (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `APP_CORS_ALLOWED_ORIGINS`, optional admin/AI values). `APP_JWT_SECRET` is generated automatically.
+
+You can also create the Render web service manually — see Option B below.
 
 ---
 
@@ -41,31 +43,43 @@ cd backend && mvn -B verify && cd ..
 
 Acceptance: 66 local backend tests + frontend 11 tests pass; Testcontainers IT runs in CI.
 
-### 2.1 Create the database (Neon recommended)
+### 2.1 Create the database (Neon)
 
-1. Create a Neon account and a project (PostgreSQL 17).
-2. Copy the **direct** connection string (not the pooled one) for the first migration, e.g.:
-   `postgresql://role:password@ep-xxxx.region.aws.neon.tech/academy?sslmode=require`
-   Create/choose a database named `academy` (Neon's default database name may be `neondb`; either use that as `DB_URL` or create `academy`). If the URL's database name differs, use what Neon gives you — no code change needed.
-3. Store these for Render:
-   - `DB_URL` = full `postgresql://...?...sslmode=require` string
+1. Create a Neon account and a new project (PostgreSQL 17 or newer). Pick a region close to your Render region to reduce query latency. The default database name `neondb` is fine; a database named `academy` also works — use whichever name appears in your connection details.
+2. In Neon → **Connect** (or **Connection Details**), choose the **direct** endpoint, not the pooled endpoint. Copy the connection string. It looks like:
+   `postgresql://neondb_owner:<password>@ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`
+   The direct host does not contain `-pooler`; that is what you want for the first Flyway migration.
+3. Extract four values for Render:
+   - **host:** `ep-xxxx.us-east-2.aws.neon.tech` (no `postgresql://`, no credentials, no `-pooler` for first boot)
+   - **database:** `neondb` (or your chosen database)
+   - **username:** e.g. `neondb_owner`
+   - **password:** the Neon role password (keep exact characters; no quotes)
+4. Build the Render `DB_URL` without embedding the password, so special characters do not need URL-encoding:
+   `jdbc:postgresql://<host>/<database>?sslmode=require`
+   Example: `jdbc:postgresql://ep-xxxx.us-east-2.aws.neon.tech/neondb?sslmode=require`
+5. Set on Render:
+   - `DB_URL` = that `jdbc:postgresql://...` URL
    - `DB_USERNAME` = Neon role
    - `DB_PASSWORD` = Neon password
-4. Optional: after first successful migration you may switch `DB_URL` to Neon's pooled URL if you want connection pooling, but keep point 2's direct URL if you are unsure. The app's Hikari pool is deliberately small (`DB_POOL_MAX=5` in prod).
+6. Optional after the first successful deploy/migration: you may switch the host in `DB_URL` to Neon's pooled hostname (includes `-pooler`) if you want connection pooling. The app's Hikari pool is deliberately small (`DB_POOL_MAX=5` in prod), so the direct URL is also fine.
 
-**Alternative:** use Render Postgres instead of Neon. Then either use the Blueprint's `fromDatabase` wiring or copy Render's internal/external connection string and credentials into `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. Remember free database retention/expiry policies differ by provider; enable backups where available.
+**Alternative:** Render Postgres also works. Create it, then set `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD` the same way using Render's external/internal connection details. Free database retention/backup rules differ by provider — enable backups where available.
 
 ### 2.2 Deploy the backend on Render
 
-#### Option A — Blueprint (`render.yaml`)
+#### Option A — Blueprint (`render.yaml`, recommended)
 
-1. Push the repo to GitHub (already done).
+1. Make sure the latest `main` is pushed to GitHub (already done).
 2. Render Dashboard → **New → Blueprint** → select `SacVarg/javaPrep`.
-3. First remove the `java-prep-web` service from `render.yaml` if using Cloudflare Pages, then commit/push.
-4. When prompted, fill `sync: false` values:
-   - `APP_CORS_ALLOWED_ORIGINS`: temporarily `https://example.pages.dev`; update to the real Pages URL in step 2.4.
-   - `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` (optional first boot; password 8+ chars with letter and number).
-5. `APP_JWT_SECRET` is generated by the Blueprint. Do not reuse local/test secrets.
+3. When prompted, fill the `sync: false` values:
+   - `DB_URL`: `jdbc:postgresql://<neon-host>/<database>?sslmode=require`
+   - `DB_USERNAME`: Neon role
+   - `DB_PASSWORD`: Neon password
+   - `APP_CORS_ALLOWED_ORIGINS`: temporarily a valid placeholder such as `https://placeholder.pages.dev`; update to the real frontend origin in step 2.4 (required — `prod` fails fast if blank)
+   - `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` (optional first boot; password 8+ chars with letter and number)
+   - `AI_API_KEY`: leave blank
+4. `APP_JWT_SECRET` is generated by the Blueprint. Do not reuse local/test secrets.
+5. Choose the free plan if prompted and create the service. Wait for deploy + health check to pass. The backend container caps the JVM heap at 60% of the container limit so it fits Render's 512 MB free instance.
 
 #### Option B — Manual Render service
 
@@ -77,7 +91,7 @@ Acceptance: 66 local backend tests + frontend 11 tests pass; Testcontainers IT r
 | Variable | Value |
 | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | `prod` |
-| `DB_URL` | Neon/Render `postgresql://...` connection string |
+| `DB_URL` | `jdbc:postgresql://<neon-host>/<database>?sslmode=require` (or a `postgresql://...` URL) |
 | `DB_USERNAME` | database role |
 | `DB_PASSWORD` | database password |
 | `APP_JWT_SECRET` | `openssl rand -base64 48` output (32+ bytes required) |

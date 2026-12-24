@@ -24,7 +24,7 @@ The application is implemented as a working full-stack project:
 | `README.md` | Project overview, feature map, quick start, honest limitations |
 | `docker-compose.yml` | Local full-stack stack (PostgreSQL + backend + nginx frontend) |
 | `.env.example` | Documented non-secret environment template |
-| `render.yaml` | Render Blueprint: PostgreSQL + backend Docker service + static site |
+| `render.yaml` | Render Blueprint: backend Docker web service only; expects external Neon/Render PostgreSQL credentials |
 | `frontend/Dockerfile`, `frontend/nginx.conf` | SPA build and production nginx (same-origin `/api` proxy) |
 | `frontend/wrangler.toml`, `frontend/public/_redirects`, `frontend/public/_headers` | Cloudflare Pages build/redirect/security-header configuration |
 | `backend/Dockerfile`, `backend/.dockerignore`, `frontend/.dockerignore`, `.gitignore` | Container and repository hygiene |
@@ -147,7 +147,7 @@ Observed result:
 | --- | --- | --- |
 | Local `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI `containers` job builds both images successfully. The full compose stack has not been started |
 | Local Testcontainers execution | No Docker socket locally; the test was skipped there | `PostgresTestcontainersIT` ran and passed in GitHub Actions CI (see above) after upgrading Testcontainers to 1.21.4 |
-| Cloud deployment to Render / Cloudflare Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml`, `wrangler.toml`, `_redirects`, `_headers`, `docs/DEPLOYMENT.md` step-by-step instructions |
+| Cloud deployment to Render / Cloudflare Pages or GitHub Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml` (backend-only Blueprint), `wrangler.toml`, `_redirects`, `_headers`, and the step-by-step guides in `docs/COMPLETION_GUIDE.md` and `docs/DEPLOYMENT.md` |
 | Live AI provider call (chat / AI mock evaluation) | No `AI_API_KEY` configured | Provider abstraction, status/config/chat endpoints, quota tracking, strict response validation and graceful 409/429 behavior verified; rule-based evaluator tested |
 | `scripts/verify-local.sh` as a single wrapper | Individual commands were run separately | Script present; same commands passed individually |
 | Browser E2E/visual testing | No browser automation suite was added | Vitest/RTL tests for API client, UI primitives and login flow; TypeScript and production build pass |
