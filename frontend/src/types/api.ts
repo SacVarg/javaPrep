@@ -1,0 +1,568 @@
+export type Difficulty = 'EASY' | 'MEDIUM' | 'HARD' | 'EXPERT';
+export type ProgressStatus = 'NOT_STARTED' | 'LEARNING' | 'NEEDS_REVISION' | 'MASTERED';
+export type EntityType = 'QUESTION' | 'CODING_PROBLEM' | 'SYSTEM_DESIGN' | 'SCENARIO' | 'RESOURCE' | 'SQL_EXERCISE';
+export type QuestionType = 'CONCEPTUAL' | 'SCENARIO' | 'CODING' | 'ARCHITECTURE' | 'TROUBLESHOOTING';
+export type ExperienceLevel = 'JUNIOR' | 'MID' | 'SENIOR' | 'LEAD' | 'ARCHITECT';
+
+export interface User {
+  id: number;
+  email: string;
+  displayName: string;
+  role: 'USER' | 'ADMIN';
+  targetRole?: string | null;
+  experienceYears?: number | null;
+  dailyGoalMinutes: number;
+  targetInterviewDate?: string | null;
+  createdAt?: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  tokenType: string;
+  expiresAt: string;
+  user: User;
+}
+
+export interface PageResponse<T> {
+  content: T[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+  first: boolean;
+  last: boolean;
+}
+
+export interface ProgressDto {
+  entityType: EntityType;
+  entityId: number;
+  status: ProgressStatus;
+  confidence?: number | null;
+  attemptsCount: number;
+  correctCount: number;
+  lastReviewedAt?: string | null;
+  nextReviewAt?: string | null;
+  intervalDays: number;
+  easeFactor: number;
+  repetitions: number;
+}
+
+export interface SubjectSummary {
+  id: number;
+  slug: string;
+  title: string;
+  description: string;
+  category: string;
+  icon: string;
+  color: string;
+  topicCount: number;
+  questionCount: number;
+  attemptedCount: number;
+  masteredCount: number;
+}
+
+export interface SubtopicDto {
+  id: number;
+  slug: string;
+  title: string;
+  description?: string;
+}
+
+export interface TopicDto {
+  id: number;
+  slug: string;
+  title: string;
+  description?: string;
+  level?: string;
+  questionCount: number;
+  attemptedCount: number;
+  masteredCount: number;
+  subtopics: SubtopicDto[];
+}
+
+export interface SubjectDetail {
+  subject: SubjectSummary;
+  topics: TopicDto[];
+}
+
+export interface QuestionSummary {
+  id: number;
+  slug: string;
+  title: string;
+  subjectSlug: string;
+  subjectTitle: string;
+  topicId?: number;
+  topicTitle?: string;
+  subtopicTitle?: string;
+  difficulty: Difficulty;
+  experienceLevel: ExperienceLevel;
+  questionType: QuestionType;
+  tags: string[];
+  javaVersion?: string;
+  springVersion?: string;
+  status: ProgressStatus;
+  bookmarked: boolean;
+  hasNote: boolean;
+}
+
+export interface QuestionDetail {
+  id: number;
+  slug: string;
+  title: string;
+  subjectId: number;
+  subjectSlug: string;
+  subjectTitle: string;
+  topicId?: number;
+  topicSlug?: string;
+  topicTitle?: string;
+  subtopicId?: number;
+  subtopicTitle?: string;
+  difficulty: Difficulty;
+  experienceLevel: ExperienceLevel;
+  questionType: QuestionType;
+  javaVersion?: string;
+  springVersion?: string;
+  tags: string[];
+  answers: { quick: string; detailed: string; realWorld: string };
+  practicalExample?: string;
+  codeExample?: string;
+  commonMistakes?: string;
+  interviewerExpectations?: string;
+  followUps: { prompt: string; answer: string }[];
+  related: { id: number; slug: string; title: string; difficulty: Difficulty }[];
+  references: { title: string; url: string }[];
+  progress: ProgressDto;
+  bookmarked: boolean;
+  note?: string;
+}
+
+export interface CodingProblemSummary {
+  id: number;
+  slug: string;
+  title: string;
+  topic: string;
+  difficulty: Difficulty;
+  tags: string[];
+  status: ProgressStatus;
+  bookmarked: boolean;
+}
+
+export interface CodingProblemDetail {
+  id: number;
+  slug: string;
+  title: string;
+  topic: string;
+  difficulty: Difficulty;
+  description: string;
+  constraints?: string;
+  inputFormat?: string;
+  outputFormat?: string;
+  exampleInput?: string;
+  exampleOutput?: string;
+  starterCode?: string;
+  hints: string[];
+  expectedApproach?: string;
+  timeComplexity?: string;
+  spaceComplexity?: string;
+  edgeCases: string[];
+  explanation?: string;
+  testCases: { input: string; expectedOutput: string; explanation?: string }[];
+  tags: string[];
+  progress: ProgressDto;
+  bookmarked: boolean;
+  note?: string;
+  javaSolution?: string | null;
+  optimizedSolution?: string | null;
+}
+
+export interface CodingAttemptResult {
+  attemptId: number;
+  progress: ProgressDto;
+}
+
+export interface SqlExerciseSummary {
+  id: number;
+  slug: string;
+  title: string;
+  difficulty: Difficulty;
+  topic: string;
+  status: ProgressStatus;
+  bookmarked: boolean;
+}
+
+export interface SqlExerciseDetail {
+  id: number;
+  slug: string;
+  title: string;
+  difficulty: Difficulty;
+  topic: string;
+  description: string;
+  schemaSql: string;
+  sampleDataSql: string;
+  expectedResult: string;
+  hint?: string;
+  solutionSql: string;
+  explanation?: string;
+  progress: ProgressDto;
+  bookmarked: boolean;
+  note?: string;
+}
+
+export interface SystemDesignSummary {
+  id: number;
+  slug: string;
+  title: string;
+  category: 'HLD' | 'LLD';
+  difficulty: Difficulty;
+  summary: string;
+  patterns: string[];
+  status: ProgressStatus;
+  bookmarked: boolean;
+}
+
+export interface SystemDesignDetail extends Omit<SystemDesignSummary, 'patterns'> {
+  requirements: string[];
+  nonFunctionalRequirements: string[];
+  capacityEstimation: string;
+  architectureDiagram: string;
+  apiDesign: string;
+  databaseDesign: string;
+  components: string;
+  dataFlow: string;
+  scalingStrategy: string;
+  failureHandling: string;
+  security: string;
+  bottlenecks: string;
+  tradeOffs: string;
+  patterns: string[];
+  javaImplementation: string;
+  progress: ProgressDto;
+  note?: string;
+}
+
+export interface ScenarioSummary {
+  id: number;
+  slug: string;
+  title: string;
+  category: string;
+  difficulty: Difficulty;
+  summary: string;
+  tags: string[];
+  status: ProgressStatus;
+  bookmarked: boolean;
+}
+
+export interface ScenarioDetail extends Omit<ScenarioSummary, 'category'> {
+  category: string;
+  problemDescription: string;
+  symptoms: string[];
+  questionsToAsk: string[];
+  investigationApproach: string;
+  tools: string[];
+  rootCauses: string[];
+  troubleshootingSteps: string[];
+  resolution: string;
+  prevention: string;
+  interviewAnswer: string;
+  progress: ProgressDto;
+  note?: string;
+}
+
+export interface ResourceView {
+  id: number;
+  url: string;
+  title: string;
+  publisher?: string;
+  author?: string;
+  publicationDate?: string;
+  retrievedAt?: string;
+  subjectId?: number | null;
+  topicLabel?: string;
+  summary?: string;
+  sourceType: string;
+  verified: boolean;
+  attribution?: string;
+}
+
+export interface Dashboard {
+  hasActivity: boolean;
+  readinessScore: number;
+  readinessBreakdown: {
+    questionMastery: number;
+    codingCoverage: number;
+    mockPerformance: number;
+    revisionHealth: number;
+  };
+  totalQuestions: number;
+  attemptedQuestions: number;
+  masteredQuestions: number;
+  needsRevisionQuestions: number;
+  learningQuestions: number;
+  codingTotal: number;
+  codingAttempted: number;
+  codingSolved: number;
+  codingSuccessRate?: number | null;
+  topicsTotal: number;
+  topicsMastered: number;
+  designTotal: number;
+  designCompleted: number;
+  weakestTopics: TopicInsight[];
+  strongestTopics: TopicInsight[];
+  mockInterviewCount: number;
+  mockInterviewAverageScore?: number | null;
+  currentStreakDays: number;
+  dailyGoalMinutes: number;
+  minutesPracticedToday: number;
+  dueRevisionCount: number;
+  overdueRevisionCount: number;
+  upcomingRevisions: UpcomingRevision[];
+  recommendedTopics: TopicInsight[];
+  recentActivity: ActivityItem[];
+}
+
+export interface TopicInsight {
+  subjectId: number;
+  subjectSlug: string;
+  subjectTitle: string;
+  topicId: number;
+  topicTitle: string;
+  totalQuestions: number;
+  attempted: number;
+  mastered: number;
+  needsRevision: number;
+  accuracy?: number | null;
+  masteryPercent: number;
+  reason: string;
+}
+
+export interface UpcomingRevision {
+  questionId: number;
+  slug: string;
+  title: string;
+  dueAt: string;
+  status: ProgressStatus;
+  overdue: boolean;
+}
+
+export interface ActivityItem {
+  type: string;
+  title: string;
+  detail?: string;
+  timestamp: string;
+  route?: string;
+}
+
+export interface Analytics {
+  days: number;
+  hasActivity: boolean;
+  activity: { date: string; attempts: number; correct: number; minutes: number }[];
+  subjects: { subjectId: number; slug: string; title: string; totalQuestions: number; attempted: number; mastered: number; needsRevision: number; masteryPercent: number; accuracy?: number | null }[];
+  difficultyBreakdown: { difficulty: string; total: number; attempted: number; mastered: number }[];
+  coding: { total: number; attempted: number; solved: number; successRate?: number | null; byDifficulty: { difficulty: string; total: number; attempted: number; mastered: number }[] };
+  mock: { completedCount: number; averageScore?: number | null; trend: { date: string; score: number; mode: string }[] };
+  revision: { tracked: number; dueNow: number; overdue: number; mastered: number; needsRevision: number; learning: number; reviewedLast30Days: number; retentionRate?: number | null };
+  streaks: { current: number; longest: number; activeDays: number; lastActiveDate?: string | null };
+}
+
+export interface MockModeOption {
+  value: string;
+  label: string;
+}
+
+export interface MockInterviewSummary {
+  id: number;
+  mode: string;
+  evaluator: 'RULE_BASED' | 'AI';
+  title: string;
+  status: string;
+  questionCount: number;
+  answeredCount: number;
+  totalScore?: number | null;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export interface MockQuestion {
+  mockQuestionId: number;
+  sequence: number;
+  questionId: number;
+  title: string;
+  topic?: string;
+  subject?: string;
+  difficulty?: string;
+  experienceLevel?: string;
+  questionType?: string;
+  javaVersion?: string;
+  springVersion?: string;
+}
+
+export interface MockAnswer {
+  sequence: number;
+  mockQuestionId: number;
+  questionId: number;
+  questionTitle: string;
+  answerText: string;
+  scores: { technicalAccuracy: number; depth: number; practicalExperience: number; problemSolving: number; communication: number };
+  overallScore: number;
+  feedback: string;
+  missingConcepts: string[];
+  modelAnswer?: string;
+  evaluator: string;
+  answeredAt: string;
+}
+
+export interface MockInterviewDetail {
+  id: number;
+  mode: string;
+  evaluator: 'RULE_BASED' | 'AI';
+  title: string;
+  status: string;
+  questionCount: number;
+  currentIndex: number;
+  answeredCount: number;
+  currentQuestion?: MockQuestion | null;
+  answers: MockAnswer[];
+  totalScore?: number | null;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export interface RoadmapSummary {
+  id: number;
+  name: string;
+  goalType: string;
+  durationDays: number;
+  startDate: string;
+  targetDate: string;
+  dailyMinutes: number;
+  status: string;
+  totalTasks: number;
+  completedTasks: number;
+  progressPercent: number;
+  currentDayNumber: number;
+  createdAt: string;
+}
+
+export interface RoadmapTask {
+  id: number;
+  dayNumber: number;
+  scheduledDate: string;
+  title: string;
+  description?: string;
+  taskType: string;
+  subjectId?: number;
+  subjectTitle?: string;
+  topicId?: number;
+  topicTitle?: string;
+  questionId?: number;
+  questionTitle?: string;
+  questionSlug?: string;
+  codingProblemId?: number;
+  codingProblemTitle?: string;
+  codingProblemSlug?: string;
+  systemDesignId?: number;
+  systemDesignTitle?: string;
+  systemDesignSlug?: string;
+  scenarioId?: number;
+  scenarioTitle?: string;
+  scenarioSlug?: string;
+  estimatedMinutes: number;
+  status: string;
+  sortOrder: number;
+}
+
+export interface RoadmapDetail {
+  summary: RoadmapSummary;
+  tasks: RoadmapTask[];
+}
+
+export interface RevisionDueItem {
+  questionId: number;
+  slug: string;
+  title: string;
+  subjectSlug: string;
+  subjectTitle: string;
+  difficulty?: Difficulty;
+  status: ProgressStatus;
+  nextReviewAt?: string;
+  overdue: boolean;
+  overdueDays?: number;
+}
+
+export interface RevisionStats {
+  dueNow: number;
+  overdue: number;
+  dueToday: number;
+  tracked: number;
+  mastered: number;
+  needsRevision: number;
+  learning: number;
+  reviewedLast7Days: number;
+}
+
+export interface BookmarkItem {
+  id: number;
+  entityType: EntityType;
+  entityId: number;
+  title: string;
+  subtitle?: string;
+  slug?: string;
+  difficulty?: string;
+  externalUrl?: string;
+  createdAt: string;
+}
+
+export interface NoteItem {
+  id: number;
+  entityType: EntityType;
+  entityId: number;
+  title: string;
+  subtitle?: string;
+  slug?: string;
+  externalUrl?: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface AiStatus {
+  enabled: boolean;
+  keyConfigured: boolean;
+  available: boolean;
+  provider: string;
+  model?: string;
+  dailyLimitPerUser: number;
+  requestsToday: number;
+  remainingToday: number;
+  message: string;
+}
+
+export interface AdminAiConfig {
+  providerName: string;
+  baseUrl: string;
+  model: string;
+  apiKeyEnvVar: string;
+  enabled: boolean;
+  maxOutputTokens: number;
+  temperature: number;
+  dailyRequestLimit: number;
+  keyConfigured: boolean;
+  available: boolean;
+  message: string;
+}
+
+export interface SearchResults {
+  content: {
+    type: string;
+    id: number;
+    slug: string;
+    title: string;
+    snippet: string;
+    subject?: string;
+    difficulty?: string;
+    route: string;
+  }[];
+  totalElements: number;
+  totalPages: number;
+  page: number;
+  size: number;
+}
