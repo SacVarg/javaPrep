@@ -18,7 +18,7 @@ The `prod` Spring profile has no defaults and fails fast if any of these are mis
 
 Strongly recommended:
 
-- `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` — create one admin for the Admin Console (both must be set). Password: 8+ chars with a letter and a number. Remove the password variable after creation if desired; the account persists.
+- `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` — create or synchronize the admin for the Admin Console (both must be set). Password: 8+ chars with a letter and a number. Changing either value and restarting updates the account; changing the email creates/activates the new admin and deactivates the previous bootstrap ADMIN so old credentials stop working. Removing the password variable leaves the existing account untouched.
 - `APP_SEED_ENABLED=true` — load curriculum on first boot (idempotent).
 - `APP_REGISTRATION_ENABLED=true` (or `false` for a private instance).
 - `AI_ENABLED=false` unless you also set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. With AI disabled, assistant endpoints return 409 with a clear message and mock interviews use rule-based evaluation.

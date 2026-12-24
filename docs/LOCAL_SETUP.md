@@ -64,7 +64,7 @@ curl http://localhost:8080/api/health
 | `APP_SEED_ONLY` | `false` | when true, seed then exit (no web server) |
 | `APP_REGISTRATION_ENABLED` | `true` | disables public signup when false |
 | `APP_AUTH_RATE_LIMIT_PER_MINUTE` | `30` | auth endpoint limit per IP |
-| `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` | empty | creates admin only when both set (min 8 chars, letter+number) |
+| `APP_BOOTSTRAP_ADMIN_EMAIL` / `APP_BOOTSTRAP_ADMIN_PASSWORD` | empty | creates/synchronizes admin when both set (min 8 chars, letter+number); changing email deactivates the previous bootstrap admin |
 | `APP_SEED_DEMO_USER_EMAIL` / `APP_SEED_DEMO_USER_PASSWORD` | empty | optional local demo account |
 | `AI_ENABLED` | `true` (global switch) | set `false` to hard-disable AI |
 | `AI_API_KEY` | empty | optional; leave empty to run without AI |
@@ -92,7 +92,7 @@ Leave empty when using the Vite proxy or same-origin nginx deployment. Set it wh
 
 ## 4. Admin access (optional)
 
-Set `APP_BOOTSTRAP_ADMIN_EMAIL` and `APP_BOOTSTRAP_ADMIN_PASSWORD` before starting, then use those credentials on `/login`. The Admin Console appears in the sidebar for `ADMIN` users and covers resource ingestion, manual resources, ingestion jobs and AI provider settings.
+Set `APP_BOOTSTRAP_ADMIN_EMAIL` and `APP_BOOTSTRAP_ADMIN_PASSWORD` before starting, then use those credentials on `/login`. These env values are authoritative on startup: changing the password updates the account, and changing the email creates/activates the new admin while deactivating the old bootstrap admin. The Admin Console appears in the sidebar for `ADMIN` users and covers user management, resource ingestion, question review, ingestion jobs and AI provider settings.
 
 ## 5. Tests
 

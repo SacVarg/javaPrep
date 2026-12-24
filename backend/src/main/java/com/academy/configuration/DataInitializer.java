@@ -37,11 +37,59 @@ public class DataInitializer implements ApplicationRunner {
         if (properties.getSeed().isOnly()) {
             return;
         }
-        createUserIfConfigured(properties.getBootstrapAdmin().getEmail(), properties.getBootstrapAdmin().getPassword(),
-                properties.getBootstrapAdmin().getDisplayName(), "ADMIN");
+        syncBootstrapAdmin(properties.getBootstrapAdmin().getEmail(), properties.getBootstrapAdmin().getPassword(),
+                properties.getBootstrapAdmin().getDisplayName());
         createUserIfConfigured(properties.getDemoUser().getEmail(), properties.getDemoUser().getPassword(),
                 properties.getDemoUser().getDisplayName(), "USER");
         ensureAiConfiguration();
+    }
+
+    /**
+     * Keeps the configured bootstrap administrator authoritative on every startup.
+     * If the environment email or password changes, the matching account is created/updated
+     * and any previous active ADMIN account is deactivated so old bootstrap credentials
+     * can no longer sign in. Existing data is preserved (accounts are never deleted).
+     */
+    private void syncBootstrapAdmin(String rawEmail, String password, String displayName) {
+        if (rawEmail == null || rawEmail.isBlank() || password == null || password.isBlank()) {
+            return;
+        }
+        String email = rawEmail.trim().toLowerCase(Locale.ROOT);
+        if (password.length() < 8) {
+            log.warn("Skipping bootstrap ADMIN account {}: configured password is shorter than 8 characters", email);
+            return;
+        }
+        User user = userRepository.findByEmailIgnoreCase(email).orElse(null);
+        boolean created = user == null;
+        if (created) {
+            user = new User();
+            user.setEmail(email);
+        }
+        boolean passwordChanged = created || user.getPasswordHash() == null
+                || !passwordEncoder.matches(password, user.getPasswordHash());
+        if (passwordChanged) {
+            user.setPasswordHash(passwordEncoder.encode(password));
+        }
+        if (displayName != null && !displayName.isBlank()) {
+            user.setDisplayName(displayName.trim());
+        } else if (created || user.getDisplayName() == null || user.getDisplayName().isBlank()) {
+            user.setDisplayName("Academy Admin");
+        }
+        user.setRole("ADMIN");
+        user.setActive(true);
+        user = userRepository.save(user);
+        if (created) {
+            log.info("Created bootstrap ADMIN account {}", email);
+        } else {
+            log.info("Synchronized bootstrap ADMIN account {}", email);
+        }
+        for (User other : userRepository.findAll()) {
+            if (other.isAdmin() && other.isActive() && !other.getId().equals(user.getId())) {
+                other.setActive(false);
+                userRepository.save(other);
+                log.info("Deactivated superseded ADMIN account {}", other.getId());
+            }
+        }
     }
 
     private void createUserIfConfigured(String rawEmail, String password, String displayName, String role) {
