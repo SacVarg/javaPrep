@@ -116,7 +116,7 @@ Observed result:
   - Backend surefire: 66 tests, 0 failures, 0 errors, 0 skipped.
   - Backend failsafe: `PostgresTestcontainersIT` **1 test run, 0 failures, 0 skipped** — started `postgres:17-alpine`, applied Flyway, seeded content and served authenticated curriculum requests.
   - Frontend: `npm ci`, 11 tests passed, production build succeeded.
-- CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v7`, `setup-node@v7`, `upload-artifact@v7`) and a `containers` job now builds both Docker images.
+- CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v6`, `setup-node@v7`, `upload-artifact@v7`) and a `containers` job now builds both Docker images.
 - See `docs/COMPLETION_GUIDE.md` for the Cloudflare Pages + Render + Neon deployment walkthrough and a prioritized plan to close the remaining limitations.
 - `BUILD SUCCESS`.
 
