@@ -16,6 +16,7 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: ./backend
     plan: free
+    region: singapore # matches Neon ap-southeast-1
     healthCheckPath: /api/health
     envVars:
       - key: SPRING_PROFILES_ACTIVE
