@@ -64,6 +64,16 @@ jobs:
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
+      - name: Verify GitHub Pages subpath bundle
+        working-directory: frontend
+        env:
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+          VITE_API_BASE_URL: https://api.example.invalid
+        run: |
+          npm run build
+          grep -q "/${{ github.event.repository.name }}/assets/" dist/index.html
+          cp dist/index.html dist/404.html
+          test -f dist/404.html
 
   containers:
     name: Container image builds

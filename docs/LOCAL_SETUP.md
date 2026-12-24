@@ -88,7 +88,7 @@ Optional `.env` in `frontend/` (or build-time env):
 VITE_API_BASE_URL=http://localhost:8080
 ```
 
-Leave empty when using the Vite proxy or same-origin nginx deployment. Set it when the SPA is hosted on a different origin than the API (e.g. Cloudflare Pages + Render); remember to add the SPA origin to `APP_CORS_ALLOWED_ORIGINS`.
+Leave empty when using the Vite proxy or same-origin nginx deployment. Set it when the SPA is hosted on a different origin than the API (e.g. GitHub Pages + Render); remember to add the frontend origin (not the `/javaPrep/` path) to `APP_CORS_ALLOWED_ORIGINS`, and set `VITE_BASE_PATH=/javaPrep/` for a GitHub Pages project site.
 
 ## 4. Admin access (optional)
 

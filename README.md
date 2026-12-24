@@ -5,6 +5,7 @@ An AI-assisted preparation platform for Java backend interviews. It combines a s
 - **Frontend:** React 18, TypeScript, Vite 5, Tailwind CSS 3, React Router 6, TanStack Query 5, Monaco Editor (bundled locally), custom SVG charts.
 - **Backend:** Java 21, Spring Boot 3.3, Spring Security (JWT), Spring Data JPA/Hibernate, Flyway, PostgreSQL 17, springdoc OpenAPI.
 - **Optional AI:** OpenAI-compatible chat completions for mock-interview evaluation and the study assistant. Everything core works without any AI key; when AI is missing the UI says so and rule-based evaluation is clearly labeled as heuristic.
+- **Recommended free-tier deployment:** GitHub Pages (frontend) + Render (backend Docker service) + Neon (PostgreSQL). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/COMPLETION_GUIDE.md](docs/COMPLETION_GUIDE.md).
 
 ## Quick start (local)
 
@@ -27,7 +28,7 @@ npm run dev
 
 Open http://localhost:5173 and register an account. Seeded content is available immediately.
 
-See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Docker/Cloudflare/Render/Neon instructions and [docs/PROJECT_PROGRESS.md](docs/PROJECT_PROGRESS.md) for an honest status report.
+See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for Docker/GitHub Pages/Render/Neon instructions and [docs/PROJECT_PROGRESS.md](docs/PROJECT_PROGRESS.md) for an honest status report.
 
 ## Feature map
 
@@ -67,7 +68,7 @@ backend/    Spring Boot modular monolith, Flyway schema, YAML seed content, test
 frontend/   React/TypeScript SPA
 docs/       Architecture, API, database, setup, deployment, content and progress docs
 scripts/    Smoke test and local verification helpers
-.github/    CI workflow (PostgreSQL service + backend verify + frontend tests/build)
+.github/    CI workflow and GitHub Pages frontend deployment workflow
 ```
 
 ## Honest limitations
@@ -78,7 +79,7 @@ scripts/    Smoke test and local verification helpers
 - Testcontainers integration test requires Docker; the local environment used for verification had no Docker so it was skipped locally, but it passes in GitHub Actions CI after the Testcontainers 1.21.4 upgrade.
 - Rate limiting and ingestion throttling are in-process (fine for a single instance; use a shared store for multi-instance deployments).
 - No email verification, password reset or refresh-token rotation yet.
-- Cloud deployment (Cloudflare Pages / Render / Neon) was prepared as configuration and docs but not executed because this environment had no provider credentials.
+- Cloud deployment (GitHub Pages / Render / Neon) was prepared as configuration and docs but not executed because this environment had no provider credentials. `.github/workflows/pages.yml` is configured for the `/javaPrep/` GitHub Pages subpath and skips until the `VITE_API_BASE_URL` repository variable is set.
 
 ## Documentation
 
@@ -89,4 +90,4 @@ scripts/    Smoke test and local verification helpers
 - [Deployment](docs/DEPLOYMENT.md)
 - [Content guidelines](docs/CONTENT_GUIDELINES.md)
 - [Project progress](docs/PROJECT_PROGRESS.md)
-- [Completion guide](docs/COMPLETION_GUIDE.md) — Cloudflare Pages / Render / Neon deployment and limitation remediation roadmap
+- [Completion guide](docs/COMPLETION_GUIDE.md) — GitHub Pages / Render / Neon deployment and limitation remediation roadmap

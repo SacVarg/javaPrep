@@ -10,6 +10,8 @@ import App from './App';
 import { AuthProvider } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 
+const basename = import.meta.env.BASE_URL.replace(/\/+$/, '') || '/';
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -27,7 +29,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <BrowserRouter>
+        <BrowserRouter basename={basename}>
           <AuthProvider>
             <App />
           </AuthProvider>

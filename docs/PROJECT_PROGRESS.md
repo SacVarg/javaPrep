@@ -1,6 +1,6 @@
 # Project Progress & Verification Report
 
-Last verified: 2026-12-24 (local verification environment)
+Last verified: 2026-12-24 (local verification environment; GitHub Pages workflow configuration added)
 
 This document records what is implemented, what was actually executed and observed, and what remains. It intentionally separates **verified** work from **prepared but not executed** work.
 
@@ -13,7 +13,7 @@ The application is implemented as a working full-stack project:
 - **Content loaded into a real PostgreSQL 17 database:** 18 subjects, 92 questions (each with quick/detailed/real-world answers), 19 coding problems, 10 SQL exercises, 8 system-design problems, 12 production scenarios and 44 learning resources.
 - **Tests:** 66/66 backend unit/integration tests pass locally; the 1 additional Testcontainers IT is skipped locally (no Docker) but **passed in GitHub Actions CI** against `postgres:17-alpine` (67 backend tests total in CI). 11/11 frontend Vitest/Testing Library tests pass; frontend production build succeeds. CI workflow [run 51496038361](https://github.com/SacVarg/javaPrep/actions/runs/51496038361) is green across backend tests, frontend tests/build and Docker image builds for both services.
 - **Runtime smoke test:** passed against the packaged Spring Boot jar connected to PostgreSQL.
-- **Not executed:** local `docker compose up`, cloud deployment to Cloudflare/Render/Neon, and live external AI provider calls. There was no Docker daemon or provider credentials in the local verification environment.
+- **Not executed:** local `docker compose up`, cloud deployment to GitHub Pages/Render/Neon, and live external AI provider calls. There was no Docker daemon or provider credentials in the local verification environment. The GitHub Pages deployment workflow is configured and its subpath build is verified in CI, but the live Pages deployment awaits the repository variable and provider accounts.
 
 ## 2. Implemented files
 
@@ -26,9 +26,11 @@ The application is implemented as a working full-stack project:
 | `.env.example` | Documented non-secret environment template |
 | `render.yaml` | Render Blueprint: backend Docker web service only; expects external Neon/Render PostgreSQL credentials |
 | `frontend/Dockerfile`, `frontend/nginx.conf` | SPA build and production nginx (same-origin `/api` proxy) |
-| `frontend/wrangler.toml`, `frontend/public/_redirects`, `frontend/public/_headers` | Cloudflare Pages build/redirect/security-header configuration |
-| `backend/Dockerfile`, `backend/.dockerignore`, `frontend/.dockerignore`, `.gitignore` | Container and repository hygiene |
-| `.github/workflows/ci.yml` | CI: backend Maven verify with PostgreSQL 17 + frontend npm test/build |
+| `frontend/wrangler.toml`, `frontend/public/_redirects`, `frontend/public/_headers` | Optional Cloudflare Pages alternative build/redirect/security-header configuration |
+| `frontend/vite.config.ts`, `frontend/src/main.tsx` | Configurable Vite base path and Router `basename` for GitHub Pages subpath hosting |
+| `backend/Dockerfile`, `backend/.dockerignore`, `frontend/.dockerignore`, `.gitignore` | Container and repository hygiene (JVM heap capped at 60% for small Render instances) |
+| `.github/workflows/ci.yml` | CI: backend Maven verify with PostgreSQL 17 + frontend npm test/build + GitHub Pages subpath build + Docker image builds |
+| `.github/workflows/pages.yml` | GitHub Pages deployment for the frontend (`VITE_BASE_PATH=/<repo>/`, `404.html` SPA fallback, `.nojekyll`) |
 | `scripts/smoke-test.sh` | Authenticated end-to-end runtime API smoke script |
 | `scripts/verify-local.sh` | Convenience wrapper for backend verify, frontend tests and build |
 | `docs/ARCHITECTURE.md` | Module map, security, SSRF/AI/revision/roadmap design, trade-offs |
@@ -38,7 +40,7 @@ The application is implemented as a working full-stack project:
 | `docs/DEPLOYMENT.md` | Free-tier deployment instructions, production env, hardening and CI/CD |
 | `docs/CONTENT_GUIDELINES.md` | Seed schema, quality bar and honest content-volume note |
 | `docs/PROJECT_PROGRESS.md` | This verification and remaining-work report |
-| `docs/COMPLETION_GUIDE.md` | Step-by-step Cloudflare Pages + Render + Neon deployment and limitation remediation roadmap |
+| `docs/COMPLETION_GUIDE.md` | Step-by-step GitHub Pages + Render + Neon deployment and limitation remediation roadmap |
 
 ### Backend (`backend/src/main/java/com/academy/`)
 
@@ -117,7 +119,8 @@ Observed result:
   - Backend failsafe: `PostgresTestcontainersIT` **1 test run, 0 failures, 0 skipped** — started `postgres:17-alpine`, applied Flyway, seeded content and served authenticated curriculum requests.
   - Frontend: `npm ci`, 11 tests passed, production build succeeded.
 - CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v6`, `setup-node@v7`, `upload-artifact@v7`). A `containers` job now builds both Docker images (`backend/Dockerfile` and `frontend/Dockerfile`) on push; this verified both image builds in CI.
-- See `docs/COMPLETION_GUIDE.md` for the Cloudflare Pages + Render + Neon deployment walkthrough and a prioritized plan to close the remaining limitations.
+- See `docs/COMPLETION_GUIDE.md` for the GitHub Pages + Render + Neon deployment walkthrough and a prioritized plan to close the remaining limitations.
+- CI frontend job additionally verifies the GitHub Pages subpath build (`VITE_BASE_PATH=/<repo>/`), and `.github/workflows/pages.yml` deploys the frontend when the `VITE_API_BASE_URL` repository variable and Pages source are configured.
 - `BUILD SUCCESS`.
 
 ### Frontend tests and build
@@ -147,7 +150,7 @@ Observed result:
 | --- | --- | --- |
 | Local `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI `containers` job builds both images successfully. The full compose stack has not been started |
 | Local Testcontainers execution | No Docker socket locally; the test was skipped there | `PostgresTestcontainersIT` ran and passed in GitHub Actions CI (see above) after upgrading Testcontainers to 1.21.4 |
-| Cloud deployment to Render / Cloudflare Pages or GitHub Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml` (backend-only Blueprint), `wrangler.toml`, `_redirects`, `_headers`, and the step-by-step guides in `docs/COMPLETION_GUIDE.md` and `docs/DEPLOYMENT.md` |
+| Cloud deployment to Render / GitHub Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml` (backend-only Blueprint), `.github/workflows/pages.yml` (GitHub Pages frontend with `/javaPrep/` base path), and the step-by-step guides in `docs/COMPLETION_GUIDE.md` and `docs/DEPLOYMENT.md` |
 | Live AI provider call (chat / AI mock evaluation) | No `AI_API_KEY` configured | Provider abstraction, status/config/chat endpoints, quota tracking, strict response validation and graceful 409/429 behavior verified; rule-based evaluator tested |
 | `scripts/verify-local.sh` as a single wrapper | Individual commands were run separately | Script present; same commands passed individually |
 | Browser E2E/visual testing | No browser automation suite was added | Vitest/RTL tests for API client, UI primitives and login flow; TypeScript and production build pass |
@@ -167,7 +170,7 @@ Observed result:
 
 ## 7. Suggested next steps (priority order)
 
-1. Deploy backend/database and frontend with real provider dashboards; set `APP_JWT_SECRET`, `APP_CORS_ALLOWED_ORIGINS`, bootstrap admin, then verify `/api/health` and `/actuator/health`.
+1. Deploy the backend on Render + Neon, set Render `APP_CORS_ALLOWED_ORIGINS=https://sacvarg.github.io`, then set GitHub repository variable `VITE_API_BASE_URL` to the Render URL, enable GitHub Pages source "GitHub Actions", and run the Pages workflow. Verify `/api/health`, `/actuator/health`, `/javaPrep/` deep links, CORS and admin bootstrap.
 2. Expand question/coding/design/scenario seeds deliberately with subject-specific depth.
 3. Run a full `docker compose up` smoke test where Docker is available and add image vulnerability scanning; consider pinning GitHub Actions by commit SHA for stricter supply-chain policy.
 4. Add shared rate-limit storage and background processing for ingestion/AI if running more than one instance or under meaningful load.

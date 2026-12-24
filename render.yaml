@@ -1,12 +1,13 @@
 # Render Blueprint — backend only, with an external PostgreSQL database (Neon recommended).
-# Frontend is deployed separately (Cloudflare Pages or GitHub Pages).
+# Frontend is deployed separately on GitHub Pages (recommended) or Cloudflare Pages.
 #
 # Dashboard: New > Blueprint > select this repository.
 # You will be prompted for sync:false values:
 #   DB_URL       e.g. jdbc:postgresql://ep-xxxx.region.aws.neon.tech/neondb?sslmode=require
 #   DB_USERNAME  Neon role (e.g. neondb_owner)
 #   DB_PASSWORD  Neon password
-#   APP_CORS_ALLOWED_ORIGINS  exact frontend origin, e.g. https://java-prep.pages.dev
+#   APP_CORS_ALLOWED_ORIGINS  exact frontend origin, e.g. https://sacvarg.github.io
+#                            (GitHub Pages origin only: do NOT include /javaPrep/ or a trailing slash)
 # Optional: APP_BOOTSTRAP_ADMIN_EMAIL / APP_BOOTSTRAP_ADMIN_PASSWORD, AI_API_KEY.
 services:
   - type: web
