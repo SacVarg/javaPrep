@@ -43,7 +43,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     try {
-      const res = await api<AuthResponse>('/api/auth/login', { method: 'POST', body: { email, password } });
+      const res = await api<AuthResponse>('/api/auth/login', {
+        method: 'POST',
+        body: { email, password },
+        // A sleeping Render instance can return 502 or reject the request for ~1-2 minutes.
+        retries: 25,
+        retryDelayMs: 3000,
+      });
       setToken(res.token);
       setUser(res.user);
       return res.user;

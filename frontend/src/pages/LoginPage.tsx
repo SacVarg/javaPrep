@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, BookOpen, Code2, Layers, ListChecks, MessageSquare } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { ApiError } from '../services/api';
+import { ApiError, warmUpBackend } from '../services/api';
 
 export function AuthShell({ children, title, subtitle }: { children: React.ReactNode; title: string; subtitle: string }) {
   return (
@@ -64,17 +64,26 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [waking, setWaking] = useState(false);
+
+  useEffect(() => {
+    void warmUpBackend();
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSubmitting(true);
+    setWaking(false);
+    const wakeTimer = window.setTimeout(() => setWaking(true), 4000);
     try {
       await login(email.trim(), password);
       navigate('/dashboard');
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to sign in. Is the backend running?');
+      setError(err instanceof ApiError ? err.message : 'Unable to sign in. Please check your connection and try again.');
     } finally {
+      window.clearTimeout(wakeTimer);
+      setWaking(false);
       setSubmitting(false);
     }
   };
@@ -92,8 +101,13 @@ export default function LoginPage() {
         </div>
         {error && <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-600 dark:text-rose-300">{error}</div>}
         <button type="submit" disabled={submitting} className="btn-primary w-full">
-          {submitting ? 'Signing in…' : 'Sign in'} <ArrowRight className="h-4 w-4" />
+          {submitting ? (waking ? 'Waking up server…' : 'Signing in…') : 'Sign in'} <ArrowRight className="h-4 w-4" />
         </button>
+        {submitting && waking && (
+          <p className="text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
+            The server is starting up. The first request can take up to a minute.
+          </p>
+        )}
       </form>
       <p className="mt-6 text-center text-xs leading-5 text-slate-500 dark:text-slate-400">
         Need access? Ask an administrator to create an account for you.

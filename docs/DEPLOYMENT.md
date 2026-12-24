@@ -59,7 +59,7 @@ curl https://<api-service>.onrender.com/api/health
 curl https://<api-service>.onrender.com/actuator/health
 ```
 
-Flyway migrates and the seeder loads content on first start. Free Render services sleep on idle; the first request may take ~30–60s to wake.
+Flyway migrates and the seeder loads content on first start. Free Render services sleep on idle; the first request can take 1–2 minutes and may temporarily return 502 while the instance wakes. The login page warms the backend on load, retries during cold starts and shows a "Waking up server…" status. `.github/workflows/keepalive.yml` also pings `/api/health` every 5 minutes so the free instance stays awake when Actions schedules run on time.
 
 > **Note:** Keep the Neon host direct (no `-pooler`) for the first Flyway migration; you may switch to the pooled host afterwards. `DatabaseUrlEnvironmentPostProcessor` also accepts provider-native `postgres://...` / `postgresql://...` URLs and converts them to JDBC URLs. For detailed Neon/Render steps, see `docs/COMPLETION_GUIDE.md`.
 

@@ -64,12 +64,34 @@ describe('API client', () => {
     await expect(api('/api/notes/QUESTION/1', { method: 'DELETE' })).resolves.toBeUndefined();
   });
 
-  it('handles non-JSON error responses with a fallback message', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('Bad Gateway', { status: 502, headers: { 'Content-Type': 'text/plain' } })));
+  it('returns a friendly ApiError for HTML gateway errors instead of dumping the HTML page', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html><body>502 Bad Gateway</body></html>', { status: 502, headers: { 'Content-Type': 'text/html' } })));
     const err = await api('/api/health').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     const apiError = err as ApiError;
     expect(apiError.status).toBe(502);
-    expect(apiError.code).toBe('ERROR');
+    expect(apiError.code).toBe('SERVICE_UNAVAILABLE');
+    expect(apiError.message).toMatch(/starting up or temporarily unavailable/i);
+  });
+
+  it('retries transient gateway failures and network errors when retries are requested', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502, headers: { 'Content-Type': 'text/html' } }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/api/auth/login', { method: 'POST', body: {}, retries: 2, retryDelayMs: 1 })).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('turns network failures into a readable ApiError', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const err = await api('/api/auth/login', { method: 'POST', body: {} }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    const apiError = err as ApiError;
+    expect(apiError).toMatchObject({ status: 0, code: 'NETWORK_ERROR' });
+    expect(apiError.message).toMatch(/unable to reach the server/i);
   });
 });
