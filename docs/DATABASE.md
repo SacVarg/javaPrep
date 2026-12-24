@@ -1,0 +1,94 @@
+# Database
+
+PostgreSQL 17 is the only required datastore. Schema is managed exclusively by Flyway (`backend/src/main/resources/db/migration/V1__init_schema.sql`). Hibernate runs with `ddl-auto: validate`; it never mutates the schema.
+
+Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL may be provided directly (`jdbc:postgresql://...`) or as a provider-native `postgres://` / `postgresql://` URL — `DatabaseUrlEnvironmentPostProcessor` normalizes it to `jdbc:postgresql://` at startup.
+
+## Conventions
+
+- Surrogate `BIGSERIAL` primary keys; human-facing `slug` unique where content is addressable.
+- Foreign keys are plain ID columns (no JPA `@ManyToOne`) to keep entities explicit and queries predictable.
+- List-like fields are stored as JSON text (`*_json`) and parsed with bounded helpers; tags are comma-separated text.
+- Timestamps are `TIMESTAMPTZ` in UTC; dates use `DATE`.
+- Check constraints and unique constraints enforce enum-like values and ownership uniqueness (e.g. one progress row per `(user_id, entity_type, entity_id)`).
+
+## Tables
+
+### Identity and accounts
+| Table | Purpose | Notable constraints |
+| --- | --- | --- |
+| `users` | Account, role (`USER`/`ADMIN`), profile/goals | unique `email`; daily goal, target role/date |
+| `audit_logs` | Security/business audit trail | indexed by user and time |
+
+### Curriculum
+| Table | Purpose |
+| --- | --- |
+| `subjects` | 18 subjects with category, icon, color, ordering |
+| `topics` | Topics within subjects (indexed by subject) |
+| `subtopics` | Optional subtopic layer under topics |
+| `questions` | Question text, difficulty, experience level, type, Java/Spring versions, tags; indexed by subject/topic/difficulty/type |
+| `question_answers` | Three answer formats per question (`QUICK`, `DETAILED`, `REAL_WORLD`) |
+| `follow_up_questions` | Follow-up prompt + answer per question |
+| `question_relations` | Related question links with relation type |
+
+### Practice content
+| Table | Purpose |
+| --- | --- |
+| `coding_problems` | Problem statement, constraints, examples, starter code, hints, complexities, edge cases, optional Java/optimized solutions |
+| `coding_test_cases` | Input, expected output, explanation per problem |
+| `coding_attempts` | User-submitted code, self-reported pass flag, notes, time spent (never executed server-side) |
+| `sql_exercises` | Description, schema, sample data, expected result, hint, solution, explanation |
+| `system_design_problems` | HLD/LLD fields: requirements, NFRs, capacity, architecture, API, DB design, scaling, failure, security, bottlenecks, trade-offs, Java sketch |
+| `production_scenarios` | Incident story fields: symptoms, questions, investigation, tools, root causes, steps, resolution, prevention, interview answer |
+| `learning_resources` | Curated/ingested resources: URL, title, publisher, author, summary, source type, attribution |
+| `resource_ingestion_jobs` | Ingestion history with status, HTTP code, error message, resulting resource |
+
+### Learning state
+| Table | Purpose | Notable constraints |
+| --- | --- | --- |
+| `user_progress` | One row per `(user, entity_type, entity_id)` with status, confidence, attempts, SM-2 fields (`ease_factor`, `interval_days`, `repetitions`, `next_review_at`) | unique `(user_id, entity_type, entity_id)`; indexed for due queries |
+| `user_question_attempts` | Question attempt history (rating, confidence, answer text, time, source) | indexed by user/time and question |
+| `revision_schedule` | Revision queue entries by scheduled date/status | indexed `(user_id, scheduled_date, status)` |
+| `learning_paths` | Generated roadmap metadata (goal, dates, daily minutes, status) | indexed by user |
+| `learning_tasks` | Daily tasks linked optionally to subject/topic/question/coding/design/scenario | indexed `(path_id, scheduled_date)` |
+| `bookmarks` | User bookmarks per entity | unique per user/entity |
+| `personal_notes` | Private notes per entity | unique per user/entity |
+
+### Mock interviews
+| Table | Purpose |
+| --- | --- |
+| `mock_interviews` | Session mode, evaluator (`RULE_BASED`/`AI`), status, progress index, total score |
+| `mock_interview_questions` | Selected question sequence per session, asked/answered timestamps |
+| `mock_interview_answers` | Answer text, five score dimensions, overall score, feedback, missing concepts JSON, model answer, evaluator |
+
+### AI
+| Table | Purpose |
+| --- | --- |
+| `ai_provider_configuration` | Single active provider row: name, base URL, model, key env var name, limits; **no API key** |
+| `ai_usage` | Per-request usage/quota record (user, provider, endpoint, success, error) |
+
+## Migrations
+
+- `V1__init_schema.sql` creates all tables, indexes, check constraints and the default AI provider configuration row.
+- Add new migrations as `V2__description.sql` etc.; never edit an applied migration.
+- Seed content is **not** in migrations. It is loaded idempotently by `ContentSeeder` from YAML at startup (`APP_SEED_ENABLED`).
+
+## Seeded data (actual)
+
+| Entity | Count |
+| --- | --- |
+| Subjects | 18 (topics/subtopics nested) |
+| Questions | 92 (each with 3 answer formats, follow-ups, references) |
+| Coding problems | 19 |
+| SQL exercises | 10 |
+| System design problems | 8 (4 HLD + 4 LLD) |
+| Production scenarios | 12 |
+| Learning resources | 44 |
+
+Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. Content is intentionally smaller than a commercial question bank — see `docs/PROJECT_PROGRESS.md`.
+
+## Backup/operations notes
+
+- On managed Postgres (Neon/Render) rely on provider backups/PITR.
+- Seed rollback: drop/recreate schema and set `APP_SEED_ENABLED=false` to run empty; not recommended for production content changes without a migration plan.
+- `GET /api/health` (liveness) and `/actuator/health` (includes DB check) are available for probes.

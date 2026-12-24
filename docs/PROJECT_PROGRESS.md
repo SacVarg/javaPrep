@@ -1,0 +1,163 @@
+# Project Progress & Verification Report
+
+Last verified: 2026-12-24 (local verification environment)
+
+This document records what is implemented, what was actually executed and observed, and what remains. It intentionally separates **verified** work from **prepared but not executed** work.
+
+## 1. Current status
+
+The application is implemented as a working full-stack project:
+
+- **Frontend:** 28 page modules plus layout, contexts, API client, reusable UI and tests (React 18 + TypeScript + Vite 5 + Tailwind 3).
+- **Backend:** 29 PostgreSQL tables, 57 route mappings, JWT security, rate limiting, Flyway migrations, YAML seeding, spaced repetition, roadmaps, mock interviews, optional AI integration and SSRF-safe resource ingestion (Java 21 + Spring Boot 3.3.5).
+- **Content loaded into a real PostgreSQL 17 database:** 18 subjects, 92 questions (each with quick/detailed/real-world answers), 19 coding problems, 10 SQL exercises, 8 system-design problems, 12 production scenarios and 44 learning resources.
+- **Tests:** 66/66 backend unit/integration tests pass; 1 additional Testcontainers integration test is wired but skipped locally because Docker is not installed; 11/11 frontend Vitest/Testing Library tests pass; frontend production build succeeds.
+- **Runtime smoke test:** passed against the packaged Spring Boot jar connected to PostgreSQL.
+- **Not executed:** Docker image builds/compose, cloud deployment to Cloudflare/Render/Neon, and live external AI provider calls. There were no Docker daemon or provider credentials in the verification environment.
+
+## 2. Implemented files
+
+### Root and operations
+
+| Path | Purpose |
+| --- | --- |
+| `README.md` | Project overview, feature map, quick start, honest limitations |
+| `docker-compose.yml` | Local full-stack stack (PostgreSQL + backend + nginx frontend) |
+| `.env.example` | Documented non-secret environment template |
+| `render.yaml` | Render Blueprint: PostgreSQL + backend Docker service + static site |
+| `frontend/Dockerfile`, `frontend/nginx.conf` | SPA build and production nginx (same-origin `/api` proxy) |
+| `frontend/wrangler.toml`, `frontend/public/_redirects`, `frontend/public/_headers` | Cloudflare Pages build/redirect/security-header configuration |
+| `backend/Dockerfile`, `backend/.dockerignore`, `frontend/.dockerignore`, `.gitignore` | Container and repository hygiene |
+| `.github/workflows/ci.yml` | CI: backend Maven verify with PostgreSQL 17 + frontend npm test/build |
+| `scripts/smoke-test.sh` | Authenticated end-to-end runtime API smoke script |
+| `scripts/verify-local.sh` | Convenience wrapper for backend verify, frontend tests and build |
+| `docs/ARCHITECTURE.md` | Module map, security, SSRF/AI/revision/roadmap design, trade-offs |
+| `docs/DATABASE.md` | Schema tables, conventions, migrations and seeded data counts |
+| `docs/API.md` | Endpoint reference, payloads, enums and error envelope |
+| `docs/LOCAL_SETUP.md` | Local prerequisites, commands, env vars, tests and troubleshooting |
+| `docs/DEPLOYMENT.md` | Free-tier deployment instructions, production env, hardening and CI/CD |
+| `docs/CONTENT_GUIDELINES.md` | Seed schema, quality bar and honest content-volume note |
+| `docs/PROJECT_PROGRESS.md` | This verification and remaining-work report |
+
+### Backend (`backend/src/main/java/com/academy/`)
+
+**Configuration, common, security, seeding**
+
+- `configuration/`: `SecurityConfig`, `AppProperties`, `DatabaseUrlEnvironmentPostProcessor` (normalizes `postgres://` / `postgresql://` to JDBC), bootstrap admin/demo user creation, Spring factories registration.
+- `common/`: API error envelope and exception handler, pagination response, enums, JSON/text helpers, audit log service/entity/repository.
+- `auth/`: register/login/me/change-password, BCrypt passwords, JWT HS256 issue/parse, auth rate limiting filter/service, request validation.
+- `seed/`: idempotent YAML `ContentSeeder` covering subjects, questions/answers/follow-ups/relations, coding problems/test cases, SQL exercises, system design, scenarios and resources.
+- `health/`: `GET /api/health` liveness endpoint plus Spring Actuator health.
+
+**Domain modules**
+
+- `user/`: profile/goals, bookmarks, personal notes, entity title resolution for mixed entity types.
+- `question/`: subjects, topics, subtopics, question list/filter/detail/adjacent, attempt recording, progress update, answer formats and follow-ups.
+- `coding/`: coding problem list/detail/topic list, hidden solution until `includeSolution=true`, attempt recording, SQL exercise list/detail.
+- `systemdesign/`: HLD/LLD list/detail with progress, bookmarks and notes.
+- `scenario/`: production troubleshooting scenarios list/detail.
+- `learning/`: generic progress, spaced-repetition service integration, roadmap generation, task updates and roadmap adaptation.
+- `revision/`: due queue, review submission, upcoming schedule and revision stats.
+- `interview/`: mock interview session creation (13 modes), question sequencing, answer submission, finish-early, rule-based evaluator and optional AI evaluator path; sessions feed attempts into the revision engine.
+- `ai/`: provider status/config, OpenAI-compatible chat client, assistant chat endpoint (`/api/ai/chat`), admin config endpoints, usage/quota tracking. No API key is stored in or returned from the database.
+- `resource/`: curated resource listing/detail, manual resource creation, admin URL ingestion, SSRF validator (scheme/userinfo/port/host/DNS/redirect/robots/content-type/size/timeout checks), HTML metadata extraction, ingestion job history.
+- `dashboard/`: readiness summary, counts, weak/strong topics, upcoming revisions, recent activity, streak and goals.
+- `analytics/`: daily activity, subject mastery, difficulty breakdown, coding, mock trend, revision health and streaks.
+- `search/`: cross-entity search with type filter, pagination and client routes.
+
+### Frontend (`frontend/src/`)
+
+- Core: `main.tsx`, `App.tsx` (all routes + auth guards), `monaco.ts` (locally bundled Monaco + worker), `index.css`, `vite-env.d.ts`.
+- API/types: `services/api.ts` (Bearer token, JSON, query params, `ApiError`, 401 broadcast), `types/api.ts`.
+- Contexts/components: `AuthContext`, `ThemeContext`, `Layout` (grouped sidebar with dynamic curriculum links, mobile drawer, global search, theme toggle), `components/ui.tsx` primitives (badges, cards, tabs, progress, toast, markdown renderer, empty/error/loading states), `components/nav.ts`.
+- Pages (28):
+  - Auth: `LoginPage`, `RegisterPage`
+  - Overview: `DashboardPage`, `AnalyticsPage`
+  - Curriculum/questions: `SubjectsPage`, `SubjectDetailPage`, `QuestionsPage`, `QuestionDetailPage`
+  - Practice: `CodingPage`, `CodingProblemPage` (Monaco editor draft, hints, solution reveal, attempt), `SqlPage`, `SystemDesignPage`, `SystemDesignDetailPage`, `ScenariosPage`, `ScenarioDetailPage`, `MockInterviewsPage`, `MockInterviewSessionPage`
+  - Study plan: `RevisionPage`, `RoadmapsPage`, `RoadmapDetailPage`, `ResourcesPage`, `BookmarksPage`, `NotesPage`
+  - Workspace/admin: `SearchPage`, `AssistantPage`, `ProfilePage`, `SettingsPage`, `AdminPage`
+- Tests: `src/test/setup.ts`, `api.test.ts`, `ui.test.tsx`, `LoginPage.test.tsx`.
+
+## 3. Schema (verified from Flyway migration)
+
+`backend/src/main/resources/db/migration/V1__init_schema.sql` creates **29 tables**:
+
+- Identity: `users`, `audit_logs`
+- Curriculum: `subjects`, `topics`, `subtopics`, `questions`, `question_answers`, `follow_up_questions`, `question_relations`
+- Practice content: `coding_problems`, `coding_test_cases`, `coding_attempts`, `sql_exercises`, `system_design_problems`, `production_scenarios`, `learning_resources`, `resource_ingestion_jobs`
+- Learning state: `user_progress`, `user_question_attempts`, `revision_schedule`, `learning_paths`, `learning_tasks`, `bookmarks`, `personal_notes`
+- Mock interviews: `mock_interviews`, `mock_interview_questions`, `mock_interview_answers`
+- AI: `ai_provider_configuration`, `ai_usage`
+
+Hibernate uses `ddl-auto: validate`; Flyway owns all schema changes.
+
+## 4. Verification actually run
+
+### Backend tests
+
+Command (with the environment's required `LD_PRELOAD` shim for Java 21 on this host):
+
+```bash
+cd backend
+LD_PRELOAD=/tmp/fixexec/fixexec.so mvn -B verify
+```
+
+Observed result:
+
+- **Surefire (unit + API integration): 66 tests run, 0 failures, 0 errors, 0 skipped** — includes `AcademyApiIntegrationTest` (10 full MockMvc API flow tests against PostgreSQL `academy_test`), URL safety (28), robots parsing (6), JWT (6), spaced repetition (8), rule-based evaluator (4), DB URL normalization (4).
+- **Failsafe Testcontainers: 1 test skipped** (`PostgresTestcontainersIT`, `@Testcontainers(disabledWithoutDocker = true)`) because no Docker socket exists here. It is not reported as passing locally; CI runners with Docker execute it.
+- `BUILD SUCCESS`.
+
+### Frontend tests and build
+
+```bash
+cd frontend
+npm test
+npm run build
+```
+
+Observed result:
+
+- **Vitest: 3 test files, 11 tests passed, 0 failed** (`api.test.ts` 5, `ui.test.tsx` 4, `LoginPage.test.tsx` 2).
+- `tsc --noEmit` and Vite production build succeeded; 1666 modules transformed.
+- Vite emits a chunk-size warning for the locally bundled Monaco editor (~3.9 MB raw / ~996 KB gzip, split into its own `monaco` chunk). This is a performance note, not a build failure.
+
+### Runtime verification
+
+- Started the packaged jar with the `local` profile against PostgreSQL 17.
+- Seed log observed: `Content seed complete in 2210 ms: 92 questions, 19 coding problems, 10 SQL exercises, 8 system design problems, 12 scenarios, 44 resources, 0 cross-links`.
+- `scripts/smoke-test.sh` completed successfully: health, auth/register/me, curriculum, question attempts, coding problems, SQL, system design, scenarios, resources, revision due, roadmaps, bookmarks, notes, dashboard, analytics, search and AI status all returned expected successful responses; attempt recording returned success.
+- Without `AI_API_KEY`, `GET /api/ai/status` reports `keyConfigured=false` / `available=false`; `POST /api/ai/chat` was verified to return HTTP 409 with code `AI_NOT_CONFIGURED` instead of fabricated output. Rule-based mock interviews remain available.
+
+## 5. Not verified / not executed
+
+| Item | Why | What exists instead |
+| --- | --- | --- |
+| Docker image builds and `docker compose up` | No Docker daemon in the verification environment | Dockerfiles, compose file, nginx config were written and reviewed; CI does not build images |
+| Cloud deployment to Render / Cloudflare Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml`, `wrangler.toml`, `_redirects`, `_headers`, `docs/DEPLOYMENT.md` step-by-step instructions |
+| Live AI provider call (chat / AI mock evaluation) | No `AI_API_KEY` configured | Provider abstraction, status/config/chat endpoints, quota tracking, strict response validation and graceful 409/429 behavior verified; rule-based evaluator tested |
+| `scripts/verify-local.sh` as a single wrapper | Individual commands were run separately | Script present; same commands passed individually |
+| Browser E2E/visual testing | No browser automation suite was added | Vitest/RTL tests for API client, UI primitives and login flow; TypeScript and production build pass |
+
+## 6. Honest limitations and remaining work
+
+1. **Seed volume is modest.** 92 questions across 18 subjects (~5 per subject) satisfy the "quality over inflated counts" requirement and exercise every feature, but are not a 300+ question commercial bank. Expansion should follow `docs/CONTENT_GUIDELINES.md`.
+2. **No server-side code execution.** Java and SQL practice never run arbitrary user code. Coding attempts are self-reported pass/fail against seeded test cases; SQL exercises show expected results and solutions but do not execute submitted SQL. A sandboxed runner would be a separate, security-sensitive project.
+3. **Single-instance rate limiting.** Auth and ingestion limits are in-process. Multi-instance deployments need Redis/Postgres/shared-gateway limits.
+4. **Auth lifecycle gaps.** No email verification, password-reset flow, refresh-token rotation or token revocation list; changing a password does not invalidate previously issued JWTs before expiry. Tokens live in `localStorage` and are sent as Bearer headers.
+5. **Synchronous external work.** URL ingestion and AI calls run in request threads with timeouts. A production-scale system should move them to a background job queue; ingestion limits (3 redirects, 512 KB body, 64 KB robots, allowed content types) are intentionally conservative.
+6. **AI availability depends on external configuration.** No provider key is bundled. Without it the assistant is unavailable and mock interviews use clearly labeled rule-based heuristics; automated AI evaluation is untested against a live provider in this environment.
+7. **Content claims are not machine-verified for factual correctness.** Seed solutions/explanations were authored and pass schema/seed validation; only the seeded test fixtures and API behavior are automated tests. No automated judge validates every reference solution.
+8. **Cloud and Docker deployment not executed.** Treat deployment configuration as prepared and syntax-reviewed, not proven on the target platforms. First real deploy should verify health, CORS, migrations, seeding, admin bootstrap and registration rate limiting.
+9. **CI workflow not yet observed locally.** It is committed for GitHub Actions; results must be checked on GitHub after push. The Testcontainers IT should execute there when Docker is available.
+10. **Frontend test depth.** 11 focused tests cover core primitives and login; most pages are validated by strict TypeScript compilation, production build and backend smoke tests rather than dedicated component tests. More page-level and accessibility tests would be valuable.
+
+## 7. Suggested next steps (priority order)
+
+1. Push to GitHub and confirm the CI workflow is green, including the Testcontainers IT.
+2. Deploy backend/database and frontend with real provider dashboards; set `APP_JWT_SECRET`, `APP_CORS_ALLOWED_ORIGINS`, bootstrap admin, then verify `/api/health` and `/actuator/health`.
+3. Expand question/coding/design/scenario seeds deliberately with subject-specific depth.
+4. Add shared rate-limit storage and background processing for ingestion/AI if running more than one instance or under meaningful load.
+5. Add email verification/password reset and refresh-token rotation if moving beyond a personal/demo deployment.
+6. Add page-level and E2E browser tests plus a lazy-loaded Monaco route to reduce initial bundle size.

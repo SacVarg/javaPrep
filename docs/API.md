@@ -1,0 +1,179 @@
+# API Reference
+
+Base URL locally: `http://localhost:8080`. All API routes are under `/api`. OpenAPI/Swagger UI is available at `/swagger-ui.html` and `/v3/api-docs`.
+
+## Conventions
+
+- **Auth:** `Authorization: Bearer <jwt>` for every endpoint except `/api/auth/register`, `/api/auth/login`, `/api/health`, `/actuator/health*` and Swagger paths.
+- **Content type:** `application/json` (UTF-8).
+- **Errors:** consistent envelope; HTTP status matches `status`:
+
+```json
+{
+  "timestamp": "2026-12-23T18:40:00Z",
+  "status": 409,
+  "error": "Conflict",
+  "code": "EMAIL_TAKEN",
+  "message": "An account with this email already exists",
+  "path": "/api/auth/register"
+}
+```
+
+Validation failures return 400 with `code: "VALIDATION_ERROR"` and field details. Error responses never include stack traces.
+
+- **Pagination:** page endpoints return `PageResponse<T>`:
+
+```json
+{ "content": [], "page": 0, "size": 20, "totalElements": 0, "totalPages": 0, "first": true, "last": true }
+```
+
+- **Auth response** (register returns 201, login 200):
+
+```json
+{
+  "token": "<jwt>",
+  "tokenType": "Bearer",
+  "expiresAt": "2026-12-24T18:40:00Z",
+  "user": { "id": 1, "email": "you@example.com", "displayName": "Ada", "role": "USER", "dailyGoalMinutes": 30 }
+}
+```
+
+Password rules: 8–72 characters, at least one letter and one number.
+
+## Auth — `/api/auth`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/register` | Body `{email, password, displayName}` → 201 auth response. 409 `EMAIL_TAKEN`. Rate-limited. |
+| POST | `/login` | Body `{email, password}` → 200 auth response. 401 `INVALID_CREDENTIALS`. Rate-limited. |
+| GET | `/me` | Current user profile. |
+| POST | `/change-password` | Body `{currentPassword, newPassword}` → 204. |
+
+## Profile, bookmarks, notes
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/me` | Profile and preparation goals. |
+| PUT | `/api/me` | Body `{displayName?, targetRole?, experienceYears?, dailyGoalMinutes, targetInterviewDate?}` → updated profile. |
+| GET | `/api/bookmarks` | Query `entityType?, search?, page=0, size=20` → paged `BookmarkItem`. |
+| POST | `/api/bookmarks` | Body `{entityType, entityId}` → 201 `BookmarkItem`. Idempotent. |
+| DELETE | `/api/bookmarks/{entityType}/{entityId}` | 204. |
+| GET | `/api/notes` | Query `search?, page=0, size=20` → paged `NoteItem`. |
+| PUT | `/api/notes` | Body `{entityType, entityId, content}`. Blank content deletes the note and returns 204. |
+| DELETE | `/api/notes/{entityType}/{entityId}` | 204. |
+
+`entityType` values: `QUESTION`, `CODING_PROBLEM`, `SYSTEM_DESIGN`, `SCENARIO`, `RESOURCE`, `SQL_EXERCISE`.
+
+## Curriculum and questions
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/subjects` | Subjects with topic/question/attempted/mastered counts. |
+| GET | `/api/subjects/{slug}` | Subject summary + topic hierarchy with subtopics and progress counts. |
+| GET | `/api/questions` | Query `subject, topicId, subtopicId, difficulty, experienceLevel, type, status, bookmarked, search, page=0, size=20, sort=order|difficulty|recent` → paged `QuestionSummary`. |
+| GET | `/api/questions/{idOrSlug}` | Full `QuestionDetail`: three answer formats, practical example, code example, mistakes, expectations, follow-ups, related, references, progress, bookmark, note. |
+| GET | `/api/questions/{idOrSlug}/adjacent` | Previous/next question IDs and slugs. |
+| POST | `/api/questions/{idOrSlug}/attempt` | Body `{rating: 1-5, confidence?: 1-5, answerText?, timeSpentSeconds?}` → updated `ProgressDto`; updates SM-2 schedule. |
+| PUT | `/api/questions/{idOrSlug}/progress` | Body `{status, confidence?}` → `ProgressDto`. |
+
+Filters: `difficulty` = `EASY|MEDIUM|HARD|EXPERT`; `experienceLevel` = `JUNIOR|MID|SENIOR|LEAD|ARCHITECT`; `type` = `CONCEPTUAL|SCENARIO|CODING|ARCHITECTURE|TROUBLESHOOTING`; `status` = `NOT_STARTED|LEARNING|NEEDS_REVISION|MASTERED`.
+
+`ProgressDto`:
+
+```json
+{
+  "entityType": "QUESTION", "entityId": 12, "status": "MASTERED", "confidence": 4,
+  "attemptsCount": 1, "correctCount": 1, "lastReviewedAt": "2026-12-23T18:40:00Z",
+  "nextReviewAt": "2026-12-24T18:40:00Z", "intervalDays": 1, "easeFactor": 2.6, "repetitions": 1
+}
+```
+
+## Coding and SQL
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/coding/problems` | Query `difficulty?, topic?, status?, page, size` → paged summaries. |
+| GET | `/api/coding/topics` | Distinct coding topics. |
+| GET | `/api/coding/problems/{slug}` | Detail; query `includeSolution=true` reveals `javaSolution`/`optimizedSolution` (hidden/null otherwise). |
+| POST | `/api/coding/problems/{slug}/attempts` | Body `{code, selfReportedPassed?, notes?, timeSpentSeconds?}` → `{attemptId, progress}`. The server never executes code. |
+| GET | `/api/sql-exercises` | List SQL exercises with progress status. |
+| GET | `/api/sql-exercises/{slug}` | Detail with schema, sample data, expected result, hint, solution and explanation. |
+
+## System design and production scenarios
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/system-design` | Query `category=HLD|LLD, difficulty?, search?, status?` → list. |
+| GET | `/api/system-design/{slug}` | Full design detail with progress, bookmark and note. |
+| GET | `/api/scenarios` | Query `category?, difficulty?, search?, status?, page=0, size=12` → paged summaries. |
+| GET | `/api/scenarios/{slug}` | Full scenario detail (symptoms, investigation, tools, root causes, steps, resolution, prevention, interview answer). |
+
+## Generic progress — `/api/progress`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| PUT | `/api/progress` | Body `{entityType, entityId, status, confidence?}` for any supported entity type (e.g. coding problem, SQL exercise, system design, scenario). |
+
+## Revision engine — `/api/revision`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/revision/due` | Query `limit=50` → due items with question info, status, overdue flag. |
+| POST | `/api/revision/{questionId}/review` | Body `{rating: 1-5, confidence?: 1-5, answerText?, timeSpentSeconds?}` → updated `ProgressDto`. |
+| GET | `/api/revision/upcoming` | Query `days=7` → array `{date, count, items}`. |
+| GET | `/api/revision/stats` | `{dueNow, overdue, dueToday, tracked, mastered, needsRevision, learning, reviewedLast7Days}`. |
+
+## Study roadmaps — `/api/roadmaps`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/roadmaps` | Body `{name?, pathType, goalType, startDate?, targetDate?, dailyMinutes?}` → 201 `RoadmapDetail`. |
+| GET | `/api/roadmaps` | List summaries with progress percent and current day. |
+| GET | `/api/roadmaps/{id}` | `{summary, tasks}`. |
+| PATCH | `/api/roadmaps/tasks/{taskId}` | Body `{status?, scheduledDate?}` → updated task. |
+| POST | `/api/roadmaps/{id}/adapt` | Rebalances unfinished tasks to current progress → `RoadmapDetail`. |
+
+`pathType`: `THIRTY_DAY|FORTY_FIVE_DAY|SIXTY_DAY|NINETY_DAY|CUSTOM`; `goalType`: `JAVA|SPRING_BOOT|SENIOR_BACKEND|FULL_INTERVIEW`; `dailyMinutes`: 20–240. `taskStatus`: `PENDING|IN_PROGRESS|COMPLETED|SKIPPED`.
+
+## Mock interviews — `/api/mock-interviews`
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/mock-interviews` | Body `{mode, evaluator?: RULE_BASED|AI, questionCount?: 3-10}` → 201 `MockInterviewDetail`. AI requires configured provider (409 `AI_NOT_CONFIGURED`, 429 `AI_LIMIT_REACHED`). |
+| GET | `/api/mock-interviews` | List user's sessions. |
+| GET | `/api/mock-interviews/{id}` | Session detail including current question and answers. |
+| POST | `/api/mock-interviews/{id}/questions/{mockQuestionId}/answer` | Body `{answerText}` → `{answer, nextQuestion, completed, totalScore, summary}`. Rubric: technical accuracy, depth, practical experience, problem solving, communication (0–100 overall). |
+| POST | `/api/mock-interviews/{id}/finish` | Finish early → detail. |
+
+`mode`: `CORE_JAVA`, `ADVANCED_JAVA`, `SPRING_BOOT`, `SPRING_SECURITY`, `MICROSERVICES`, `DATABASE_SQL`, `KAFKA`, `CODING`, `SYSTEM_DESIGN`, `AWS_DEVOPS`, `AI_ENGINEERING`, `SENIOR_BACKEND`, `FULL_TECHNICAL`.
+
+Rule-based feedback is explicitly labeled “Rule-based evaluation (heuristic, not AI)”. AI evaluation returns 409/429/502 rather than faking a score.
+
+## Resources
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/resources` | Public to authenticated users. Query `subjectId?, sourceType?, search?` → list. |
+| GET | `/api/resources/{id}` | Single resource. |
+| POST | `/api/admin/resources/ingest` | **ADMIN.** Body `{url, subjectId?, topicLabel?, sourceType?, publisher?}`. SSRF-safe synchronous fetch; returns `{jobId, status, duplicate, resource, message}`. 400 with specific codes like `BLOCKED_ADDRESS`, `INVALID_URL_PORT`, `INVALID_URL_SCHEME`. Rate-limited 10/min/IP. |
+| GET | `/api/admin/resources/jobs` | **ADMIN.** Recent ingestion jobs with status/error/HTTP status. |
+| POST | `/api/admin/resources` | **ADMIN.** Manual curated resource: `{url, title, publisher?, author?, publicationDate?, subjectId?, topicLabel?, summary, attribution?, sourceType?}` → 201. No fetch is performed. |
+
+## AI
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/ai/status` | `{enabled, keyConfigured, available, provider, model, dailyLimitPerUser, requestsToday, remainingToday, message}` — never returns secrets. |
+| POST | `/api/ai/chat` | Body `{message (max 4000), context? (max 8000)}` → `{answer, aiGenerated, provider, model, disclaimer}`. 409 `AI_NOT_CONFIGURED`, 429 `AI_LIMIT_REACHED`, 502 `AI_PROVIDER_ERROR` when unavailable. |
+| GET | `/api/admin/ai/config` | **ADMIN.** Provider config incl. env var name and availability; never the key. |
+| PUT | `/api/admin/ai/config` | **ADMIN.** Update `{baseUrl?, model?, enabled?, maxOutputTokens? 128-4096, temperature? 0-1.5, dailyRequestLimit? 1-500}`. Base URL must be https (http allowed only localhost/127.0.0.1). |
+
+## Dashboard, analytics, search, health
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/dashboard` | Readiness score + breakdown, counts, weakest/strongest/recommended topics, upcoming revisions, recent activity, streak, daily goal. |
+| GET | `/api/analytics` | Query `days=30` (clamped) → activity series, per-subject mastery, difficulty mix, coding, mock trend, revision health, streaks. |
+| GET | `/api/search` | Query `q` (required), `type=ALL|QUESTION|CODING|SYSTEM_DESIGN|SCENARIO|RESOURCE|TOPIC|BOOKMARK`, `page`, `size` → paged search results with routes. |
+| GET | `/api/health` | Liveness check (no auth). |
+| GET | `/actuator/health` | Spring health incl. DB (no auth). |
