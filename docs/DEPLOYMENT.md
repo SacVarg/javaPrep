@@ -2,7 +2,7 @@
 
 The recommended free-tier stack is **GitHub Pages** (frontend), **Render** (backend Docker web service) and **Neon** (PostgreSQL database). Cloudflare Pages configuration is still included as an alternative frontend host, and Docker Compose remains available for local production-style testing. No AI credentials are required.
 
-> **Verification status:** cloud deployment was **not executed** from the development environment because no GitHub Pages, Render or Neon account credentials/tokens were available. The files below are complete, syntax-reviewed configuration; CI verifies the GitHub Pages subpath bundle and both Docker image builds. Follow the steps and check the health endpoint after deploy.
+> **Verification status:** live cloud deployment was **not executed** from the development environment because no Render or Neon account credentials were available and no public backend URL exists yet. The GitHub Pages source (`GitHub Actions`) is enabled for this repository. The files below are complete, syntax-reviewed configuration; CI verifies the GitHub Pages subpath bundle and both Docker image builds. Follow the steps and check the health endpoint after deploy.
 
 ## Required production environment
 
