@@ -11,9 +11,9 @@ The application is implemented as a working full-stack project:
 - **Frontend:** 28 page modules plus layout, contexts, API client, reusable UI and tests (React 18 + TypeScript + Vite 5 + Tailwind 3).
 - **Backend:** 29 PostgreSQL tables, 57 route mappings, JWT security, rate limiting, Flyway migrations, YAML seeding, spaced repetition, roadmaps, mock interviews, optional AI integration and SSRF-safe resource ingestion (Java 21 + Spring Boot 3.3.5).
 - **Content loaded into a real PostgreSQL 17 database:** 18 subjects, 92 questions (each with quick/detailed/real-world answers), 19 coding problems, 10 SQL exercises, 8 system-design problems, 12 production scenarios and 44 learning resources.
-- **Tests:** 66/66 backend unit/integration tests pass locally; the 1 additional Testcontainers IT is skipped locally (no Docker) but **passed in GitHub Actions CI** against `postgres:17-alpine` (67 backend tests total in CI). 11/11 frontend Vitest/Testing Library tests pass; frontend production build succeeds. CI workflow [run 51494125296](https://github.com/SacVarg/javaPrep/actions/runs/51494125296) is green for both backend and frontend jobs.
+- **Tests:** 66/66 backend unit/integration tests pass locally; the 1 additional Testcontainers IT is skipped locally (no Docker) but **passed in GitHub Actions CI** against `postgres:17-alpine` (67 backend tests total in CI). 11/11 frontend Vitest/Testing Library tests pass; frontend production build succeeds. CI workflow [run 51496038361](https://github.com/SacVarg/javaPrep/actions/runs/51496038361) is green across backend tests, frontend tests/build and Docker image builds for both services.
 - **Runtime smoke test:** passed against the packaged Spring Boot jar connected to PostgreSQL.
-- **Not executed:** Docker image builds/compose, cloud deployment to Cloudflare/Render/Neon, and live external AI provider calls. There were no Docker daemon or provider credentials in the local verification environment.
+- **Not executed:** local `docker compose up`, cloud deployment to Cloudflare/Render/Neon, and live external AI provider calls. There was no Docker daemon or provider credentials in the local verification environment.
 
 ## 2. Implemented files
 
@@ -116,7 +116,7 @@ Observed result:
   - Backend surefire: 66 tests, 0 failures, 0 errors, 0 skipped.
   - Backend failsafe: `PostgresTestcontainersIT` **1 test run, 0 failures, 0 skipped** — started `postgres:17-alpine`, applied Flyway, seeded content and served authenticated curriculum requests.
   - Frontend: `npm ci`, 11 tests passed, production build succeeded.
-- CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v6`, `setup-node@v7`, `upload-artifact@v7`) and a `containers` job now builds both Docker images.
+- CI logs previously showed non-failing deprecation annotations for Node 20-based GitHub Actions; actions were upgraded to current major versions (`checkout@v7`, `setup-java@v6`, `setup-node@v7`, `upload-artifact@v7`). A `containers` job now builds both Docker images (`backend/Dockerfile` and `frontend/Dockerfile`) on push; this verified both image builds in CI.
 - See `docs/COMPLETION_GUIDE.md` for the Cloudflare Pages + Render + Neon deployment walkthrough and a prioritized plan to close the remaining limitations.
 - `BUILD SUCCESS`.
 
@@ -145,7 +145,7 @@ Observed result:
 
 | Item | Why | What exists instead |
 | --- | --- | --- |
-| Docker image builds and `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI `containers` job builds both images. Local `docker compose up` is still unexecuted |
+| Local `docker compose up` | No Docker daemon in the local verification environment | Dockerfiles, compose file and nginx config were written and reviewed; CI `containers` job builds both images successfully. The full compose stack has not been started |
 | Local Testcontainers execution | No Docker socket locally; the test was skipped there | `PostgresTestcontainersIT` ran and passed in GitHub Actions CI (see above) after upgrading Testcontainers to 1.21.4 |
 | Cloud deployment to Render / Cloudflare Pages / Neon | No provider credentials/tokens or account access in this environment | `render.yaml`, `wrangler.toml`, `_redirects`, `_headers`, `docs/DEPLOYMENT.md` step-by-step instructions |
 | Live AI provider call (chat / AI mock evaluation) | No `AI_API_KEY` configured | Provider abstraction, status/config/chat endpoints, quota tracking, strict response validation and graceful 409/429 behavior verified; rule-based evaluator tested |
@@ -161,15 +161,15 @@ Observed result:
 5. **Synchronous external work.** URL ingestion and AI calls run in request threads with timeouts. A production-scale system should move them to a background job queue; ingestion limits (3 redirects, 512 KB body, 64 KB robots, allowed content types) are intentionally conservative.
 6. **AI availability depends on external configuration.** No provider key is bundled. Without it the assistant is unavailable and mock interviews use clearly labeled rule-based heuristics; automated AI evaluation is untested against a live provider in this environment.
 7. **Content claims are not machine-verified for factual correctness.** Seed solutions/explanations were authored and pass schema/seed validation; only the seeded test fixtures and API behavior are automated tests. No automated judge validates every reference solution.
-8. **Cloud and Docker deployment not executed.** Treat deployment configuration as prepared and syntax-reviewed, not proven on the target platforms. First real deploy should verify health, CORS, migrations, seeding, admin bootstrap and registration rate limiting.
-9. **Local Docker unavailable; CI covers Testcontainers.** The GitHub Actions CI workflow was verified green, including `PostgresTestcontainersIT` against `postgres:17-alpine`. Docker image builds/compose remain unexecuted. CI emits non-failing Node 20 action deprecation warnings; action major versions can be bumped later.
+8. **Cloud and full compose deployment not executed.** Treat provider deployment configuration as prepared and syntax-reviewed, not proven on the target platforms. Docker image builds are now verified in CI. First real deploy should verify health, CORS, migrations, seeding, admin bootstrap and registration rate limiting.
+9. **Local Docker unavailable; CI covers Testcontainers and image builds.** The GitHub Actions CI workflow was verified green, including `PostgresTestcontainersIT` against `postgres:17-alpine`, backend/frontend test suites and building both Docker images. `docker compose up` end-to-end has not been run locally.
 10. **Frontend test depth.** 11 focused tests cover core primitives and login; most pages are validated by strict TypeScript compilation, production build and backend smoke tests rather than dedicated component tests. More page-level and accessibility tests would be valuable.
 
 ## 7. Suggested next steps (priority order)
 
 1. Deploy backend/database and frontend with real provider dashboards; set `APP_JWT_SECRET`, `APP_CORS_ALLOWED_ORIGINS`, bootstrap admin, then verify `/api/health` and `/actuator/health`.
 2. Expand question/coding/design/scenario seeds deliberately with subject-specific depth.
-3. Add Docker image build (and optionally compose smoke) to CI, and bump GitHub Actions to current major versions once validated.
+3. Run a full `docker compose up` smoke test where Docker is available and add image vulnerability scanning; consider pinning GitHub Actions by commit SHA for stricter supply-chain policy.
 4. Add shared rate-limit storage and background processing for ingestion/AI if running more than one instance or under meaningful load.
 5. Add email verification/password reset and refresh-token rotation if moving beyond a personal/demo deployment.
 6. Add page-level and E2E browser tests plus a lazy-loaded Monaco route to reduce initial bundle size.
