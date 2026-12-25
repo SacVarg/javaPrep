@@ -191,6 +191,35 @@ export interface CodingAttemptResult {
   progress: ProgressDto;
 }
 
+export interface CodingTestCaseRun {
+  index: number;
+  input: string;
+  expectedOutput: string;
+  actualOutput: string;
+  stderr: string;
+  compilerOutput?: string | null;
+  exitCode?: number | null;
+  durationMs: number;
+  timedOut: boolean;
+  passed: boolean;
+  skipped: boolean;
+  message: string;
+}
+
+export interface CodingRunResult {
+  status: string;
+  language: string;
+  executed: boolean;
+  compilerOutput?: string | null;
+  durationMs: number;
+  passedCount: number;
+  totalCount: number;
+  allPassed: boolean;
+  timedOut: boolean;
+  cases: CodingTestCaseRun[];
+  message: string;
+}
+
 export interface SqlExerciseSummary {
   id: number;
   slug: string;

@@ -29,8 +29,8 @@ class PlaygroundServiceTest {
         sampleRepository = mock(PlaygroundSampleRepository.class);
         runnerClient = mock(SandboxRunnerClient.class);
         properties = new AppProperties();
-        service = new PlaygroundService(exerciseRepository, sampleRepository, runnerClient,
-                properties, new JsonUtils(new ObjectMapper()));
+        service = new PlaygroundService(exerciseRepository, sampleRepository,
+                new CodeExecutionService(runnerClient, properties), new JsonUtils(new ObjectMapper()));
     }
 
     @Test
@@ -44,7 +44,7 @@ class PlaygroundServiceTest {
 
     @Test
     void disabledRunnerReturnsUnavailableWithoutExecutingOrComparing() {
-        when(runnerClient.run(anyString(), anyString(), anyString())).thenReturn(
+        when(runnerClient.run(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(
                 SandboxRunnerClient.RunnerResult.unavailable("The isolated sandbox runner is not enabled on this deployment (PLAYGROUND_RUNNER_ENABLED=false). No code was executed."));
 
         var result = service.run(1L, new PlaygroundRunRequest("JAVA", "class Main {}", "", null, null));
@@ -68,7 +68,7 @@ class PlaygroundServiceTest {
         sample.setExpectedOutput("5\n");
         when(sampleRepository.findById(11L)).thenReturn(Optional.of(sample));
         when(exerciseRepository.findById(7L)).thenReturn(Optional.of(exercise));
-        when(runnerClient.run(eq("JAVA"), anyString(), eq("2 3\n"))).thenReturn(
+        when(runnerClient.run(eq("JAVA"), anyString(), eq("2 3\n"), anyString(), anyString())).thenReturn(
                 new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "5  \r\n", "", "", 0, 42L, false, "Done."));
 
         var result = service.run(1L, new PlaygroundRunRequest("JAVA", "class Main {}", "2 3\n", "sum-two", 11L));
@@ -92,20 +92,20 @@ class PlaygroundServiceTest {
         when(sampleRepository.findById(11L)).thenReturn(Optional.of(sample));
         when(exerciseRepository.findById(7L)).thenReturn(Optional.of(exercise));
 
-        when(runnerClient.run(anyString(), anyString(), anyString())).thenReturn(
+        when(runnerClient.run(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(
                 new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "6\n", "", "", 0, 12L, false, "Done."));
         var wrong = service.run(1L, new PlaygroundRunRequest("JAVA", "code", "2 3\n", "sum-two", 11L));
         assertFalse(wrong.outputMatches());
         assertTrue(wrong.comparisonMessage().contains("does not match"));
 
-        when(runnerClient.run(anyString(), anyString(), anyString())).thenReturn(
+        when(runnerClient.run(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(
                 new SandboxRunnerClient.RunnerResult(true, "FAILED", "", "", "Main.java:1: error: ';' expected", 1, 10L, false, "Compilation failed."));
         var compileFailed = service.run(1L, new PlaygroundRunRequest("JAVA", "bad", "", "sum-two", 11L));
         assertFalse(compileFailed.outputMatches());
         assertEquals("Main.java:1: error: ';' expected", compileFailed.compilerOutput());
         assertTrue(compileFailed.comparisonMessage().contains("Compilation failed"));
 
-        when(runnerClient.run(anyString(), anyString(), anyString())).thenReturn(
+        when(runnerClient.run(anyString(), anyString(), anyString(), anyString(), anyString())).thenReturn(
                 new SandboxRunnerClient.RunnerResult(true, "TIMEOUT", "", "", "", null, 5000L, true, "Execution timed out."));
         var timeout = service.run(1L, new PlaygroundRunRequest("JAVA", "while(true){}", "", "sum-two", 11L));
         assertTrue(timeout.timedOut());
@@ -130,6 +130,6 @@ class PlaygroundServiceTest {
         when(sampleRepository.findById(999L)).thenReturn(Optional.empty());
         assertThrows(ApiException.class,
                 () -> service.run(1L, new PlaygroundRunRequest("JAVA", "code", "", null, 999L)));
-        verify(runnerClient, never()).run(anyString(), anyString(), anyString());
+        verify(runnerClient, never()).run(anyString(), anyString(), anyString(), anyString(), anyString());
     }
 }

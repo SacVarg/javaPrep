@@ -11,6 +11,8 @@ import com.academy.learning.ProgressDto;
 import com.academy.learning.ProgressService;
 import com.academy.learning.UserProgress;
 import com.academy.learning.UserProgressRepository;
+import com.academy.playground.CodeExecutionService;
+import com.academy.playground.SandboxRunnerClient;
 import com.academy.user.BookmarkRepository;
 import com.academy.user.PersonalNoteRepository;
 import org.springframework.stereotype.Service;
@@ -29,12 +31,14 @@ public class CodingService {
     private final BookmarkRepository bookmarkRepository;
     private final PersonalNoteRepository noteRepository;
     private final ProgressService progressService;
+    private final CodeExecutionService executionService;
     private final JsonUtils json;
 
     public CodingService(CodingProblemRepository problemRepository, CodingTestCaseRepository testCaseRepository,
                          CodingAttemptRepository attemptRepository, SqlExerciseRepository sqlExerciseRepository,
                          UserProgressRepository progressRepository, BookmarkRepository bookmarkRepository,
-                         PersonalNoteRepository noteRepository, ProgressService progressService, JsonUtils json) {
+                         PersonalNoteRepository noteRepository, ProgressService progressService,
+                         CodeExecutionService executionService, JsonUtils json) {
         this.problemRepository = problemRepository;
         this.testCaseRepository = testCaseRepository;
         this.attemptRepository = attemptRepository;
@@ -43,6 +47,7 @@ public class CodingService {
         this.bookmarkRepository = bookmarkRepository;
         this.noteRepository = noteRepository;
         this.progressService = progressService;
+        this.executionService = executionService;
         this.json = json;
     }
 
@@ -110,6 +115,129 @@ public class CodingService {
         attempt = attemptRepository.save(attempt);
         ProgressDto progress = progressService.markCodingAttempt(userId, problem.getId(), request.selfReportedPassed());
         return new CodingAttemptResult(attempt.getId(), progress);
+    }
+
+    /**
+     * Runs the learner's Java code against every seeded sample test case through the same
+     * isolated sandbox runner used by Coding Playground. No code is compiled or executed in-process.
+     */
+    public CodingRunResult runProblem(String slug, CodingRunRequest request) {
+        CodingProblem problem = problemRepository.findBySlug(slug)
+                .orElseThrow(() -> ApiException.notFound("Coding problem"));
+        if (request == null) {
+            throw ApiException.badRequest("INVALID_REQUEST", "Run request payload is required");
+        }
+        String code = request.code() == null ? "" : request.code();
+        executionService.validateSubmission(CodeExecutionService.DEFAULT_LANGUAGE, code, "");
+        CodingHarness.Spec harness = CodingHarness.forSlug(problem.getSlug());
+        if (harness == null) {
+            throw ApiException.badRequest("CODE_EXECUTION_UNSUPPORTED",
+                    "This coding problem does not have an execution harness configured yet.");
+        }
+        List<CodingTestCase> testCases = testCaseRepository.findByProblemIdOrderBySortOrderAsc(problem.getId());
+        if (testCases.isEmpty()) {
+            throw ApiException.badRequest("NO_TEST_CASES", "This coding problem has no sample test cases to run.");
+        }
+
+        String source = code + "\n" + harness.harnessSource();
+        List<CodingTestCaseRun> results = new ArrayList<>();
+        long totalDurationMs = 0;
+        String compileError = "";
+        boolean compileFailure = false;
+        boolean timedOut = false;
+        int passedCount = 0;
+
+        for (int i = 0; i < testCases.size(); i++) {
+            CodingTestCase testCase = testCases.get(i);
+            SandboxRunnerClient.RunnerResult runner = executionService.executeJava(
+                    source, testCase.getInput(), harness.fileName(), harness.mainClass());
+            if (!runner.executed()) {
+                String message = "UNAVAILABLE".equals(runner.status())
+                        ? CodeExecutionService.unavailableMessage(runner.message())
+                        : runner.message();
+                return new CodingRunResult(runner.status(), CodeExecutionService.DEFAULT_LANGUAGE, false,
+                        runner.compilerOutput(), 0, 0, testCases.size(), false, false, List.of(), message);
+            }
+            totalDurationMs += runner.durationMs();
+            compileFailure = "FAILED".equals(runner.status()) || isCompileFailure(runner);
+            if (compileFailure) {
+                compileError = runner.compilerOutput() == null ? "" : runner.compilerOutput();
+            }
+            boolean passed = !runner.timedOut() && !compileFailure
+                    && runner.exitCode() != null && runner.exitCode() == 0
+                    && outputsMatch(problem.getSlug(), runner.stdout(), testCase.getExpectedOutput());
+            if (passed) passedCount++;
+            results.add(new CodingTestCaseRun(i + 1, testCase.getInput(), testCase.getExpectedOutput(),
+                    runner.stdout(), runner.stderr(), runner.compilerOutput(), runner.exitCode(),
+                    runner.durationMs(), runner.timedOut(), passed, false, runner.message()));
+            if (runner.timedOut()) {
+                timedOut = true;
+                break;
+            }
+            if (compileFailure) break;
+        }
+
+        if (compileFailure || timedOut) {
+            for (int i = results.size(); i < testCases.size(); i++) {
+                CodingTestCase testCase = testCases.get(i);
+                results.add(new CodingTestCaseRun(i + 1, testCase.getInput(), testCase.getExpectedOutput(),
+                        "", "", compileFailure ? compileError : "", null, 0, false, false, true,
+                        compileFailure ? "Not run because compilation failed."
+                                : "Skipped because an earlier test case timed out."));
+            }
+        }
+
+        boolean allPassed = passedCount == testCases.size();
+        String status = compileFailure ? "FAILED" : timedOut ? "TIMEOUT" : allPassed ? "COMPLETED" : "FAILED";
+        String message = compileFailure
+                ? "Compilation failed. Fix the compiler errors and run again."
+                : timedOut
+                ? "Execution exceeded the time limit in the isolated sandbox."
+                : allPassed
+                ? "All " + testCases.size() + " sample test cases passed."
+                : passedCount + " of " + testCases.size() + " sample test cases passed.";
+        return new CodingRunResult(status, CodeExecutionService.DEFAULT_LANGUAGE, true, compileError,
+                totalDurationMs, passedCount, testCases.size(), allPassed, timedOut, results, message);
+    }
+
+    private static boolean isCompileFailure(SandboxRunnerClient.RunnerResult runner) {
+        return !runner.timedOut()
+                && runner.exitCode() != null && runner.exitCode() != 0
+                && runner.compilerOutput() != null && !runner.compilerOutput().isBlank()
+                && (runner.stdout() == null || runner.stdout().isBlank())
+                && (runner.stderr() == null || runner.stderr().isBlank());
+    }
+
+    public static boolean outputsMatch(String slug, String actual, String expected) {
+        String normalizedActual = CodeExecutionService.normalizeOutput(actual);
+        String normalizedExpected = CodeExecutionService.normalizeOutput(expected);
+        if (normalizedActual.equals(normalizedExpected)) return true;
+        return switch (slug) {
+            case "two-sum", "top-k-frequent-elements" ->
+                    canonicalTokens(normalizedActual).equals(canonicalTokens(normalizedExpected));
+            case "group-anagrams" ->
+                    canonicalGroups(normalizedActual).equals(canonicalGroups(normalizedExpected));
+            default -> false;
+        };
+    }
+
+    private static String canonicalTokens(String value) {
+        String[] tokens = value.trim().isEmpty() ? new String[0] : value.trim().split("\\s+");
+        Arrays.sort(tokens);
+        return String.join(" ", tokens);
+    }
+
+    private static String canonicalGroups(String value) {
+        if (value.isEmpty()) return "";
+        String[] groups = value.split("\n", -1);
+        for (int i = 0; i < groups.length; i++) {
+            String group = groups[i];
+            String[] words = group.trim().isEmpty() ? new String[0] : group.trim().split("\\s+");
+            Arrays.sort(words);
+            groups[i] = String.join(" ", words);
+        }
+        Arrays.sort(groups);
+        return String.join("\n", groups);
     }
 
     @Transactional(readOnly = true)

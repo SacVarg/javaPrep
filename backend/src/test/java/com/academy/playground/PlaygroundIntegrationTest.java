@@ -113,6 +113,27 @@ class PlaygroundIntegrationTest {
     }
 
     @Test
+    void codingPracticeRunReturnsUnavailableByDefaultWithoutExecuting() throws Exception {
+        String token = registerUser();
+        JsonNode result = read(mockMvc.perform(post("/api/coding/problems/two-sum/run")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"public class Solution {}\"}"))
+                .andExpect(status().isOk()).andReturn());
+        assertEquals("UNAVAILABLE", result.get("status").asText());
+        assertFalse(result.get("executed").asBoolean());
+        assertEquals(0, result.get("passedCount").asInt());
+        assertTrue(result.get("totalCount").asInt() >= 1);
+        assertTrue(result.get("cases").isArray() && result.get("cases").isEmpty());
+        assertTrue(result.get("message").asText().contains("PLAYGROUND_RUNNER_ENABLED=false"));
+
+        mockMvc.perform(post("/api/coding/problems/two-sum/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"public class Solution {}\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void runValidatesLanguageSampleSizeAndPayloadLimits() throws Exception {
         String token = registerUser();
         Map<String, Object> body = new LinkedHashMap<>();

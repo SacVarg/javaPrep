@@ -95,7 +95,8 @@ Filters: `difficulty` = `EASY|MEDIUM|HARD|EXPERT`; `experienceLevel` = `JUNIOR|M
 | GET | `/api/coding/problems` | Query `difficulty?, topic?, status?, page, size` → paged summaries. |
 | GET | `/api/coding/topics` | Distinct coding topics. |
 | GET | `/api/coding/problems/{slug}` | Detail; query `includeSolution=true` reveals `javaSolution`/`optimizedSolution` (hidden/null otherwise). |
-| POST | `/api/coding/problems/{slug}/attempts` | Body `{code, selfReportedPassed?, notes?, timeSpentSeconds?}` → `{attemptId, progress}`. The server never executes code. |
+| POST | `/api/coding/problems/{slug}/attempts` | Body `{code, selfReportedPassed?, notes?, timeSpentSeconds?}` → `{attemptId, progress}`. Records a self-assessed attempt; it does not execute code. |
+| POST | `/api/coding/problems/{slug}/run` | Body `{code}` (max 20,000 chars) → `{status, language, executed, compilerOutput, durationMs, passedCount, totalCount, allPassed, timedOut, cases[], message}`. Runs the learner's Java against every seeded sample test case through the same separate isolated sandbox runner as Coding Playground (never in-process); the server appends a hidden per-problem harness to invoke the skeleton's method. Each `cases[]` item has `{index, input, expectedOutput, actualOutput, stderr, compilerOutput, exitCode, durationMs, timedOut, passed, skipped, message}`; compile failures mark later cases `skipped=true` and timeouts stop further cases. Passing does not automatically record a mastery attempt. When the runner is disabled/unreachable, HTTP 200 returns `status: "UNAVAILABLE"`, `executed:false`, `cases:[]` and an explanatory `message`. |
 | GET | `/api/sql-exercises` | List SQL exercises with progress status. |
 | GET | `/api/sql-exercises/{slug}` | Detail with schema, sample data, expected result, hint, solution and explanation. |
 
@@ -215,7 +216,7 @@ Only HTTP **401** invalidates the stored token and clears the session. Temporary
 
 ## Coding Playground
 
-The Spring Boot app **never compiles or runs submitted code**. These authenticated endpoints proxy execution only to a separately deployed, hardened sandbox runner. The runner is disabled by default (`PLAYGROUND_RUNNER_ENABLED=false`); when disabled, unconfigured or unreachable, `POST /api/playground/run` returns HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, empty output fields and a clear `message` — never an unsafe in-process fallback.
+The Spring Boot app **never compiles or runs submitted code**. These authenticated endpoints proxy execution only to a separately deployed, hardened sandbox runner (shared with `POST /api/coding/problems/{slug}/run`). The runner is disabled by default (`PLAYGROUND_RUNNER_ENABLED=false`); when disabled, unconfigured or unreachable, `POST /api/playground/run` and the coding run endpoint return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no execution output and a clear `message` — never an unsafe in-process fallback.
 
 | Method | Path | Description |
 | --- | --- | --- |

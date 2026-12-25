@@ -38,7 +38,7 @@ export default function CodingPage() {
       <PageHeader
         eyebrow="Practice"
         title="Coding Practice"
-        subtitle={`${data?.totalElements ?? 0} Java problems with starter code, test cases, hints and reference solutions. Your code runs in your browser — nothing is executed on the server.`}
+        subtitle={`${data?.totalElements ?? 0} Java problems with starter code, test cases, hints and reference solutions. Run Code tests your solution against the sample cases in the isolated sandbox runner.`}
       />
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -3,11 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import CodeEditor from '../components/CodeEditor';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Bookmark, CheckCircle2, ChevronDown, ChevronUp, Clock, Code2, Eye, Lightbulb, Play,
-  Save, Terminal, XCircle,
+  AlertTriangle, ArrowLeft, Bookmark, CheckCircle2, ChevronDown, ChevronUp, Clock, Code2, Eye,
+  Lightbulb, Loader2, Play, RotateCcw, Save, Terminal, XCircle,
 } from 'lucide-react';
 import { api } from '../services/api';
-import type { CodingAttemptResult, CodingProblemDetail } from '../types/api';
+import type { CodingAttemptResult, CodingProblemDetail, CodingRunResult } from '../types/api';
 import { DifficultyBadge, ErrorState, Loading, ProgressBar, RichText, StatusBadge, Tag, Toast } from '../components/ui';
 import { useTheme } from '../context/ThemeContext';
 
@@ -22,6 +22,9 @@ export default function CodingProblemPage() {
   const [showSolution, setShowSolution] = useState(false);
   const [selfPassed, setSelfPassed] = useState<boolean | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [runResult, setRunResult] = useState<CodingRunResult | null>(null);
+  const [running, setRunning] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
   const [startedAt] = useState(Date.now());
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
 
@@ -37,6 +40,8 @@ export default function CodingProblemPage() {
     if (p) {
       setCode(localStorage.getItem(draftKey) ?? p.starterCode ?? '');
       setNotes(p.note ?? '');
+      setRunResult(null);
+      setRunError(null);
     }
   }, [p?.id]);
 
@@ -84,6 +89,33 @@ export default function CodingProblemPage() {
       body: p.bookmarked ? undefined : { entityType: 'CODING_PROBLEM', entityId: p.id },
     });
     refresh();
+  };
+
+  const resetCode = () => {
+    if (!p) return;
+    const starter = p.starterCode ?? '';
+    setCode(starter);
+    localStorage.setItem(draftKey, starter);
+    setRunResult(null);
+    setRunError(null);
+  };
+
+  const runCode = async () => {
+    if (!p) return;
+    setRunning(true);
+    setRunError(null);
+    try {
+      const result = await api<CodingRunResult>(`/api/coding/problems/${p.slug}/run`, {
+        method: 'POST',
+        body: { code },
+      });
+      setRunResult(result);
+    } catch (err) {
+      setRunResult(null);
+      setRunError((err as Error).message);
+    } finally {
+      setRunning(false);
+    }
   };
 
   const saveNotes = async () => {
@@ -226,9 +258,18 @@ export default function CodingProblemPage() {
 
         <div className="space-y-4">
           <div className="card overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-white/[0.06]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-white/[0.06]">
               <h2 className="flex items-center gap-2 text-sm font-bold"><Code2 className="h-4 w-4 text-indigo-500" /> Java Solution</h2>
-              <span className="flex items-center gap-1 text-[11px] text-slate-400"><Terminal className="h-3 w-3" /> Editor runs locally · saved as draft</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="hidden items-center gap-1 text-[11px] text-slate-400 sm:flex"><Terminal className="h-3 w-3" /> Draft saved locally</span>
+                <button type="button" onClick={resetCode} disabled={running} className="btn-secondary px-2.5 py-1.5 text-xs disabled:opacity-60">
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset Code
+                </button>
+                <button type="button" onClick={runCode} disabled={running} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60">
+                  {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                  {running ? 'Running…' : 'Run Code'}
+                </button>
+              </div>
             </div>
             <CodeEditor
               height="460px"
@@ -252,11 +293,140 @@ export default function CodingProblemPage() {
             />
           </div>
 
+          {runError && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{runError}</span>
+            </div>
+          )}
+
+          {runResult && (
+            <div className="card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold">Run result</h2>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className={`badge ring-1 ${
+                    !runResult.executed
+                      ? 'bg-amber-500/10 text-amber-700 ring-amber-500/20 dark:text-amber-300'
+                      : runResult.allPassed
+                      ? 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300'
+                      : 'bg-rose-500/10 text-rose-700 ring-rose-500/20 dark:text-rose-300'
+                  }`}>
+                    {!runResult.executed
+                      ? runResult.status === 'UNAVAILABLE' ? 'Execution unavailable' : 'Execution did not run'
+                      : runResult.allPassed
+                      ? `All tests passed (${runResult.passedCount}/${runResult.totalCount})`
+                      : `${runResult.passedCount}/${runResult.totalCount} passed`}
+                  </span>
+                  {runResult.executed && (
+                    <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                      <Clock className="h-3.5 w-3.5" /> {runResult.durationMs} ms
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {!runResult.executed ? (
+                <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-50 p-4 text-amber-950 dark:bg-amber-500/10 dark:text-amber-100">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="space-y-1.5 text-xs leading-6">
+                      <p className="font-semibold">
+                        {runResult.status === 'UNAVAILABLE'
+                          ? 'Execution is unavailable on this deployment — no code was executed.'
+                          : 'Execution did not run — no code was executed.'}
+                      </p>
+                      <p>{runResult.message}</p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  <p className={`text-xs leading-5 ${
+                    runResult.allPassed ? 'text-emerald-700 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'
+                  }`}>
+                    {runResult.message}
+                  </p>
+                  {runResult.compilerOutput?.trim() && (
+                    <div>
+                      <p className="label">Compiler output</p>
+                      <pre className="scrollbar-thin mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-rose-200 bg-rose-50 p-3.5 font-mono text-xs leading-6 text-rose-900 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-200">
+                        {runResult.compilerOutput}
+                      </pre>
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    {runResult.cases.map((c) => {
+                      const badge = c.skipped
+                        ? 'bg-slate-500/10 text-slate-600 ring-slate-500/20 dark:text-slate-300'
+                        : c.passed
+                        ? 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-rose-500/10 text-rose-700 ring-rose-500/20 dark:text-rose-300';
+                      const label = c.skipped ? 'Not run' : c.passed ? 'Passed' : 'Failed';
+                      return (
+                        <div key={c.index} className={`rounded-xl border p-3.5 ${
+                          c.skipped
+                            ? 'border-slate-200 bg-slate-50/60 dark:border-white/[0.06] dark:bg-white/[0.02]'
+                            : c.passed
+                            ? 'border-emerald-500/25 bg-emerald-500/[0.04]'
+                            : 'border-rose-500/25 bg-rose-500/[0.04]'
+                        }`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-bold">Test case {c.index}</p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                              <span className={`badge ring-1 ${badge}`}>{label}</span>
+                              {!c.skipped && (
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  {c.durationMs} ms{c.exitCode !== null && c.exitCode !== undefined ? ` · exit ${c.exitCode}` : ''}
+                                  {c.timedOut ? ' · timed out' : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {c.skipped && <p className="mt-2 text-[11px] leading-5 text-slate-500 dark:text-slate-400">{c.message}</p>}
+                          <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                            <div>
+                              <p className="label">Input</p>
+                              <pre className="scrollbar-thin mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white/80 p-2 font-mono text-[11px] leading-5 dark:border-white/[0.06] dark:bg-black/20">{c.input || '(empty)'}</pre>
+                            </div>
+                            <div>
+                              <p className="label">Expected output</p>
+                              <pre className="scrollbar-thin mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white/80 p-2 font-mono text-[11px] leading-5 dark:border-white/[0.06] dark:bg-black/20">{c.expectedOutput || '(empty)'}</pre>
+                            </div>
+                          </div>
+                          {!c.skipped && (
+                            <div className="mt-2">
+                              <p className="label">Your output</p>
+                              <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white/80 p-2 font-mono text-[11px] leading-5 dark:border-white/[0.06] dark:bg-black/20">{c.actualOutput?.length ? c.actualOutput : '(no output)'}</pre>
+                            </div>
+                          )}
+                          {c.stderr?.trim() && (
+                            <div className="mt-2">
+                              <p className="label">Standard error (stderr)</p>
+                              <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-200 bg-rose-50 p-2 font-mono text-[11px] leading-5 text-rose-900 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-200">{c.stderr}</pre>
+                            </div>
+                          )}
+                          {c.compilerOutput?.trim() && c.compilerOutput.trim() !== (runResult.compilerOutput ?? '').trim() && (
+                            <div className="mt-2">
+                              <p className="label">Compiler output</p>
+                              <pre className="scrollbar-thin mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-rose-200 bg-rose-50 p-2 font-mono text-[11px] leading-5 text-rose-900 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-200">{c.compilerOutput}</pre>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="card p-5">
             <h2 className="mb-2 text-sm font-bold">Record your attempt</h2>
             <p className="mb-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
-              The server stores your code and self-assessment but never executes arbitrary code. Run your solution in your
-              own IDE or a local JDK, then record the outcome. Passing marks the problem as mastered and schedules a revision.
+              Run Code executes in the separate isolated sandbox runner and never inside the API server. The server stores
+              your code and self-assessment; passing marks the problem as mastered and schedules a revision.
             </p>
             <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-slate-400">
               <p className="font-semibold">Attempts: {p.progress.attemptsCount} · Correct: {p.progress.correctCount}</p>

@@ -11,6 +11,7 @@ required for kernel-level isolation (namespaces, cgroups, no-network).
 import hmac
 import json
 import os
+import re
 import resource
 import shutil
 import signal
@@ -21,14 +22,16 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RUNNER_TOKEN = os.environ.get("RUNNER_TOKEN", "")
-MAX_CODE_CHARS = int(os.environ.get("RUNNER_MAX_CODE_CHARS", "20000"))
+MAX_CODE_CHARS = int(os.environ.get("RUNNER_MAX_CODE_CHARS", "40000"))
 MAX_STDIN_CHARS = int(os.environ.get("RUNNER_MAX_STDIN_CHARS", "20000"))
 MAX_TIMEOUT_SECONDS = int(os.environ.get("RUNNER_MAX_TIMEOUT_SECONDS", "5"))
 MAX_OUTPUT_BYTES = int(os.environ.get("RUNNER_MAX_OUTPUT_BYTES", "65536"))
 MAX_FILE_BYTES = 1_048_576
 COMPILE_TIMEOUT_SECONDS = int(os.environ.get("RUNNER_COMPILE_TIMEOUT_SECONDS", "10"))
+MAX_PROCESSES = max(8, int(os.environ.get("RUNNER_MAX_PROCESSES", "32")))
 TMP_ROOT = os.environ.get("RUNNER_TMP_DIR", "/tmp")
 SUPPORTED_LANGUAGES = {"JAVA"}
+JAVA_IDENTIFIER = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 
 
 def cap_text(path, limit=MAX_OUTPUT_BYTES):
@@ -54,7 +57,7 @@ def apply_limits(cpu_seconds):
     limit(resource.RLIMIT_CPU, cpu_seconds)
     limit(resource.RLIMIT_FSIZE, MAX_FILE_BYTES)
     limit(resource.RLIMIT_NOFILE, 64)
-    limit(resource.RLIMIT_NPROC, 32)
+    limit(resource.RLIMIT_NPROC, MAX_PROCESSES)
     limit(resource.RLIMIT_CORE, 0)
 
 
@@ -98,10 +101,10 @@ def run_command(command, cwd, stdin_data, stdout_path, stderr_path, timeout_seco
     return process.returncode, timed_out
 
 
-def execute_java(code, stdin_data, timeout_seconds):
+def execute_java(code, stdin_data, timeout_seconds, file_name="Main.java", main_class="Main"):
     workdir = tempfile.mkdtemp(prefix="playground-", dir=TMP_ROOT)
     try:
-        source_path = os.path.join(workdir, "Main.java")
+        source_path = os.path.join(workdir, file_name)
         with open(source_path, "w", encoding="utf-8") as fh:
             fh.write(code)
         classes_dir = os.path.join(workdir, "classes")
@@ -123,7 +126,7 @@ def execute_java(code, stdin_data, timeout_seconds):
             }
         if compile_exit != 0:
             return {
-                "status": "COMPLETED", "stdout": "", "stderr": "", "compilerOutput": compiler_output,
+                "status": "FAILED", "stdout": "", "stderr": "", "compilerOutput": compiler_output,
                 "exitCode": compile_exit, "durationMs": 0, "timedOut": False,
                 "message": "Compilation failed.",
             }
@@ -134,7 +137,7 @@ def execute_java(code, stdin_data, timeout_seconds):
         exit_code, timed_out = run_command(
             ["java", "-Xmx128m", "-Xss512k", "-XX:MaxMetaspaceSize=64m",
              "-XX:ReservedCodeCacheSize=32m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8",
-             "-cp", classes_dir, "Main"],
+             "-cp", classes_dir, main_class],
             workdir, stdin_data.encode("utf-8"), stdout_path, stderr_path,
             timeout_seconds, max(1, timeout_seconds + 1),
         )
@@ -211,13 +214,23 @@ class RunnerHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "payload_too_large",
                                   "message": "Code or stdin exceeds the configured limit."})
             return
+        file_name = payload.get("fileName", "Main.java")
+        main_class = payload.get("mainClass", "Main")
+        if not isinstance(file_name, str) or not file_name.endswith(".java") or not JAVA_IDENTIFIER.fullmatch(file_name[:-5]):
+            self._send_json(400, {"error": "invalid_file_name",
+                                  "message": "fileName must be a simple Java source file name such as Main.java."})
+            return
+        if not isinstance(main_class, str) or not JAVA_IDENTIFIER.fullmatch(main_class):
+            self._send_json(400, {"error": "invalid_main_class",
+                                  "message": "mainClass must be a simple Java class name such as Main."})
+            return
         try:
             requested_timeout = int(payload.get("timeoutSeconds", MAX_TIMEOUT_SECONDS))
         except Exception:
             requested_timeout = MAX_TIMEOUT_SECONDS
         timeout_seconds = max(1, min(MAX_TIMEOUT_SECONDS, requested_timeout))
         try:
-            result = execute_java(code, stdin_data, timeout_seconds)
+            result = execute_java(code, stdin_data, timeout_seconds, file_name, main_class)
             self._send_json(200, result)
         except Exception as exc:
             # Do not leak host details.

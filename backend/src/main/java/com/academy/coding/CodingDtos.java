@@ -36,6 +36,23 @@ public final class CodingDtos {
     public record CodingAttemptResult(Long attemptId, ProgressDto progress) {
     }
 
+    public record CodingRunRequest(String code) {
+    }
+
+    public record CodingTestCaseRun(
+            int index, String input, String expectedOutput, String actualOutput, String stderr,
+            String compilerOutput, Integer exitCode, long durationMs, boolean timedOut,
+            boolean passed, boolean skipped, String message
+    ) {
+    }
+
+    public record CodingRunResult(
+            String status, String language, boolean executed, String compilerOutput, long durationMs,
+            int passedCount, int totalCount, boolean allPassed, boolean timedOut,
+            List<CodingTestCaseRun> cases, String message
+    ) {
+    }
+
     public record SqlExerciseSummary(
             Long id, String slug, String title, Difficulty difficulty, String topic, ProgressStatus status,
             boolean bookmarked

@@ -2,7 +2,7 @@
 
 The recommended free-tier stack is **GitHub Pages** (frontend), **Render** (backend Docker web service) and **Neon** (PostgreSQL database). Cloudflare Pages configuration is still included as an alternative frontend host, and Docker Compose remains available for local production-style testing. No AI credentials are required.
 
-> **Verification status:** the live Render backend and GitHub Pages frontend have been deployed for this repository and verified from the development environment (health `UP`, disabled registration `403`, and CI builds/tests). The separate hardened sandbox runner is **not** deployed on the free-tier blueprint, so Coding Playground execution intentionally reports `UNAVAILABLE` there; see [sandbox/README.md](../sandbox/README.md) for an optional hardened deployment. Follow the steps below and re-check the health endpoint after any configuration change.
+> **Verification status:** the live Render backend and GitHub Pages frontend have been deployed for this repository and verified from the development environment (health `UP`, disabled registration `403`, and CI builds/tests). The separate hardened sandbox runner is **not** deployed on the free-tier blueprint, so Coding Practice and Coding Playground Run Code intentionally report `UNAVAILABLE` there; see [sandbox/README.md](../sandbox/README.md) for an optional hardened deployment. Follow the steps below and re-check the health endpoint after any configuration change.
 
 ## Required production environment
 
@@ -22,7 +22,7 @@ Strongly recommended:
 - `APP_SEED_ENABLED=true` — load curriculum on first boot (idempotent).
 - `APP_REGISTRATION_ENABLED` defaults to `false` and the blueprint sets it explicitly to `false`: public account creation is disabled and the login page has no signup/account-info section. Admins create username/password users in **Admin Console → Users**. Set `true` only if you deliberately want self-registration.
 - `AI_ENABLED=false` unless you also set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. With AI disabled, assistant endpoints return 409 with a clear message and mock interviews use rule-based evaluation.
-- `PLAYGROUND_RUNNER_ENABLED=false` by default. Coding Playground editing, samples, hints and sample solutions work without it, and Run returns a clear `UNAVAILABLE` result with no unsafe in-process fallback. To enable real Java execution, deploy the separate hardened runner from `sandbox/` and set `PLAYGROUND_RUNNER_ENABLED=true`, `PLAYGROUND_RUNNER_URL=https://<private-runner-ingress>` and `PLAYGROUND_RUNNER_TOKEN=<shared secret, 16+ chars>`. The client requires HTTPS for non-loopback hosts, refuses redirects, and never executes code inside the API. See [sandbox/README.md](../sandbox/README.md) for the required container/runtime isolation, private network topology, and why the free Render web service cannot host the runner itself.
+- `PLAYGROUND_RUNNER_ENABLED=false` by default. Coding Practice editing/solutions, Coding Playground editing, samples, hints and sample solutions work without it, and Run Code returns a clear `UNAVAILABLE` result with no unsafe in-process fallback. To enable real Java execution for both interfaces, deploy the separate hardened runner from `sandbox/` and set `PLAYGROUND_RUNNER_ENABLED=true`, `PLAYGROUND_RUNNER_URL=https://<private-runner-ingress>` and `PLAYGROUND_RUNNER_TOKEN=<shared secret, 16+ chars>`; optionally tune `PLAYGROUND_RUN_TIMEOUT_SECONDS` (default 5, clamped 1–30) and `PLAYGROUND_MAX_CODE_CHARS` / `PLAYGROUND_MAX_STDIN_CHARS` (default 20,000). The client requires HTTPS for non-loopback hosts, refuses redirects, and never compiles or executes code inside the API. Do not flip the flag until the runner is deployed, reachable and authenticated (health check plus an authenticated `/run` smoke test). See [sandbox/README.md](../sandbox/README.md) for the required container/runtime isolation, private network topology, and why Render cannot safely host the runner itself.
 
 Never commit `.env` or real secrets. See `.env.example` for the full list.
 
@@ -39,6 +39,26 @@ docker compose up --build -d
 - Postgres: internal `db` service with a named volume; port 5432 is exposed for convenience — remove that mapping on a public host.
 
 The frontend image takes `VITE_API_BASE_URL` as a build arg. Leave it empty for same-origin proxying (compose default); set it to the API origin for split hosting.
+
+## Optional — separate Java sandbox runner (Coding Practice + Coding Playground)
+
+Both coding interfaces use the same backend proxy (`CodeExecutionService` → `SandboxRunnerClient`); the frontend never calls the runner and never receives `PLAYGROUND_RUNNER_TOKEN`. Complete these steps only after choosing a host that can enforce kernel isolation and deny outbound network access for submitted programs:
+
+1. Build `sandbox/Dockerfile` and run it with a strong `RUNNER_TOKEN` (16+ chars; `RUNNER_MAX_PROCESSES` defaults to 32, compile timeout 10s, max execution timeout 5s, 64 KiB output cap).
+2. Deploy on a sandbox-capable runtime — for example GKE Standard with a gVisor (`runsc`) node pool plus Dataplane V2 Kubernetes NetworkPolicy, or another gVisor/Kata/microVM platform. Do not deploy it as a normal Render web/private service: Render does not provide per-request kernel isolation, and a private service can still make outbound connections.
+3. Enforce all of: non-root UID 10001, read-only root filesystem, writable `emptyDir`/tmpfs mounted only at `/tmp` with a size limit, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`, CPU/memory requests+limits, PID limit, and a default-deny ingress/egress NetworkPolicy that allows ingress only from the backend/ingress and denies all egress (including DNS/internet) from the runner pod.
+4. Put a TLS ingress in front of the runner (private/internal endpoint or a TLS endpoint restricted to the backend with bearer auth), and expose it to the backend as `PLAYGROUND_RUNNER_URL=https://...` with the same `PLAYGROUND_RUNNER_TOKEN`.
+5. Verify from the backend environment:
+
+```bash
+curl -fsS "$PLAYGROUND_RUNNER_URL/health"   # {"status":"UP","service":"playground-sandbox"}
+curl -fsS -H "Authorization: Bearer $PLAYGROUND_RUNNER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"language":"JAVA","code":"public class Main { public static void main(String[] a){ System.out.println(\"ok\"); } }","stdin":""}' \
+  "$PLAYGROUND_RUNNER_URL/run"
+```
+
+6. Only after both checks pass, set `PLAYGROUND_RUNNER_ENABLED=true` on the backend and redeploy. Leave it `false` otherwise; both interfaces then return `UNAVAILABLE` and no code is executed. The repository's `render.yaml` intentionally keeps it `false`.
 
 ## Option B — GitHub Pages (frontend) + Render (backend) + Neon (database) — recommended
 
@@ -130,7 +150,7 @@ npx wrangler pages deploy dist --project-name backend-interview-academy
 - Serve over HTTPS only; frontend and backend providers terminate TLS.
 - The backend Docker image runs as a non-root user, includes a health check, and caps the JVM heap at 60% of the container memory limit to fit Render's 512 MB free instance.
 - For multi-instance backends, move rate limiting to a shared store (current limiter is per-instance).
-- If enabling the Coding Playground runner, deploy it as a separate service with the hardening in `sandbox/README.md`: non-root user, read-only rootfs, tmpfs `/tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`, CPU/memory/PID limits, private/internal network with no external egress and backend-only ingress. Prefer gVisor/Kata or a microVM per submission for multi-tenant use. Never expose the runner directly to the public internet or move execution into the Spring Boot process.
+- If enabling Java execution for Coding Practice/Coding Playground, deploy the runner as a separate service with the hardening in `sandbox/README.md`: non-root user, read-only rootfs, tmpfs `/tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`, CPU/memory/PID limits, no network egress for submitted programs, backend-only TLS ingress and bearer authentication. Prefer gVisor/Kata or a microVM per submission for multi-tenant use. Render's free web service (and Render private services generally) cannot provide the kernel isolation plus enforced egress denial required for untrusted code; use a separate sandbox-capable host instead. Keep `PLAYGROUND_RUNNER_ENABLED=false` until deployment, health check and auth smoke test succeed. Never expose the runner directly to the public internet or move compilation/execution into the Spring Boot process.
 - Question-bank cleanup is admin-only, deterministic and runs as persistent resumable background jobs in PostgreSQL; keep `APP_SEED_ENABLED=true` so migrations/seeding stay idempotent, and note that seeding preserves existing category corrections made by admins/cleanup across restarts. Optional worker tuning env vars: `CLEANUP_BATCH_SIZE` (default 25), `CLEANUP_PAIR_BATCH_SIZE` (500), `CLEANUP_MAX_BATCHES_PER_TICK` (20), `CLEANUP_POLL_INTERVAL_MS` (1000), `CLEANUP_LEASE_SECONDS` (30) and `CLEANUP_SCHEDULER_ENABLED` (true; disable only for maintenance). On backend restart, expired leases are marked interrupted and unfinished analysis/apply resumes from the last committed batch. The frontend keeps admins signed in through Render wakes/502/503/network outages and only clears the session on HTTP 401.
 
 ## CI/CD

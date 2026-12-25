@@ -14,7 +14,7 @@ Spring Boot 3.3 / Java 21
    ├─ Domain services (transaction boundaries, validation, ownership checks)
    ├─ JPA/Hibernate (ddl-auto=validate) + Flyway migrations
    ├─ Optional OpenAI-compatible AI client (outbound HTTPS, env-based key)
-   └─ Optional Coding Playground runner client (HTTPS + bearer, never in-process execution)
+   └─ Shared code-execution proxy (HTTPS + bearer to sandbox runner, never in-process execution)
    │
    ├──────────────────────────────► PostgreSQL 17
    └──────(only when enabled)─────► Isolated sandbox runner (sandbox/, private network)
@@ -27,8 +27,8 @@ The backend follows a package-by-feature structure under `com.academy`:
 | `auth` | Login (email or username), JWT issue/parse, password change, rate limits; public registration endpoint guarded and disabled by default |
 | `user` | Profile, preferences, bookmarks, personal notes, entity title resolution |
 | `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search; deterministic cleanup preview/apply/restore/reverse/audit and shared similarity/taxonomy preflight |
-| `coding` | Coding problems, test cases, attempts, SQL exercises |
-| `playground` | Coding Playground exercises/samples, input validation, expected-output comparison and the optional hardened runner client (`SandboxRunnerClient`) |
+| `coding` | Coding problems, test cases, attempts, SQL exercises, sample-case Run Code endpoint and method-skeleton harnesses (`CodingHarness`) |
+| `playground` | Coding Playground exercises/samples, input validation, expected-output comparison, shared `CodeExecutionService` proxy and `SandboxRunnerClient` |
 | `systemdesign` | HLD/LLD design problems |
 | `scenario` | Production troubleshooting scenarios |
 | `learning` | Progress tracking, revision scheduling (SM-2), roadmaps and tasks |
@@ -86,11 +86,11 @@ Question-bank cleanup is admin-only, persistent and fully deterministic — no A
 
 `services/api.ts` clears the token and broadcasts `academy:unauthorized` only on HTTP **401** (and only if the token is still the one used by the failing request). Transient gateway errors (502/503/504), Render cold starts and network errors become readable `ApiError`s without touching the session. `AuthContext` keeps the token and authenticated user during such failures and keeps retrying session restoration (`/api/auth/me`) with the loading screen until the backend responds or returns 401, so a temporary Render wake never logs an admin out.
 
-## Isolated Coding Playground
+## Isolated Code Execution (Coding Practice + Coding Playground)
 
-The Spring Boot process **never compiles or executes user-submitted code**. `PlaygroundController`/`PlaygroundService` serve seeded exercises, validate input limits and compare output; execution is proxied by `SandboxRunnerClient` to a separately deployed hardened runner (`sandbox/`) configured by `PLAYGROUND_RUNNER_ENABLED`, `PLAYGROUND_RUNNER_URL` and `PLAYGROUND_RUNNER_TOKEN`.
+The Spring Boot process **never compiles or executes user-submitted code**. `PlaygroundService` serves seeded Playground exercises, validates input limits and compares output; `CodingService.runProblem` runs Coding Practice code against every seeded sample case. Both go through the single `CodeExecutionService` → `SandboxRunnerClient` proxy to a separately deployed hardened runner (`sandbox/`) configured by `PLAYGROUND_RUNNER_ENABLED`, `PLAYGROUND_RUNNER_URL` and `PLAYGROUND_RUNNER_TOKEN`. For method-style Coding Practice skeletons the backend appends a hidden per-problem `CodingHarness` that invokes the learner's method inside the sandbox; the learner's editor code is never modified.
 
-- Disabled by default. When disabled, unconfigured or unreachable, runs return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no fabricated output, and an explanatory message (the UI still supports editing, samples, hints and sample solutions).
+- Disabled by default. When disabled, unconfigured or unreachable, runs from both interfaces return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no fabricated output, and an explanatory message (the UIs still support editing, samples, hints and sample solutions).
 - The client refuses plain HTTP for non-loopback hosts, disables redirect following, sends a short-lived bearer token, enforces connect/request timeouts, and parses malformed responses as an honest `ERROR` without throwing.
 - The standalone `sandbox/runner.py` compiles/runs Java inside a restrictive container deployment documented in `sandbox/README.md`: non-root user, read-only root filesystem, tmpfs `/tmp`, dropped capabilities, no-new-privileges, CPU/memory/PID limits, private network with no external egress, and per-request compile/run timeouts and output caps. gVisor/Kata or microVM-per-submission is recommended for stronger multi-tenant isolation. The language field and runner handlers are structured to add languages without changing the API contract.
 
@@ -122,7 +122,7 @@ Roadmap generation distributes subjects, questions, coding/design/scenario tasks
 - `AuthContext` / `ThemeContext`: session restore with retry during Render wake/outages, login/logout, dark/light theme (public registration UI is removed).
 - `Layout`: grouped sidebar (Overview, Practice, Study Plan, Workspace, full curriculum), global search, mobile drawer, admin entry.
 - TanStack Query for server state and cache invalidation after mutations; React Router routes for every module.
-- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; the Coding Playground reuses the lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, output/compile-error panels and clear `UNAVAILABLE` messaging.
+- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; Coding Practice shows Run Code, Reset Code and per-test-case Passed/Failed with expected vs actual output, compile errors, stderr and timing, while Coding Playground uses the same lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, stdin, output/compile-error panels and clear `UNAVAILABLE` messaging.
 - Admin Console includes a Bank Cleanup tab that starts/surveys persistent background jobs, polls live analysis/apply progress, restores saved previews/errors after browser refresh, resumes interrupted/failed jobs, confirms fingerprint-based apply, and manages run history, manual restore/reversal and audit history.
 - Charts are hand-built SVG/CSS to keep the bundle dependency-light; no external chart library.
 

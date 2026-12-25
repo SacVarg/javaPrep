@@ -5,7 +5,7 @@ An AI-assisted preparation platform for Java backend interviews. It combines a s
 - **Frontend:** React 18, TypeScript, Vite 5, Tailwind CSS 3, React Router 6, TanStack Query 5, Monaco Editor (bundled locally), custom SVG charts.
 - **Backend:** Java 21, Spring Boot 3.3, Spring Security (JWT), Spring Data JPA/Hibernate, Flyway, PostgreSQL 17, springdoc OpenAPI.
 - **Optional AI:** OpenAI-compatible chat completions for mock-interview evaluation and the study assistant. Everything core works without any AI key; when AI is missing the UI says so and rule-based evaluation is clearly labeled as heuristic. Question-bank cleanup, duplicate checks and playground output comparison are deterministic and never call AI.
-- **Optional code execution:** Coding Practice remains self-assessed/local. The newer Coding Playground can optionally call a separately deployed, hardened sandbox runner for Java execution; the runner is **disabled by default**, and the API returns a clear `UNAVAILABLE` result instead of ever executing untrusted code inside the Spring Boot process. See [sandbox/README.md](sandbox/README.md).
+- **Optional code execution:** Coding Practice and Coding Playground share one backend execution proxy that calls a separately deployed, hardened sandbox runner for Java. The runner is **disabled by default**, and both interfaces return a clear `UNAVAILABLE` result instead of ever compiling or executing untrusted code inside the Spring Boot process. See [sandbox/README.md](sandbox/README.md).
 - **Recommended free-tier deployment:** GitHub Pages (frontend) + Render (backend Docker service) + Neon (PostgreSQL). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/COMPLETION_GUIDE.md](docs/COMPLETION_GUIDE.md).
 
 ## Quick start (local)
@@ -40,7 +40,7 @@ See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/
 | Question detail | Quick, detailed and real-world answers; practical example; code; mistakes; interviewer expectations; follow-ups; related; references; notes; self-rated attempt |
 | Question bank cleanup (admin) | Deterministic, no-AI persistent background analysis (batch checkpoints survive request timeouts, Render restarts and outages) and fingerprint-confirmed apply in idempotent DB batches; resumes interrupted jobs without repeating completed work, prevents concurrent cleanup jobs, retains most complete copy per duplicate group and soft-archives duplicates (never deletes); preserves answers/code/references/metadata; confident subject/topic corrections only with `Needs Review` for uncertain items; audit history, per-question restore and full run reversal. |
 | Similarity preflight | Admin question create/edit runs the same normalization/similarity/taxonomy checks, shows matches and a category suggestion, warns before save, and requires an explicit `acknowledgeSimilar=true` to save a flagged question as distinct. URL ingestion saves near-similar drafts with warning metadata instead of rejecting them; exact-title duplicate skipping is retained. |
-| Coding practice | 19 Java problems with starter code, hints, test cases, complexity, edge cases, solution reveal, local Monaco editor, attempt recording (no server-side execution) |
+| Coding practice | 19 Java problems with starter code, hints, test cases, complexity, edge cases, solution reveal, Monaco editor with draft persistence, **Run Code** against every sample test case through the shared isolated sandbox runner (passed/failed, expected vs actual, compiler/stderr output, timing), Reset Code, and self-assessed attempt recording. A hidden harness is appended server-side per problem signature so method-style `Solution`/cache/`Codec` skeletons run without changing the learner's code |
 | Coding Playground | Beginner Java exercises with syntax-highlighted Monaco editor, stdin, **Run Code** through the separate isolated sandbox runner (or clear `UNAVAILABLE` when disabled), Reset Code, sample solutions, sample I/O, expected-output comparison, hints and draft persistence; language structure is extensible |
 | SQL exercises | 10 exercises with schema, sample data, expected output, hint, solution and explanation |
 | System design | 8 problems (4 HLD, 4 LLD) with requirements, capacity estimation, APIs, data model, scaling, failure handling, security, trade-offs, Java sketch |
@@ -56,10 +56,10 @@ See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for configuration details, [docs/
 ## Tests
 
 ```bash
-# Backend: 92 unit/integration tests + 1 Testcontainers IT (auto-skips without Docker)
+# Backend: 148 unit/integration tests (including real-runner and all 19 seed-solution checks) + 1 Testcontainers IT (auto-skips without Docker)
 cd backend && mvn verify
 
-# Frontend: 12 Vitest/RTL tests + production build
+# Frontend: 37 Vitest/RTL tests + production build
 cd frontend && npm test && npm run build
 ```
 
@@ -78,7 +78,7 @@ scripts/    Smoke test and local verification helpers
 ## Honest limitations
 
 - Seed curriculum is intentionally quality-first: 186 questions across 20 subjects, including system design and production troubleshooting.
-- Coding Practice problems and SQL exercises are self-assessed against test cases/solutions; arbitrary code is **never executed inside the Spring Boot process**. The optional Coding Playground only executes Java via the separately deployed hardened runner in `sandbox/`; without it, Run returns a clear `UNAVAILABLE` result. The free-tier Render blueprint leaves the runner disabled and does not deploy it.
+- SQL exercises are self-assessed against solutions. Coding Practice and Coding Playground execute Java only via the separately deployed hardened runner in `sandbox/`; arbitrary code is **never compiled or executed inside the Spring Boot process**. Without a reachable runner, Run Code returns a clear `UNAVAILABLE` result in both interfaces. The free-tier Render blueprint leaves the runner disabled and does not deploy it.
 - AI features require an external provider key; no AI key is bundled. AI calls are synchronous and subject to a per-user daily limit.
 - Testcontainers integration test requires Docker; the local environment used for verification had no Docker so it was skipped locally, but it passes in GitHub Actions CI after the Testcontainers 1.21.4 upgrade.
 - Rate limiting and ingestion throttling are in-process (fine for a single instance; use a shared store for multi-instance deployments).

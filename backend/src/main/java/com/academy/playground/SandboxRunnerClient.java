@@ -48,6 +48,10 @@ public class SandboxRunnerClient {
     }
 
     public RunnerResult run(String language, String code, String stdin) {
+        return run(language, code, stdin, "Main.java", "Main");
+    }
+
+    public RunnerResult run(String language, String code, String stdin, String fileName, String mainClass) {
         AppProperties.Playground cfg = properties.getPlayground();
         if (!cfg.isRunnerEnabled()) {
             return RunnerResult.unavailable("The isolated sandbox runner is not enabled on this deployment "
@@ -84,6 +88,8 @@ public class SandboxRunnerClient {
             payload.put("language", language);
             payload.put("code", code);
             payload.put("stdin", stdin);
+            payload.put("fileName", fileName == null || fileName.isBlank() ? "Main.java" : fileName);
+            payload.put("mainClass", mainClass == null || mainClass.isBlank() ? "Main" : mainClass);
             payload.put("timeoutSeconds", Math.max(1, Math.min(30, cfg.getRunTimeoutSeconds())));
             Map<String, Object> limits = new LinkedHashMap<>();
             limits.put("memoryMb", 256);

@@ -51,4 +51,11 @@ public class CodingController {
                                        @RequestBody CodingAttemptRequest request) {
         return codingService.recordAttempt(user.getId(), slug, request);
     }
+
+    @PostMapping("/problems/{slug}/run")
+    @Operation(summary = "Run Java code against the problem's sample test cases in the isolated sandbox runner")
+    public CodingRunResult run(@AuthenticationPrincipal User user, @PathVariable String slug,
+                               @RequestBody CodingRunRequest request) {
+        return codingService.runProblem(slug, request);
+    }
 }

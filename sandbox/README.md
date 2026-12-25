@@ -1,8 +1,9 @@
 # Isolated Coding Playground Sandbox
 
-The Spring Boot backend **never compiles or executes submitted code**. The Coding Playground
-editor, stdin, sample solutions and output comparison work without code execution; the **Run**
-button calls a separate runner service configured through:
+The Spring Boot backend **never compiles or executes submitted code**. Both Coding Practice
+("Run Code" against seeded sample test cases) and Coding Playground (scratch Java with stdin)
+share one backend proxy, `CodeExecutionService`, which calls this separate runner service
+configured through:
 
 ```
 PLAYGROUND_RUNNER_ENABLED=true
@@ -12,9 +13,9 @@ PLAYGROUND_RUNNER_TOKEN=<strong shared secret, 16+ chars>
 
 `SandboxRunnerClient` refuses non-loopback HTTP URLs, never follows redirects, sends a bearer
 token, and returns a clear `UNAVAILABLE` result with no fallback when the runner is disabled,
-unconfigured or unreachable. **Do not add local `ProcessBuilder`/`javac` execution to the main
-API** — public hosting such as Render's web service cannot safely isolate untrusted code in the
-app process.
+unconfigured or unreachable. The runner token stays in backend configuration and is never sent
+to the frontend. **Do not add local `ProcessBuilder`/`javac` execution to the main API** — public
+hosting such as Render's web service cannot safely isolate untrusted code in the app process.
 
 ## Why a separate service?
 
@@ -78,18 +79,39 @@ Important networking notes:
   that loopback exception, bind the port to loopback only and enforce host firewall/egress rules;
   it is not a substitute for the production container/network isolation above.
 - If your platform cannot provide this isolation (for example Render's free web service cannot
-  run privileged container runtimes or separate hardened VMs), keep
-  `PLAYGROUND_RUNNER_ENABLED=false`. The UI remains fully usable for editing and sample
-  comparison and clearly reports that secure execution is unavailable. No unsafe in-process
-  fallback is used.
+  run privileged container runtimes or separate hardened VMs, and Render private services do not
+  provide gVisor/microVM isolation or enforce outbound-egress denial), keep
+  `PLAYGROUND_RUNNER_ENABLED=false`. Both Coding Practice and Coding Playground remain usable for
+  editing and sample comparison and clearly report that secure execution is unavailable. No
+  unsafe in-process fallback is used.
+- A suitable separate hosting pattern is GKE Standard with a gVisor (`runsc`) node pool and
+  Dataplane V2 NetworkPolicy (or another gVisor/Kata/Firecracker-based platform): put the runner
+  pod in its own namespace with a default-deny ingress/egress NetworkPolicy that allows inbound
+  traffic only from the authenticated ingress and denies all egress, mount `/tmp` as a size-limited
+  tmpfs/emptyDir while keeping the root filesystem read-only, and run as UID 10001 with all
+  capabilities dropped. Put a TLS ingress in front (backend-only access, exact backend CA
+  trusted in the JVM) and set the three `PLAYGROUND_*` env vars only after `/health` and an
+  authenticated `/run` smoke test succeed. See docs/DEPLOYMENT.md for the verification steps.
 
 ## Protocol
+
+Environment knobs: `RUNNER_TOKEN` (required, 16+ chars), `PORT` (default 8080),
+`RUNNER_TMP_DIR` (default `/tmp`), `RUNNER_MAX_CODE_CHARS` (40000),
+`RUNNER_MAX_STDIN_CHARS` (20000), `RUNNER_MAX_TIMEOUT_SECONDS` (5),
+`RUNNER_COMPILE_TIMEOUT_SECONDS` (10), `RUNNER_MAX_OUTPUT_BYTES` (65536), and
+`RUNNER_MAX_PROCESSES` (32; lower/keep conservative unless the host requires more).
 
 `POST /run` with `Authorization: Bearer <RUNNER_TOKEN>`:
 
 ```json
-{"language":"JAVA","code":"public class Main { ... }","stdin":"2 3\n","timeoutSeconds":5}
+{"language":"JAVA","code":"public class Main { ... }","stdin":"2 3\n","timeoutSeconds":5,"fileName":"Main.java","mainClass":"Main"}
 ```
+
+`fileName` (a simple `*.java` basename) and `mainClass` (a simple Java identifier) are optional
+and default to `Main.java` / `Main`; the backend supplies `Solution.java` or `LRUCache.java`, etc.,
+for Coding Practice skeletons. The runner rejects path traversal or invalid identifiers with
+HTTP 400. Code is capped at 40,000 chars by default (backend caps at 20,000) and stdin at 20,000
+chars; output is capped at 64 KiB and workspaces are always removed in `finally`.
 
 Response:
 
@@ -106,6 +128,10 @@ Response:
 }
 ```
 
-`GET /health` returns `{"status":"UP"}` for liveness checks. The service accepts only a single
-`public class Main` Java source file named `Main.java`; extend the runner with per-language
+`GET /health` returns `{"status":"UP","service":"playground-sandbox"}` for liveness/health
+checks (the Dockerfile also defines a `HEALTHCHECK`). Compiled output is not persisted between
+requests. Coding Practice problems whose skeleton is a method or stateful class are run by
+appending a server-side hidden harness (see `CodingHarness.java`) that invokes the learner's
+method on each seeded test case; learner code is still compiled and executed only in this
+sandbox. The runner currently accepts Java source files only; extend it with per-language
 handlers for future languages while keeping the same backend contract.

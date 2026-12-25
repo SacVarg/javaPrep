@@ -75,7 +75,7 @@ class SandboxRunnerClientTest {
     }
 
     @Test
-    void postsAuthenticatedPayloadToLoopbackRunnerAndParsesResult() throws Exception {
+    void prettyPrintsSelectedScalarPayloadsAndDisablesRunnerByDefault() throws Exception {
         AtomicReference<String> auth = new AtomicReference<>();
         AtomicReference<String> path = new AtomicReference<>();
         AtomicReference<String> payload = new AtomicReference<>();
@@ -102,7 +102,8 @@ class SandboxRunnerClientTest {
         String url = "http://127.0.0.1:" + server.getAddress().getPort();
         String token = "0123456789abcdef-strong-token";
 
-        var result = client(true, url, token).run("JAVA", "public class Main {}", "2 3\n");
+        var result = client(true, url, token).run("JAVA", "public class Solution {}", "2 3\n",
+                "Solution.java", "Main");
         assertTrue(result.executed());
         assertEquals("COMPLETED", result.status());
         assertEquals("5\n", result.stdout());
@@ -113,8 +114,10 @@ class SandboxRunnerClientTest {
         assertEquals("Bearer " + token, auth.get());
         JsonNode sent = mapper.readTree(payload.get());
         assertEquals("JAVA", sent.get("language").asText());
-        assertEquals("public class Main {}", sent.get("code").asText());
+        assertEquals("public class Solution {}", sent.get("code").asText());
         assertEquals("2 3\n", sent.get("stdin").asText());
+        assertEquals("Solution.java", sent.get("fileName").asText());
+        assertEquals("Main", sent.get("mainClass").asText());
         assertEquals(3, sent.get("timeoutSeconds").asInt());
         assertEquals(256, sent.get("limits").get("memoryMb").asInt());
         assertEquals(65_536, sent.get("limits").get("outputBytes").asInt());
