@@ -26,7 +26,7 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | `subjects` | 20 subjects with category, icon, color, ordering |
 | `topics` | Topics within subjects (indexed by subject) |
 | `subtopics` | Optional subtopic layer under topics |
-| `questions` | Question text, difficulty, experience level, type, Java/Spring versions, tags, `publication_status` (`DRAFT`/`PUBLISHED`), `frequently_asked`, source resource/ingestion job links; indexed by subject/topic/difficulty/type |
+| `questions` | Question text, difficulty, experience level, type, Java/Spring versions, tags, `publication_status` (`DRAFT`/`PUBLISHED`), `frequently_asked`, source resource/ingestion job links, `similarity_warning` (near-duplicate warning on created/imported drafts), and soft-archive columns `archived_at`, `archived_by`, `archived_by_run_id`, `archive_reason`; indexed by subject/topic/difficulty/type and `archived_at`. Archived rows are excluded from learner queries, admin review lists and duplicate detection. |
 | `question_answers` | Three answer formats per question (`QUICK`, `DETAILED`, `REAL_WORLD`) |
 | `follow_up_questions` | Follow-up prompt + answer per question |
 | `question_relations` | Related question links with relation type |
@@ -42,6 +42,15 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | `production_scenarios` | Incident story fields: symptoms, questions, investigation, tools, root causes, steps, resolution, prevention, interview answer |
 | `learning_resources` | Curated/ingested resources: URL, title, publisher, author, summary, attribution, `publication_status` (`DRAFT`/`PUBLISHED`), extracted excerpt for admin review, source ingestion job link |
 | `resource_ingestion_jobs` | Ingestion history with status, HTTP code, error, resulting resource, subject/topic classification, extraction status (`NOT_STARTED`/`EXTRACTED`/`DUPLICATES`/`FAILED`/`SKIPPED`), extraction message/count and approval timestamp |
+
+### Admin cleanup and Coding Playground
+| Table | Purpose | Notable constraints/columns |
+| --- | --- | --- |
+| `question_cleanup_runs` | Applied deterministic question-bank cleanup history | `created_by`, `created_at`, `fingerprint`, `status` (`APPLIED`/`REVERSED`), counts (`archived_count`, `category_change_count`, `exact_duplicate_count`, `similar_duplicate_count`, `needs_review_count`), `plan_json`, `changes_json` (archived items + category before/after state for restore/reversal), `reversed_at`, `reversed_by`; index on `created_at DESC` |
+| `playground_exercises` | Seeded Coding Playground exercises (Java first, language-extensible) | unique `slug`; `language` (check constraint dropped in V5 to allow future languages), `difficulty` check, `topic`, `description`, `starter_code`, `solution_code`, `hints_json`, `sort_order`; index on `language` |
+| `playground_samples` | Sample stdin/expected stdout for a playground exercise | FK `exercise_id` → `playground_exercises` `ON DELETE CASCADE`; `input`, `expected_output`, `explanation`, `sort_order` |
+
+Cleanup never hard-deletes questions: duplicate copies receive `archived_at` and `archived_by_run_id` while their `question_answers`, code examples, references and metadata stay intact. Restore/reverse clear the archive fields; category changes are stored with original and recommended subject/topic IDs so a run can be reversed. Every cleanup/restore/reverse action is also appended to `audit_logs`.
 
 ### Learning state
 | Table | Purpose | Notable constraints |
@@ -72,7 +81,9 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 - `V1__init_schema.sql` creates all tables, indexes, check constraints and the default AI provider configuration row.
 - `V2__admin_users_and_ingestion_workflow.sql` adds username/active admin-managed accounts, question/resource publication status, frequently-asked flag, source/job links, extracted content and ingestion classification/extraction fields.
 - `V3__extracted_question_statuses.sql` expands the extraction status constraint with `EXTRACTED` and `DUPLICATES`.
-- Add new migrations as `V4__description.sql` etc.; never edit an applied migration.
+- `V4__question_cleanup_and_playground.sql` adds question archive/similarity-warning columns and `idx_questions_archived`, `question_cleanup_runs`, `playground_exercises` and `playground_samples`.
+- `V5__playground_language_extensible.sql` drops `chk_playground_language` so additional runner languages can be added without altering the exercise table.
+- Add new migrations as `V6__description.sql` etc.; never edit an applied migration.
 - Seed content is **not** in migrations. It is loaded idempotently by `ContentSeeder` from YAML at startup (`APP_SEED_ENABLED`).
 
 ## Seeded data (actual)
@@ -86,8 +97,9 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | System design problems | 8 (4 HLD + 4 LLD) |
 | Production scenarios | 12 |
 | Learning resources | 44 |
+| Playground exercises | 4 Java exercises with samples, hints and sample solutions |
 
-Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. The 186-question seed is quality-first and designed for expansion following `docs/CONTENT_GUIDELINES.md`.
+Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. Existing seeded questions keep category corrections applied by admins/cleanup across restarts (the seeder does not overwrite an existing question's subject/topic/subtopic fields). The 186-question seed is quality-first and designed for expansion following `docs/CONTENT_GUIDELINES.md`.
 
 ## Backup/operations notes
 

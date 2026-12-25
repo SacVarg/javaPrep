@@ -37,7 +37,7 @@ public class InterviewQaExtractor {
     private static final Pattern NUMBER_PREFIX = Pattern.compile("^\\s*\\d+\\s*[.)\\-]\\s+");
     private static final Pattern HEADING_PREFIX = Pattern.compile("^\\s*#{1,6}\\s+");
     private static final Pattern INLINE_QA = Pattern.compile(
-            "(?is)^\\s*(?:q|question|faq)\\s*\\d*\\s*[:.)\\-]\\s*(.+?)\\s+(?:a|answer|ans)\\s*[:.)\\-]\\s*(.+)$");
+            "(?is)^\\s*(?:q|question|faq)\\s*\\d*\\s*[:.)\\-]\\s*(.+?)\\s+(?:a|answer|ans)(?!\\.m\\.)\\s*[:.)\\-]\\s*(.+)$");
     private static final Pattern LEADING_ANSWER_MARKER = Pattern.compile("(?is)^\\s*(?:a|ans|answer)\\s*[:.)\\-]\\s*");
     private static final Pattern QUESTION_START = Pattern.compile(
             "(?i)^(what|why|how|when|where|which|who|whom|whose|is|are|was|were|can|could|do|does|did|should|would|will|explain|describe|define|compare|differentiate|difference|write|implement|design|discuss|tell me|walk me|give an example)\\b.*");

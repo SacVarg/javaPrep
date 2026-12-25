@@ -2,7 +2,7 @@
 
 The recommended free-tier stack is **GitHub Pages** (frontend), **Render** (backend Docker web service) and **Neon** (PostgreSQL database). Cloudflare Pages configuration is still included as an alternative frontend host, and Docker Compose remains available for local production-style testing. No AI credentials are required.
 
-> **Verification status:** live cloud deployment was **not executed** from the development environment because no Render or Neon account credentials were available and no public backend URL exists yet. The GitHub Pages source (`GitHub Actions`) is enabled for this repository. The files below are complete, syntax-reviewed configuration; CI verifies the GitHub Pages subpath bundle and both Docker image builds. Follow the steps and check the health endpoint after deploy.
+> **Verification status:** the live Render backend and GitHub Pages frontend have been deployed for this repository and verified from the development environment (health `UP`, disabled registration `403`, and CI builds/tests). The separate hardened sandbox runner is **not** deployed on the free-tier blueprint, so Coding Playground execution intentionally reports `UNAVAILABLE` there; see [sandbox/README.md](../sandbox/README.md) for an optional hardened deployment. Follow the steps below and re-check the health endpoint after any configuration change.
 
 ## Required production environment
 
@@ -22,6 +22,7 @@ Strongly recommended:
 - `APP_SEED_ENABLED=true` — load curriculum on first boot (idempotent).
 - `APP_REGISTRATION_ENABLED` defaults to `false` and the blueprint sets it explicitly to `false`: public account creation is disabled and the login page has no signup/account-info section. Admins create username/password users in **Admin Console → Users**. Set `true` only if you deliberately want self-registration.
 - `AI_ENABLED=false` unless you also set `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. With AI disabled, assistant endpoints return 409 with a clear message and mock interviews use rule-based evaluation.
+- `PLAYGROUND_RUNNER_ENABLED=false` by default. Coding Playground editing, samples, hints and sample solutions work without it, and Run returns a clear `UNAVAILABLE` result with no unsafe in-process fallback. To enable real Java execution, deploy the separate hardened runner from `sandbox/` and set `PLAYGROUND_RUNNER_ENABLED=true`, `PLAYGROUND_RUNNER_URL=https://<private-runner-ingress>` and `PLAYGROUND_RUNNER_TOKEN=<shared secret, 16+ chars>`. The client requires HTTPS for non-loopback hosts, refuses redirects, and never executes code inside the API. See [sandbox/README.md](../sandbox/README.md) for the required container/runtime isolation, private network topology, and why the free Render web service cannot host the runner itself.
 
 Never commit `.env` or real secrets. See `.env.example` for the full list.
 
@@ -129,6 +130,8 @@ npx wrangler pages deploy dist --project-name backend-interview-academy
 - Serve over HTTPS only; frontend and backend providers terminate TLS.
 - The backend Docker image runs as a non-root user, includes a health check, and caps the JVM heap at 60% of the container memory limit to fit Render's 512 MB free instance.
 - For multi-instance backends, move rate limiting to a shared store (current limiter is per-instance).
+- If enabling the Coding Playground runner, deploy it as a separate service with the hardening in `sandbox/README.md`: non-root user, read-only rootfs, tmpfs `/tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges`, CPU/memory/PID limits, private/internal network with no external egress and backend-only ingress. Prefer gVisor/Kata or a microVM per submission for multi-tenant use. Never expose the runner directly to the public internet or move execution into the Spring Boot process.
+- Question-bank cleanup is admin-only and deterministic; keep `APP_SEED_ENABLED=true` so migrations/seeding stay idempotent, and note that seeding preserves existing category corrections made by admins/cleanup across restarts.
 
 ## CI/CD
 

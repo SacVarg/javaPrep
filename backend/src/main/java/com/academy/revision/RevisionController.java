@@ -137,7 +137,7 @@ public class RevisionController {
         List<DueItem> items = new ArrayList<>();
         for (UserProgress p : progressList) {
             Question q = questions.get(p.getEntityId());
-            if (q == null) continue;
+            if (q == null || q.isArchived()) continue;
             Instant dueAt = p.getNextReviewAt();
             LocalDate today = LocalDate.now(ZoneOffset.UTC);
             boolean overdue = dueAt != null && dueAt.atZone(ZoneOffset.UTC).toLocalDate().isBefore(today);

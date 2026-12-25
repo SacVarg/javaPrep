@@ -5,6 +5,10 @@ import com.academy.common.JsonUtils;
 import com.academy.common.enums.*;
 import com.academy.configuration.AppProperties;
 import com.academy.question.*;
+import com.academy.playground.PlaygroundExercise;
+import com.academy.playground.PlaygroundExerciseRepository;
+import com.academy.playground.PlaygroundSample;
+import com.academy.playground.PlaygroundSampleRepository;
 import com.academy.resource.LearningResource;
 import com.academy.resource.LearningResourceRepository;
 import com.academy.scenario.ProductionScenario;
@@ -51,6 +55,8 @@ public class ContentSeeder implements ApplicationRunner {
     private final SystemDesignProblemRepository designRepository;
     private final ProductionScenarioRepository scenarioRepository;
     private final LearningResourceRepository resourceRepository;
+    private final PlaygroundExerciseRepository playgroundExerciseRepository;
+    private final PlaygroundSampleRepository playgroundSampleRepository;
     private final JsonUtils json;
 
     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
@@ -62,7 +68,8 @@ public class ContentSeeder implements ApplicationRunner {
                          CodingProblemRepository codingProblemRepository, CodingTestCaseRepository testCaseRepository,
                          SqlExerciseRepository sqlExerciseRepository, SystemDesignProblemRepository designRepository,
                          ProductionScenarioRepository scenarioRepository, LearningResourceRepository resourceRepository,
-                         JsonUtils json) {
+                         PlaygroundExerciseRepository playgroundExerciseRepository,
+                         PlaygroundSampleRepository playgroundSampleRepository, JsonUtils json) {
         this.properties = properties;
         this.subjectRepository = subjectRepository;
         this.topicRepository = topicRepository;
@@ -77,6 +84,8 @@ public class ContentSeeder implements ApplicationRunner {
         this.designRepository = designRepository;
         this.scenarioRepository = scenarioRepository;
         this.resourceRepository = resourceRepository;
+        this.playgroundExerciseRepository = playgroundExerciseRepository;
+        this.playgroundSampleRepository = playgroundSampleRepository;
         this.json = json;
     }
 
@@ -95,10 +104,12 @@ public class ContentSeeder implements ApplicationRunner {
         int design = seedSystemDesign();
         int scenarios = seedScenarios();
         int resources = seedResources();
+        int playground = seedPlaygroundExercises();
         int relations = seedRelationships();
         log.info("Content seed complete in {} ms: {} questions, {} coding problems, {} SQL exercises, "
-                        + "{} system design problems, {} scenarios, {} resources, {} cross-links",
-                System.currentTimeMillis() - start, questions, coding, sql, design, scenarios, resources, relations);
+                        + "{} system design problems, {} scenarios, {} resources, {} playground exercises, {} cross-links",
+                System.currentTimeMillis() - start, questions, coding, sql, design, scenarios, resources,
+                playground, relations);
     }
 
     private void seedSubjects() throws Exception {
@@ -193,9 +204,13 @@ public class ContentSeeder implements ApplicationRunner {
                 String slug = required(qn, "slug");
                 Question q = questionRepository.findBySlug(slug).orElseGet(Question::new);
                 boolean isNew = q.getId() == null;
-                q.setSubjectId(subject.getId());
-                q.setTopicId(topic.getId());
-                q.setSubtopicId(subtopic == null ? null : subtopic.getId());
+                // Preserve admin category corrections (from Cleanup or Review) on existing
+                // questions across restarts; only new questions take the seeded category.
+                if (isNew || q.getSubjectId() == null || q.getTopicId() == null) {
+                    q.setSubjectId(subject.getId());
+                    q.setTopicId(topic.getId());
+                    q.setSubtopicId(subtopic == null ? null : subtopic.getId());
+                }
                 q.setSlug(slug);
                 q.setTitle(required(qn, "title"));
                 q.setDifficulty(enumValue(Difficulty.class, qn, "difficulty", Difficulty.MEDIUM));
@@ -487,6 +502,47 @@ public class ContentSeeder implements ApplicationRunner {
             r.setAttribution(textOr(n, "attribution", "Curated learning resource. Titles and summaries are original descriptions; follow the link for the source."));
             r.setRetrievedAt(Instant.now());
             resourceRepository.save(r);
+            count++;
+        }
+        return count;
+    }
+
+    private int seedPlaygroundExercises() throws Exception {
+        JsonNode root = load("classpath:seed/playground-exercises.yml");
+        if (root == null || !root.isArray()) return 0;
+        int order = 1;
+        int count = 0;
+        for (JsonNode n : root) {
+            String slug = required(n, "slug");
+            PlaygroundExercise e = playgroundExerciseRepository.findBySlug(slug).orElseGet(PlaygroundExercise::new);
+            boolean isNew = e.getId() == null;
+            e.setSlug(slug);
+            e.setTitle(required(n, "title"));
+            e.setLanguage(required(n, "language").toUpperCase(Locale.ROOT));
+            e.setDifficulty(enumValue(Difficulty.class, n, "difficulty", Difficulty.EASY));
+            e.setTopic(required(n, "topic"));
+            e.setDescription(required(n, "description"));
+            e.setStarterCode(required(n, "starterCode"));
+            e.setSolutionCode(required(n, "solutionCode"));
+            e.setHintsJson(json.write(listOrEmpty(n, "hints")));
+            e.setSortOrder(order++);
+            if (isNew) e.setCreatedAt(Instant.now());
+            e.setUpdatedAt(Instant.now());
+            e = playgroundExerciseRepository.save(e);
+            playgroundSampleRepository.deleteByExerciseId(e.getId());
+            JsonNode samples = n.path("samples");
+            if (samples.isArray()) {
+                int sOrder = 1;
+                for (JsonNode s : samples) {
+                    PlaygroundSample sample = new PlaygroundSample();
+                    sample.setExerciseId(e.getId());
+                    sample.setInput(s.path("input").asText(""));
+                    sample.setExpectedOutput(required(s, "expectedOutput"));
+                    sample.setExplanation(text(s, "explanation"));
+                    sample.setSortOrder(sOrder++);
+                    playgroundSampleRepository.save(sample);
+                }
+            }
             count++;
         }
         return count;

@@ -139,6 +139,29 @@ class InterviewQaExtractorTest {
     }
 
     @Test
+    void doesNotTreatTimeExpressionsLikeAMAsInlineAnswerMarkers() {
+        String plain = """
+                Q: What does 9 a.m. UTC represent in java.time?
+                A: It is 09:00 Coordinated Universal Time, represented with ZoneOffset.UTC.
+                """;
+        List<InterviewQaExtractor.ExtractedQa> plainQa = extractor.extract(plain, "text/plain", uri);
+        assertEquals(1, plainQa.size(), plainQa.toString());
+        assertEquals("What does 9 a.m. UTC represent in java.time?", plainQa.get(0).question());
+        assertTrue(plainQa.get(0).answer().contains("09:00 Coordinated Universal Time"), plainQa.get(0).answer());
+
+        String html = """
+                <html><body><article>
+                <h2>Q: Why do logs show 9 a.m. and 5 p.m. timestamps?</h2>
+                <p>Logs use a 12-hour clock with a.m. and p.m. markers; parse them with a locale-aware formatter before comparing instants.</p>
+                </article></body></html>
+                """;
+        List<InterviewQaExtractor.ExtractedQa> htmlQa = extractor.extract(html, "text/html", uri);
+        assertEquals(1, htmlQa.size(), htmlQa.toString());
+        assertEquals("Why do logs show 9 a.m. and 5 p.m. timestamps?", htmlQa.get(0).question());
+        assertTrue(htmlQa.get(0).answer().contains("locale-aware formatter"), htmlQa.get(0).answer());
+    }
+
+    @Test
     void deduplicatesRepeatedQuestionsAndKeepsLongerAnswer() {
         String html = """
                 <html><body><main>

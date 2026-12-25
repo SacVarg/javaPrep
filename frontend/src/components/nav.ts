@@ -1,7 +1,7 @@
 import {
   Award, BarChart3, BookOpen, Bookmark, Bot, Boxes, Brain, Briefcase, Code2, Compass,
   Database, FileQuestion, FolderKanban, Gauge, Home, Layers, Library, ListChecks, Map,
-  MessageSquare, Network, NotebookPen, Search, Settings, Shield, Sparkles, Target, Terminal, User, Workflow, Zap,
+  MessageSquare, Network, NotebookPen, Play, Search, Settings, Shield, Sparkles, Target, Terminal, User, Workflow, Zap,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -41,6 +41,7 @@ export const NAV_GROUPS: { label: string; items: { to: string; label: string; ic
     items: [
       { to: '/questions', label: 'Question Bank', icon: FileQuestion },
       { to: '/coding', label: 'Coding Practice', icon: Code2 },
+      { to: '/playground', label: 'Coding Playground', icon: Play },
       { to: '/sql', label: 'SQL Exercises', icon: Terminal },
       { to: '/system-design', label: 'System Design', icon: Layers },
       { to: '/scenarios', label: 'Production Scenarios', icon: Briefcase },

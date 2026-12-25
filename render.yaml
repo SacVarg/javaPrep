@@ -47,3 +47,7 @@ services:
         value: https://api.openai.com/v1
       - key: AI_MODEL
         value: gpt-4o-mini
+      # The hardened sandbox runner cannot run inside the free web service.
+      # Keep disabled unless deploying sandbox/ separately (see sandbox/README.md).
+      - key: PLAYGROUND_RUNNER_ENABLED
+        value: "false"

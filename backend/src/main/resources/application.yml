@@ -97,6 +97,15 @@ app:
     temperature: ${AI_TEMPERATURE:0.2}
     daily-request-limit: ${AI_DAILY_REQUEST_LIMIT:40}
     timeout-seconds: ${AI_TIMEOUT_SECONDS:45}
+  playground:
+    runner-enabled: ${PLAYGROUND_RUNNER_ENABLED:false}
+    runner-url: ${PLAYGROUND_RUNNER_URL:}
+    runner-token: ${PLAYGROUND_RUNNER_TOKEN:}
+    connect-timeout-seconds: ${PLAYGROUND_RUNNER_CONNECT_TIMEOUT_SECONDS:3}
+    request-timeout-seconds: ${PLAYGROUND_RUNNER_REQUEST_TIMEOUT_SECONDS:15}
+    run-timeout-seconds: ${PLAYGROUND_RUN_TIMEOUT_SECONDS:5}
+    max-code-chars: ${PLAYGROUND_MAX_CODE_CHARS:20000}
+    max-stdin-chars: ${PLAYGROUND_MAX_STDIN_CHARS:20000}
   ingestion:
     connect-timeout-seconds: 5
     request-timeout-seconds: 8

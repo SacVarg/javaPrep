@@ -169,6 +169,7 @@ public class QuestionService {
         Specification<Question> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("publicationStatus"), PUBLISHED));
+            predicates.add(cb.isNull(root.get("archivedAt")));
             if (finalSubjectId != null) predicates.add(cb.equal(root.get("subjectId"), finalSubjectId));
             if (topicId != null) predicates.add(cb.equal(root.get("topicId"), topicId));
             if (subtopicId != null) predicates.add(cb.equal(root.get("subtopicId"), subtopicId));
@@ -326,6 +327,7 @@ public class QuestionService {
         }
         if (ids.isEmpty()) return List.of();
         return questionRepository.findByIdIn(ids).stream()
+                .filter(q -> !q.isArchived())
                 .filter(q -> PUBLISHED.equals(q.getPublicationStatus()))
                 .sorted(Comparator.comparing(Question::getSortOrder).thenComparing(Question::getId))
                 .map(q -> new RelatedQuestionDto(q.getId(), q.getSlug(), q.getTitle(), q.getDifficulty()))

@@ -19,6 +19,7 @@ public class AppProperties {
     private RateLimit rateLimit = new RateLimit();
     private Ai ai = new Ai();
     private Ingestion ingestion = new Ingestion();
+    private Playground playground = new Playground();
 
     @Getter
     @Setter
@@ -81,6 +82,19 @@ public class AppProperties {
         private double temperature = 0.2;
         private int dailyRequestLimit = 40;
         private int timeoutSeconds = 45;
+    }
+
+    @Getter
+    @Setter
+    public static class Playground {
+        private boolean runnerEnabled = false;
+        private String runnerUrl = "";
+        private String runnerToken = "";
+        private int connectTimeoutSeconds = 3;
+        private int requestTimeoutSeconds = 15;
+        private int runTimeoutSeconds = 5;
+        private int maxCodeChars = 20_000;
+        private int maxStdinChars = 20_000;
     }
 
     @Getter

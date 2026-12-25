@@ -1,0 +1,226 @@
+- slug: java-sum-two-numbers
+  title: Sum Two Integers
+  language: JAVA
+  difficulty: EASY
+  topic: Java Basics
+  description: |
+    Read two integers separated by whitespace from standard input and print their sum.
+
+    Write a complete Java program with a public class named Main. The editor starts with
+    a skeleton; complete the TODO, then run it with one of the sample inputs. Use the
+    comparison panel to check your stdout against the expected output.
+  starterCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            // TODO: read two integers from scanner and print their sum
+            int a = scanner.nextInt();
+            int b = scanner.nextInt();
+            System.out.println(0);
+        }
+    }
+  solutionCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            int a = scanner.nextInt();
+            int b = scanner.nextInt();
+            System.out.println(a + b);
+        }
+    }
+  hints:
+    - Use scanner.nextInt() for each integer.
+    - Print the result with System.out.println(a + b).
+    - Keep the public class name as Main so the sandbox can find it.
+  samples:
+    - input: "2 3\n"
+      expectedOutput: "5\n"
+      explanation: 2 + 3 = 5.
+    - input: "10 -4\n"
+      expectedOutput: "6\n"
+      explanation: Handles negative input.
+    - input: "-7 -8\n"
+      expectedOutput: "-15\n"
+      explanation: Both inputs can be negative.
+
+- slug: java-fizzbuzz
+  title: FizzBuzz
+  language: JAVA
+  difficulty: EASY
+  topic: Loops & Conditionals
+  description: |
+    Read an integer n from standard input. Print the numbers from 1 to n, one per line.
+    For multiples of 3 print Fizz, for multiples of 5 print Buzz, and for multiples of
+    both 3 and 5 print FizzBuzz.
+
+    Keep the public class named Main. This exercise practices loops, conditionals and
+    the classic FizzBuzz interview warm-up.
+  starterCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            int n = scanner.nextInt();
+            for (int i = 1; i <= n; i++) {
+                // TODO: print FizzBuzz, Fizz, Buzz or the number
+                System.out.println(i);
+            }
+        }
+    }
+  solutionCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            int n = scanner.nextInt();
+            for (int i = 1; i <= n; i++) {
+                if (i % 15 == 0) {
+                    System.out.println("FizzBuzz");
+                } else if (i % 3 == 0) {
+                    System.out.println("Fizz");
+                } else if (i % 5 == 0) {
+                    System.out.println("Buzz");
+                } else {
+                    System.out.println(i);
+                }
+            }
+        }
+    }
+  hints:
+    - Check divisibility by 15 before checking 3 or 5.
+    - String.valueOf(i) or printing i directly both work for non-multiples.
+  samples:
+    - input: "5\n"
+      expectedOutput: |
+        1
+        2
+        Fizz
+        4
+        Buzz
+      explanation: Multiples of 3 print Fizz and multiples of 5 print Buzz.
+    - input: "15\n"
+      expectedOutput: |
+        1
+        2
+        Fizz
+        4
+        Buzz
+        Fizz
+        7
+        8
+        Fizz
+        Buzz
+        11
+        Fizz
+        13
+        14
+        FizzBuzz
+      explanation: 15 is a multiple of both 3 and 5.
+
+- slug: java-count-vowels
+  title: Count Vowels in a Sentence
+  language: JAVA
+  difficulty: EASY
+  topic: Strings
+  description: |
+    Read one line of text from standard input and print the number of vowels
+    (a, e, i, o, u — uppercase or lowercase) in the line. Spaces and punctuation
+    are not counted.
+
+    Keep the public class named Main. Use the full line, including spaces, as input.
+  starterCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            String line = scanner.hasNextLine() ? scanner.nextLine() : "";
+            // TODO: count vowels (a, e, i, o, u) and print the count
+            System.out.println(0);
+        }
+    }
+  solutionCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            String line = scanner.hasNextLine() ? scanner.nextLine() : "";
+            int count = 0;
+            for (char c : line.toLowerCase().toCharArray()) {
+                if (c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u') {
+                    count++;
+                }
+            }
+            System.out.println(count);
+        }
+    }
+  hints:
+    - Convert the line to lowercase before checking characters.
+    - Iterate over line.toCharArray() and check each vowel.
+  samples:
+    - input: "Hello World\n"
+      expectedOutput: "3\n"
+      explanation: '"Hello World" contains e, o and o.'
+    - input: "JAVA\n"
+      expectedOutput: "2\n"
+      explanation: Uppercase vowels count too.
+
+- slug: java-reverse-words
+  title: Reverse Words in a Sentence
+  language: JAVA
+  difficulty: EASY
+  topic: Strings
+  description: |
+    Read one line containing words separated by spaces. Print the words in reverse
+    order, separated by a single space. For example, "I love Java" becomes "Java love I".
+
+    Keep the public class named Main. This is a common beginner interview question
+    for practicing split, loops and StringBuilder.
+  starterCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            String line = scanner.hasNextLine() ? scanner.nextLine() : "";
+            // TODO: split the line into words and print them in reverse order
+            System.out.println(line);
+        }
+    }
+  solutionCode: |
+    import java.util.Scanner;
+
+    public class Main {
+        public static void main(String[] args) {
+            Scanner scanner = new Scanner(System.in);
+            String line = scanner.hasNextLine() ? scanner.nextLine().trim() : "";
+            if (line.isEmpty()) {
+                System.out.println();
+                return;
+            }
+            String[] words = line.split("\\s+");
+            StringBuilder result = new StringBuilder();
+            for (int i = words.length - 1; i >= 0; i--) {
+                if (result.length() > 0) result.append(' ');
+                result.append(words[i]);
+            }
+            System.out.println(result);
+        }
+    }
+  hints:
+    - Split on one or more spaces with line.trim().split("\\s+").
+    - Loop from words.length - 1 down to 0 and join with spaces.
+  samples:
+    - input: "I love Java\n"
+      expectedOutput: "Java love I\n"
+      explanation: Words are reversed while preserving order inside each word.
+    - input: "one two three four\n"
+      expectedOutput: "four three two one\n"
+      explanation: Four words reverse to four, three, two, one.

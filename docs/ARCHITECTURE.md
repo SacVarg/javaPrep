@@ -13,10 +13,11 @@ Spring Boot 3.3 / Java 21
    ├─ REST controllers (auth, curriculum, practice, revision, roadmaps, AI, resources, admin)
    ├─ Domain services (transaction boundaries, validation, ownership checks)
    ├─ JPA/Hibernate (ddl-auto=validate) + Flyway migrations
-   └─ Optional OpenAI-compatible AI client (outbound HTTPS, env-based key)
+   ├─ Optional OpenAI-compatible AI client (outbound HTTPS, env-based key)
+   └─ Optional Coding Playground runner client (HTTPS + bearer, never in-process execution)
    │
-   ▼
-PostgreSQL 17
+   ├──────────────────────────────► PostgreSQL 17
+   └──────(only when enabled)─────► Isolated sandbox runner (sandbox/, private network)
 ```
 
 The backend follows a package-by-feature structure under `com.academy`:
@@ -25,8 +26,9 @@ The backend follows a package-by-feature structure under `com.academy`:
 | --- | --- |
 | `auth` | Login (email or username), JWT issue/parse, password change, rate limits; public registration endpoint guarded and disabled by default |
 | `user` | Profile, preferences, bookmarks, personal notes, entity title resolution |
-| `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search |
+| `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search; deterministic cleanup preview/apply/restore/reverse/audit and shared similarity/taxonomy preflight |
 | `coding` | Coding problems, test cases, attempts, SQL exercises |
+| `playground` | Coding Playground exercises/samples, input validation, expected-output comparison and the optional hardened runner client (`SandboxRunnerClient`) |
 | `systemdesign` | HLD/LLD design problems |
 | `scenario` | Production troubleshooting scenarios |
 | `learning` | Progress tracking, revision scheduling (SM-2), roadmaps and tasks |
@@ -46,7 +48,7 @@ The backend follows a package-by-feature structure under `com.academy`:
 - **Authorization:** user-owned data (progress, notes, bookmarks, attempts, interviews, roadmaps) is always scoped by `userId`; admin endpoints use `@PreAuthorize("hasRole('ADMIN')")` plus URL-level rules.
 - **Rate limiting:** in-process sliding window on auth endpoints (`APP_AUTH_RATE_LIMIT_PER_MINUTE`, default 30/min/IP) and admin ingestion (10/min/IP). AI has a per-user daily request quota persisted in `ai_usage`.
 - **Input validation:** Jakarta Bean Validation on request DTOs; JSON columns are parsed with bounded structured helpers; error responses never include stack traces (`server.error.include-stacktrace=never`).
-- **Audit:** security-relevant actions (auth, admin, AI config, ingestion, mock interview completion) append to `audit_logs`; audit failures are logged and never break the business transaction.
+- **Audit:** security-relevant actions (auth, admin, AI config, ingestion, mock interview completion, question cleanup, archive, restore and run reversal) append to `audit_logs`; audit failures are logged and never break the business transaction.
 - **CORS:** explicit allowed origins list from configuration.
 
 ## SSRF-safe resource ingestion
@@ -59,9 +61,29 @@ The backend follows a package-by-feature structure under `com.academy`:
 4. Manual redirect handling (max 3 hops); every redirect target is re-validated through the same checks, not just the initial URL.
 5. `robots.txt` fetched (64 KB cap) and matched for the target path with Allow/Disallow longest-prefix handling.
 6. Content-Type allowlist (`text/html`, `application/xhtml+xml`, `text/plain`); response body capped at 2 MB (`APP_INGESTION_MAX_BYTES`); connect/request timeouts. If a public site blocks direct server fetches or returns a bot-protection challenge, a generic reader fallback is tried (for example a translation proxy derived from the public hostname); redirects/SSRF checks are re-validated on every hop and the original source URL is preserved on the resource and job.
-7. Extracts existing Q&A pairs deterministically with Jsoup from common layouts (schema.org FAQ JSON-LD/microdata, `details/summary`, question headings, accordion/FAQ classes, tables, definition lists, bold Q&A and plain Q/A text). Metadata comes from Open Graph/Twitter/meta tags and readable content preserves headings, lists and code blocks including Medium-style `<br>` line breaks inside `<pre>`. Subject/topic detection and title/tag normalization run without AI; extracted pairs are deduplicated against the existing question bank and within the page.
+7. Extracts existing Q&A pairs deterministically with Jsoup from common layouts (schema.org FAQ JSON-LD/microdata, `details/summary`, question headings, accordion/FAQ classes, tables, definition lists, bold Q&A and plain Q/A text). Metadata comes from Open Graph/Twitter/meta tags and readable content preserves headings, lists and code blocks including Medium-style `<br>` line breaks inside `<pre>`. Subject/topic detection and title/tag normalization run without AI; extracted pairs are deduplicated against the existing question bank and within the page. Exact normalized-title duplicates are skipped; near-similar pairs are saved as `DRAFT` questions with `similarity_warning` metadata so admins can explicitly keep them as distinct during review instead of losing valid content.
 8. A limited readable excerpt, metadata, summary and attribution are saved as a `DRAFT` resource, and extracted pairs become `DRAFT` questions linked to the resource/job with the original source URL in their references. Admins review/edit/approve/publish; published questions appear in the matching subject/topic learning sections. If no Q&A can be extracted, the job is marked `FAILED` with a specific error (never a false success).
 9. Ingestion is not wrapped in a single long transaction, so failed job records persist even when the fetch/extraction fails.
+
+## Deterministic question cleanup and similarity preflight
+
+Question-bank cleanup is admin-only and fully deterministic — no AI or external API calls:
+
+- `QuestionTextNormalizer` produces canonical keys from normalized titles and question/answer text (case, punctuation, whitespace, HTML/code-fence noise folded).
+- `QuestionSimilarityAnalyzer` groups questions by exact normalized title/content keys and detects near-duplicates only when combined title+answer evidence is strong (token Jaccard and TF-IDF cosine plus length/structure checks). Shared keywords alone never mark questions as duplicates, and conceptually distinct questions remain separate.
+- `QuestionTaxonomyClassifier` scores title, answers and tags against the seeded subject/topic taxonomy. Only confident, high-evidence classifications produce a recommended category change; weak or ambiguous matches return `NEEDS_REVIEW` and are never guessed or auto-changed.
+- `GET /api/admin/question-bank/cleanup/preview` is read-only and returns a deterministic plan plus a `fingerprint` of the plan. `POST .../apply` requires that fingerprint (400 when missing, 409 when the bank changed), retains the most complete question per duplicate group, soft-archives duplicates (never deletes) with answers/code/references/metadata intact, applies confident category corrections, leaves `Needs Review` items untouched, and persists a `question_cleanup_runs` record plus audit log entries. Re-running preview/apply on an already-clean bank is a no-op.
+- Every archived question can be restored individually; an applied run can be reversed to restore still-archived questions and revert category changes still in the state applied by that run. Manual changes made after the run are skipped and reported.
+- `QuestionPreflightService` reuses the same normalizer, analyzer and classifier for admin create/edit (`/api/admin/questions/check-similarity`, create and update). Matches produce warnings and a required explicit `acknowledgeSimilar=true` before saving a flagged question as distinct; category suggestions are offered but admins decide.
+- Archived questions are excluded from every learner query (lists, search, detail, review, mock, roadmap, dashboard) and from admin review lists and duplicate detection.
+
+## Isolated Coding Playground
+
+The Spring Boot process **never compiles or executes user-submitted code**. `PlaygroundController`/`PlaygroundService` serve seeded exercises, validate input limits and compare output; execution is proxied by `SandboxRunnerClient` to a separately deployed hardened runner (`sandbox/`) configured by `PLAYGROUND_RUNNER_ENABLED`, `PLAYGROUND_RUNNER_URL` and `PLAYGROUND_RUNNER_TOKEN`.
+
+- Disabled by default. When disabled, unconfigured or unreachable, runs return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no fabricated output, and an explanatory message (the UI still supports editing, samples, hints and sample solutions).
+- The client refuses plain HTTP for non-loopback hosts, disables redirect following, sends a short-lived bearer token, enforces connect/request timeouts, and parses malformed responses as an honest `ERROR` without throwing.
+- The standalone `sandbox/runner.py` compiles/runs Java inside a restrictive container deployment documented in `sandbox/README.md`: non-root user, read-only root filesystem, tmpfs `/tmp`, dropped capabilities, no-new-privileges, CPU/memory/PID limits, private network with no external egress, and per-request compile/run timeouts and output caps. gVisor/Kata or microVM-per-submission is recommended for stronger multi-tenant isolation. The language field and runner handlers are structured to add languages without changing the API contract.
 
 ## AI design
 
@@ -91,7 +113,8 @@ Roadmap generation distributes subjects, questions, coding/design/scenario tasks
 - `AuthContext` / `ThemeContext`: session restore, login/logout, dark/light theme (public registration UI is removed).
 - `Layout`: grouped sidebar (Overview, Practice, Study Plan, Workspace, full curriculum), global search, mobile drawer, admin entry.
 - TanStack Query for server state and cache invalidation after mutations; React Router routes for every module.
-- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`.
+- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; the Coding Playground reuses the lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, output/compile-error panels and clear `UNAVAILABLE` messaging.
+- Admin Console includes a Bank Cleanup tab for read-only preview, fingerprint-confirmed apply, run history, manual restore/reversal and audit history.
 - Charts are hand-built SVG/CSS to keep the bundle dependency-light; no external chart library.
 
 ## Trade-offs

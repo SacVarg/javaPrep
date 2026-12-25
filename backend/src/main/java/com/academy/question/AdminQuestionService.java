@@ -28,19 +28,21 @@ public class AdminQuestionService {
     private final SubtopicRepository subtopicRepository;
     private final QuestionAnswerRepository answerRepository;
     private final FollowUpQuestionRepository followUpRepository;
+    private final QuestionPreflightService preflightService;
     private final JsonUtils json;
     private final AuditService auditService;
 
     public AdminQuestionService(QuestionRepository questionRepository, SubjectRepository subjectRepository,
                                 TopicRepository topicRepository, SubtopicRepository subtopicRepository,
                                 QuestionAnswerRepository answerRepository, FollowUpQuestionRepository followUpRepository,
-                                JsonUtils json, AuditService auditService) {
+                                QuestionPreflightService preflightService, JsonUtils json, AuditService auditService) {
         this.questionRepository = questionRepository;
         this.subjectRepository = subjectRepository;
         this.topicRepository = topicRepository;
         this.subtopicRepository = subtopicRepository;
         this.answerRepository = answerRepository;
         this.followUpRepository = followUpRepository;
+        this.preflightService = preflightService;
         this.json = json;
         this.auditService = auditService;
     }
@@ -55,6 +57,7 @@ public class AdminQuestionService {
         Map<Long, Subtopic> subtopics = subtopicRepository.findAll().stream()
                 .collect(Collectors.toMap(Subtopic::getId, s -> s));
         return questionRepository.findAll().stream()
+                .filter(q -> !q.isArchived())
                 .filter(q -> status == null || status.isBlank() || q.getPublicationStatus().equalsIgnoreCase(status.trim()))
                 .filter(q -> resourceId == null || resourceId.equals(q.getSourceResourceId()))
                 .filter(q -> jobId == null || jobId.equals(q.getIngestionJobId()))
@@ -72,7 +75,8 @@ public class AdminQuestionService {
                             q.getSubtopicId(), sub == null ? null : sub.getTitle(), q.getDifficulty().name(),
                             q.getExperienceLevel().name(), q.getQuestionType().name(), json.stringList(q.getTags()),
                             q.getPublicationStatus(), q.isFrequentlyAsked(), q.getSourceResourceId(),
-                            q.getIngestionJobId(), q.getCreatedAt(), q.getUpdatedAt());
+                            q.getIngestionJobId(), q.getCreatedAt(), q.getUpdatedAt(), q.getSimilarityWarning(),
+                            q.getArchivedAt(), q.getArchivedByRunId(), q.getArchiveReason());
                 })
                 .toList();
     }
@@ -82,12 +86,104 @@ public class AdminQuestionService {
         return toDetail(require(id));
     }
 
+    @Transactional(readOnly = true)
+    public QuestionSimilarityCheck checkSimilarity(Long excludeQuestionId, QuestionUpdateRequest request) {
+        List<String> tags = request == null || request.tags() == null ? List.of() : request.tags().stream()
+                .map(AdminQuestionService::trimToNull).filter(Objects::nonNull).distinct().limit(15).toList();
+        return preflightService.check(excludeQuestionId,
+                request == null ? null : request.title(),
+                request == null ? null : request.quick(),
+                request == null ? null : request.detailed(),
+                request == null ? null : request.realWorld(),
+                request == null ? null : request.practicalExample(),
+                request == null ? null : request.codeExample(),
+                tags);
+    }
+
+    @Transactional
+    public AdminQuestionDetail create(Long adminId, QuestionUpdateRequest request) {
+        if (request == null) {
+            throw ApiException.badRequest("INVALID_REQUEST", "Question payload is required");
+        }
+        PreparedQuestion prepared = prepare(request, null);
+        QuestionSimilarityCheck check = preflightService.check(null, prepared.title(), prepared.quick(),
+                prepared.detailed(), prepared.realWorld(), prepared.practicalExample(), prepared.codeExample(),
+                prepared.tags());
+        preflightService.requireAcknowledged(check, request.acknowledgeSimilar());
+
+        String baseSlug = slugify(prepared.title());
+        String slug = baseSlug;
+        int suffix = 2;
+        while (questionRepository.existsBySlug(slug)) {
+            String extra = "-" + suffix++;
+            slug = (baseSlug.length() + extra.length() > 175
+                    ? baseSlug.substring(0, 175 - extra.length()) : baseSlug) + extra;
+        }
+        Question q = new Question();
+        q.setSlug(slug);
+        q.setSortOrder(questionRepository.findAll().stream().mapToInt(Question::getSortOrder).max().orElse(0) + 1);
+        Instant now = Instant.now();
+        q.setCreatedAt(now);
+        applyPrepared(q, prepared, request, now, "DRAFT".equals(prepared.status()) ? "DRAFT" : prepared.status());
+        if (check.hasWarnings()) {
+            String warning = check.message();
+            q.setSimilarityWarning(warning != null && warning.length() > 1500
+                    ? warning.substring(0, 1500) : warning);
+        }
+        q.setUpdatedAt(now);
+        q = questionRepository.save(q);
+        upsertAnswer(q.getId(), AnswerFormat.QUICK, prepared.quick());
+        upsertAnswer(q.getId(), AnswerFormat.DETAILED, prepared.detailed());
+        upsertAnswer(q.getId(), AnswerFormat.REAL_WORLD, prepared.realWorld());
+        saveFollowUps(q.getId(), request.followUps());
+        auditService.record(adminId, "QUESTION_CREATED", "QUESTION", q.getId(),
+                "status=" + q.getPublicationStatus()
+                        + (check.hasWarnings() ? ", similarityAcknowledged=true, matches=" + check.matches().size() : ""));
+        return toDetail(q);
+    }
+
     @Transactional
     public AdminQuestionDetail update(Long adminId, Long id, QuestionUpdateRequest request) {
         Question q = require(id);
-        Subject subject = subjectRepository.findById(request.subjectId() == null ? q.getSubjectId() : request.subjectId())
+        if (request == null) {
+            throw ApiException.badRequest("INVALID_REQUEST", "Question payload is required");
+        }
+        PreparedQuestion prepared = prepare(request, q);
+        QuestionSimilarityCheck check = preflightService.check(id, prepared.title(), prepared.quick(),
+                prepared.detailed(), prepared.realWorld(), prepared.practicalExample(), prepared.codeExample(),
+                prepared.tags());
+        preflightService.requireAcknowledged(check, request.acknowledgeSimilar());
+
+        Instant now = Instant.now();
+        applyPrepared(q, prepared, request, now, prepared.status());
+        q.setUpdatedAt(now);
+        q.setSimilarityWarning(null);
+        q = questionRepository.save(q);
+        upsertAnswer(q.getId(), AnswerFormat.QUICK, prepared.quick());
+        upsertAnswer(q.getId(), AnswerFormat.DETAILED, prepared.detailed());
+        upsertAnswer(q.getId(), AnswerFormat.REAL_WORLD, prepared.realWorld());
+        saveFollowUps(q.getId(), request.followUps());
+        auditService.record(adminId, "QUESTION_UPDATED", "QUESTION", q.getId(),
+                "status=" + q.getPublicationStatus() + ", frequentlyAsked=" + q.isFrequentlyAsked()
+                        + (check.hasWarnings() ? ", similarityAcknowledged=true, matches=" + check.matches().size() : ""));
+        return toDetail(q);
+    }
+
+    private record PreparedQuestion(
+            String title, Long subjectId, Long topicId, Long subtopicId,
+            Difficulty difficulty, ExperienceLevel experienceLevel, QuestionType questionType,
+            String javaVersion, String springVersion, List<String> tags,
+            String quick, String detailed, String realWorld,
+            String practicalExample, String codeExample, String commonMistakes, String interviewerExpectations,
+            boolean frequentlyAsked, String status, List<ReferenceDto> references
+    ) {
+    }
+
+    private PreparedQuestion prepare(QuestionUpdateRequest request, Question existing) {
+        Subject subject = subjectRepository.findById(request.subjectId() == null && existing != null
+                        ? existing.getSubjectId() : request.subjectId())
                 .orElseThrow(() -> ApiException.badRequest("INVALID_SUBJECT", "Subject does not exist"));
-        Long topicId = request.topicId() != null ? request.topicId() : q.getTopicId();
+        Long topicId = request.topicId() != null ? request.topicId() : (existing == null ? null : existing.getTopicId());
         Topic topic = topicRepository.findById(topicId)
                 .orElseThrow(() -> ApiException.badRequest("INVALID_TOPIC", "Topic does not exist"));
         if (!topic.getSubjectId().equals(subject.getId())) {
@@ -115,32 +211,14 @@ public class AdminQuestionService {
         Difficulty difficulty = parseEnum(Difficulty.class, request.difficulty(), Difficulty.MEDIUM, "difficulty");
         ExperienceLevel experience = parseEnum(ExperienceLevel.class, request.experienceLevel(), ExperienceLevel.MID, "experienceLevel");
         QuestionType type = parseEnum(QuestionType.class, request.questionType(), QuestionType.CONCEPTUAL, "questionType");
+        String defaultStatus = existing == null ? "DRAFT" : existing.getPublicationStatus();
         String status = request.publicationStatus() == null || request.publicationStatus().isBlank()
-                ? q.getPublicationStatus() : request.publicationStatus().trim().toUpperCase(Locale.ROOT);
+                ? defaultStatus : request.publicationStatus().trim().toUpperCase(Locale.ROOT);
         if (!status.equals("DRAFT") && !status.equals("PUBLISHED")) {
             throw ApiException.badRequest("INVALID_PUBLICATION_STATUS", "publicationStatus must be DRAFT or PUBLISHED");
         }
-
-        q.setTitle(title);
-        q.setSubjectId(subject.getId());
-        q.setTopicId(topic.getId());
-        q.setSubtopicId(subtopicId);
-        q.setDifficulty(difficulty);
-        q.setExperienceLevel(experience);
-        q.setQuestionType(type);
-        q.setJavaVersion(trimToNull(request.javaVersion()));
-        q.setSpringVersion(trimToNull(request.springVersion()));
         List<String> tags = request.tags() == null ? List.of() : request.tags().stream()
                 .map(AdminQuestionService::trimToNull).filter(Objects::nonNull).distinct().limit(15).toList();
-        q.setTags(tags.isEmpty() ? null : String.join(",", tags));
-        q.setPracticalExample(trimToNull(request.practicalExample()));
-        q.setCodeExample(trimToNull(request.codeExample()));
-        q.setCommonMistakes(trimToNull(request.commonMistakes()));
-        q.setInterviewerExpectations(trimToNull(request.interviewerExpectations()));
-        q.setFrequentlyAsked(Boolean.TRUE.equals(request.frequentlyAsked()));
-        q.setPublicationStatus(status);
-        q.setUpdatedAt(Instant.now());
-
         List<ReferenceDto> references = new ArrayList<>();
         if (request.references() != null) {
             for (ReferenceDto ref : request.references()) {
@@ -152,36 +230,59 @@ public class AdminQuestionService {
                 }
             }
         }
-        q.setReferencesJson(json.write(references));
-        q = questionRepository.save(q);
+        return new PreparedQuestion(title, subject.getId(), topic.getId(), subtopicId, difficulty, experience,
+                type, trimToNull(request.javaVersion()), trimToNull(request.springVersion()), tags,
+                quick, detailed, realWorld, trimToNull(request.practicalExample()),
+                trimToNull(request.codeExample()), trimToNull(request.commonMistakes()),
+                trimToNull(request.interviewerExpectations()), Boolean.TRUE.equals(request.frequentlyAsked()),
+                status, references);
+    }
 
-        upsertAnswer(q.getId(), AnswerFormat.QUICK, quick);
-        upsertAnswer(q.getId(), AnswerFormat.DETAILED, detailed);
-        upsertAnswer(q.getId(), AnswerFormat.REAL_WORLD, realWorld);
+    private void applyPrepared(Question q, PreparedQuestion prepared, QuestionUpdateRequest request,
+                               Instant now, String status) {
+        q.setTitle(prepared.title());
+        q.setSubjectId(prepared.subjectId());
+        q.setTopicId(prepared.topicId());
+        q.setSubtopicId(prepared.subtopicId());
+        q.setDifficulty(prepared.difficulty());
+        q.setExperienceLevel(prepared.experienceLevel());
+        q.setQuestionType(prepared.questionType());
+        q.setJavaVersion(prepared.javaVersion());
+        q.setSpringVersion(prepared.springVersion());
+        q.setTags(prepared.tags().isEmpty() ? null : String.join(",", prepared.tags()));
+        q.setPracticalExample(prepared.practicalExample());
+        q.setCodeExample(prepared.codeExample());
+        q.setCommonMistakes(prepared.commonMistakes());
+        q.setInterviewerExpectations(prepared.interviewerExpectations());
+        q.setFrequentlyAsked(prepared.frequentlyAsked());
+        q.setPublicationStatus(status);
+        q.setReferencesJson(json.write(prepared.references()));
+    }
 
-        followUpRepository.deleteByQuestionId(q.getId());
-        List<FollowUpInput> followUps = request.followUps() == null ? List.of() : request.followUps();
+    private void saveFollowUps(Long questionId, List<FollowUpInput> followUps) {
+        followUpRepository.deleteByQuestionId(questionId);
+        List<FollowUpInput> inputs = followUps == null ? List.of() : followUps;
         int order = 1;
-        for (FollowUpInput input : followUps) {
+        for (FollowUpInput input : inputs) {
             if (input == null) continue;
             String prompt = trimToNull(input.prompt());
             String answer = trimToNull(input.answer());
             if (prompt == null || answer == null) continue;
             FollowUpQuestion fu = new FollowUpQuestion();
-            fu.setQuestionId(q.getId());
+            fu.setQuestionId(questionId);
             fu.setPrompt(prompt);
             fu.setAnswer(answer);
             fu.setSortOrder(order++);
             followUpRepository.save(fu);
         }
-        auditService.record(adminId, "QUESTION_UPDATED", "QUESTION", q.getId(),
-                "status=" + status + ", frequentlyAsked=" + q.isFrequentlyAsked());
-        return toDetail(q);
     }
 
     @Transactional
     public AdminQuestionDetail setPublicationStatus(Long adminId, Long id, String publicationStatus) {
         Question q = require(id);
+        if (q.isArchived()) {
+            throw ApiException.badRequest("QUESTION_ARCHIVED", "Restore this archived question before changing its publication status");
+        }
         String status = publicationStatus == null ? "" : publicationStatus.trim().toUpperCase(Locale.ROOT);
         if (!status.equals("DRAFT") && !status.equals("PUBLISHED")) {
             throw ApiException.badRequest("INVALID_PUBLICATION_STATUS", "publicationStatus must be DRAFT or PUBLISHED");
@@ -226,7 +327,8 @@ public class AdminQuestionService {
                         answers.get(AnswerFormat.REAL_WORLD)),
                 q.getPracticalExample(), q.getCodeExample(), q.getCommonMistakes(),
                 q.getInterviewerExpectations(), followUps, references, q.getPublicationStatus(),
-                q.isFrequentlyAsked(), q.getSourceResourceId(), q.getIngestionJobId(), q.getCreatedAt(), q.getUpdatedAt());
+                q.isFrequentlyAsked(), q.getSourceResourceId(), q.getIngestionJobId(), q.getCreatedAt(), q.getUpdatedAt(),
+                q.getSimilarityWarning(), q.getArchivedAt(), q.getArchivedByRunId(), q.getArchiveReason());
     }
 
     private void upsertAnswer(Long questionId, AnswerFormat format, String content) {
@@ -246,6 +348,15 @@ public class AdminQuestionService {
             throw ApiException.badRequest("INVALID_" + field.toUpperCase(Locale.ROOT),
                     "Unknown " + field + ": " + value);
         }
+    }
+
+    private static String slugify(String value) {
+        if (value == null) return "question";
+        String slug = value.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+|-+$", "");
+        if (slug.isBlank()) slug = "question";
+        return slug.length() > 170 ? slug.substring(0, 170).replaceAll("-+$", "") : slug;
     }
 
     private static String trimToNull(String value) {

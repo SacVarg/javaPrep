@@ -10,6 +10,7 @@ import QuestionsPage from './pages/QuestionsPage';
 import QuestionDetailPage from './pages/QuestionDetailPage';
 import CodingPage from './pages/CodingPage';
 import CodingProblemPage from './pages/CodingProblemPage';
+import PlaygroundPage from './pages/PlaygroundPage';
 import SqlPage from './pages/SqlPage';
 import SystemDesignPage from './pages/SystemDesignPage';
 import SystemDesignDetailPage from './pages/SystemDesignDetailPage';
@@ -71,6 +72,7 @@ export default function App() {
         <Route path="/questions/:idOrSlug" element={<QuestionDetailPage />} />
         <Route path="/coding" element={<CodingPage />} />
         <Route path="/coding/:slug" element={<CodingProblemPage />} />
+        <Route path="/playground" element={<PlaygroundPage />} />
         <Route path="/sql" element={<SqlPage />} />
         <Route path="/sql/:slug" element={<SqlPage />} />
         <Route path="/system-design" element={<SystemDesignPage />} />

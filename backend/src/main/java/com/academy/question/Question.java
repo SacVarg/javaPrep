@@ -86,6 +86,21 @@ public class Question {
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 
+    @Column(name = "archived_at")
+    private Instant archivedAt;
+
+    @Column(name = "archived_by")
+    private Long archivedBy;
+
+    @Column(name = "archived_by_run_id")
+    private Long archivedByRunId;
+
+    @Column(name = "archive_reason", length = 120)
+    private String archiveReason;
+
+    @Column(name = "similarity_warning", columnDefinition = "text")
+    private String similarityWarning;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -99,5 +114,9 @@ public class Question {
 
     public boolean isPublished() {
         return "PUBLISHED".equals(publicationStatus);
+    }
+
+    public boolean isArchived() {
+        return archivedAt != null;
     }
 }

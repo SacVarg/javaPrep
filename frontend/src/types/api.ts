@@ -610,6 +610,10 @@ export interface AdminQuestionSummary {
   ingestionJobId?: number | null;
   createdAt: string;
   updatedAt: string;
+  similarityWarning?: string | null;
+  archivedAt?: string | null;
+  archivedByRunId?: number | null;
+  archiveReason?: string | null;
 }
 
 export interface AdminQuestionDetail extends AdminQuestionSummary {
@@ -718,4 +722,268 @@ export interface PublishResult {
   job?: IngestionJobView | null;
   resource: AdminResourceView;
   publishedQuestions: number;
+}
+
+
+// ---------------------------------------------------------------------------
+// Deterministic Admin Question Bank Cleanup
+// ---------------------------------------------------------------------------
+
+export interface CleanupQuestionRef {
+  id: number;
+  slug: string;
+  title: string;
+  subjectId: number;
+  subjectSlug?: string | null;
+  subjectTitle?: string | null;
+  topicId: number;
+  topicSlug?: string | null;
+  topicTitle?: string | null;
+  subtopicId?: number | null;
+  publicationStatus: 'DRAFT' | 'PUBLISHED';
+  frequentlyAsked: boolean;
+  completenessScore: number;
+  archived: boolean;
+  archivedAt?: string | null;
+  createdAt?: string | null;
+}
+
+export interface CleanupDuplicateGroup {
+  key: string;
+  type: 'EXACT' | 'SIMILAR';
+  retained: CleanupQuestionRef;
+  duplicates: CleanupQuestionRef[];
+  maxScore: number;
+  reasons: string[];
+}
+
+export interface CleanupCategoryChange {
+  questionId: number;
+  title: string;
+  currentSubjectId?: number | null;
+  currentSubjectSlug?: string | null;
+  currentSubjectTitle?: string | null;
+  currentTopicId?: number | null;
+  currentTopicSlug?: string | null;
+  currentTopicTitle?: string | null;
+  currentSubtopicId?: number | null;
+  recommendedSubjectId: number;
+  recommendedSubjectSlug?: string | null;
+  recommendedSubjectTitle?: string | null;
+  recommendedTopicId?: number | null;
+  recommendedTopicSlug?: string | null;
+  recommendedTopicTitle?: string | null;
+  confidence: number;
+  reason: string;
+  evidence: string[];
+}
+
+export interface CleanupNeedsReviewItem {
+  questionId: number;
+  title: string;
+  currentSubjectId?: number | null;
+  currentSubjectTitle?: string | null;
+  currentTopicId?: number | null;
+  currentTopicTitle?: string | null;
+  suggestedSubjectId?: number | null;
+  suggestedSubjectTitle?: string | null;
+  suggestedTopicId?: number | null;
+  suggestedTopicTitle?: string | null;
+  confidence: number;
+  reason: string;
+  evidence: string[];
+}
+
+export interface CleanupPreview {
+  generatedAt: string;
+  totalAnalyzed: number;
+  duplicateGroupsCount: number;
+  duplicatesToArchive: number;
+  exactDuplicateGroupsCount: number;
+  exactDuplicatesToArchive: number;
+  similarDuplicateGroupsCount: number;
+  similarDuplicatesToArchive: number;
+  incorrectCategoriesCount: number;
+  recommendedCategoryChangesCount: number;
+  needsReviewCount: number;
+  exactDuplicateGroups: CleanupDuplicateGroup[];
+  similarDuplicateGroups: CleanupDuplicateGroup[];
+  incorrectCategories: CleanupCategoryChange[];
+  recommendedCategoryChanges: CleanupCategoryChange[];
+  needsReviewItems: CleanupNeedsReviewItem[];
+  fingerprint: string;
+  alreadyClean: boolean;
+}
+
+export interface CleanupAppliedArchive {
+  questionId: number;
+  slug: string;
+  title: string;
+  retainedQuestionId: number;
+  retainedTitle: string;
+  groupType: string;
+  score: number;
+  reasons: string[];
+}
+
+export interface CleanupRunView {
+  id: number;
+  createdBy?: number | null;
+  createdAt: string;
+  fingerprint: string;
+  status: 'APPLIED' | 'REVERSED';
+  archivedCount: number;
+  categoryChangeCount: number;
+  exactDuplicateCount: number;
+  similarDuplicateCount: number;
+  needsReviewCount: number;
+  reversedAt?: string | null;
+  reversedBy?: number | null;
+  archivedQuestions: CleanupAppliedArchive[];
+  categoryChanges: CleanupCategoryChange[];
+}
+
+export interface CleanupApplyResult {
+  runId?: number | null;
+  appliedAt: string;
+  archivedCount: number;
+  categoryChangeCount: number;
+  needsReviewCount: number;
+  message: string;
+  run?: CleanupRunView | null;
+  refreshedPreview?: CleanupPreview | null;
+}
+
+export interface CleanupArchivedQuestion {
+  question: CleanupQuestionRef;
+  archivedByRunId?: number | null;
+  archiveReason?: string | null;
+  archivedAt?: string | null;
+  archivedBy?: number | null;
+}
+
+export interface CleanupRestoreResult {
+  questionId: number;
+  slug: string;
+  title: string;
+  restored: boolean;
+  message: string;
+}
+
+export interface CleanupReverseResult {
+  runId: number;
+  alreadyReversed: boolean;
+  restoredQuestions: number;
+  revertedCategoryChanges: number;
+  skipped: number;
+  message: string;
+  run: CleanupRunView;
+}
+
+export interface CleanupAuditEntry {
+  id: number;
+  userId?: number | null;
+  action: string;
+  entityType?: string | null;
+  entityId?: number | null;
+  details?: string | null;
+  ipAddress?: string | null;
+  createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Similarity preflight for creating/editing and importing questions
+// ---------------------------------------------------------------------------
+
+export interface SimilarQuestionMatch {
+  id: number;
+  slug: string;
+  title: string;
+  subjectId: number;
+  subjectTitle?: string | null;
+  topicId?: number | null;
+  topicTitle?: string | null;
+  publicationStatus: string;
+  exact: boolean;
+  similar: boolean;
+  score: number;
+  titleSimilarity: number;
+  contentSimilarity: number;
+  tfidfCosine: number;
+  sharedTokens: number;
+  reasons: string[];
+}
+
+export interface ClassificationSuggestion {
+  subjectId?: number | null;
+  subjectSlug?: string | null;
+  subjectTitle?: string | null;
+  topicId?: number | null;
+  topicSlug?: string | null;
+  topicTitle?: string | null;
+  status: 'CONFIDENT' | 'NEEDS_REVIEW';
+  confidence: number;
+  score: number;
+  reason: string;
+  evidence: string[];
+}
+
+export interface QuestionSimilarityCheck {
+  hasWarnings: boolean;
+  exactMatch: boolean;
+  message: string;
+  matches: SimilarQuestionMatch[];
+  suggestedCategory?: ClassificationSuggestion | null;
+}
+
+// ---------------------------------------------------------------------------
+// Coding Playground (isolated runner; never executed in the Spring Boot app)
+// ---------------------------------------------------------------------------
+
+export interface PlaygroundExerciseSummary {
+  id: number;
+  slug: string;
+  title: string;
+  language: string;
+  difficulty: Difficulty;
+  topic: string;
+  summary: string;
+  sampleCount: number;
+}
+
+export interface PlaygroundSample {
+  id: number;
+  input: string;
+  expectedOutput: string;
+  explanation?: string | null;
+}
+
+export interface PlaygroundExerciseDetail {
+  id: number;
+  slug: string;
+  title: string;
+  language: string;
+  difficulty: Difficulty;
+  topic: string;
+  description: string;
+  starterCode: string;
+  solutionCode: string;
+  hints: string[];
+  samples: PlaygroundSample[];
+}
+
+export interface PlaygroundRunResult {
+  status: string;
+  language: string;
+  stdout: string;
+  stderr: string;
+  compilerOutput: string;
+  exitCode?: number | null;
+  durationMs: number;
+  timedOut: boolean;
+  executed: boolean;
+  expectedOutput?: string | null;
+  outputMatches?: boolean | null;
+  comparisonMessage?: string | null;
+  message: string;
 }

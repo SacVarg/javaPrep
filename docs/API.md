@@ -158,13 +158,58 @@ Rule-based feedback is explicitly labeled “Rule-based evaluation (heuristic, n
 | POST | `/api/admin/resources/ingest` | **ADMIN.** Body `{url, subjectId?, topicLabel?, sourceType?, publisher?}`. SSRF-safe synchronous fetch that extracts existing Q&A pairs from common page layouts, classifies subject/topic, deduplicates against the question bank, and saves a `DRAFT` resource plus `DRAFT` questions (original source URL preserved in references). Returns `{jobId, status, duplicate, resource, message, generationStatus, generationMessage, questionCount, subjectSlug, topicLabel}` where `generationStatus` is `EXTRACTED`, `DUPLICATES`, or `SKIPPED` for an already-imported URL. If no Q&A can be extracted it returns 422 `QA_EXTRACTION_FAILED` and the job is persisted as `FAILED` with a specific message. Other errors: 400 like `BLOCKED_ADDRESS`, `INVALID_URL_PORT`, `INVALID_URL_SCHEME`, `ROBOTS_DISALLOWED`; 502 `FETCH_FAILED`. Rate-limited 10/min/IP. |
 | GET | `/api/admin/resources/jobs` | **ADMIN.** Recent ingestion jobs with status, error, HTTP status and extraction status/message. |
 | GET | `/api/admin/resources/jobs/{id}` | **ADMIN.** Job, imported resource (metadata + extracted excerpt) and its extracted draft/published questions for review. |
-| POST | `/api/admin/resources/jobs/{id}/retry` | **ADMIN.** Retry fetching/extraction for a failed job, or re-extract Q&A from saved content for a job that has a resource (already-published jobs are not changed). Returns `IngestResult`; 422 `QA_EXTRACTION_FAILED` with persisted failure details when no pairs can be extracted. |
+| POST | `/api/admin/resources/jobs/{id}/retry` | **ADMIN.** Retry fetching/extraction for a failed job, or re-extract Q&A from saved content for a job that has a resource (already-published jobs are not changed). Returns `IngestResult`; near-similar drafts are saved with warnings and reported as flagged drafts rather than rejected, while exact-title duplicates remain skipped; 422 `QA_EXTRACTION_FAILED` with persisted failure details when no pairs can be extracted. |
 | POST | `/api/admin/resources/jobs/{id}/publish` | **ADMIN.** Approve/publish the extracted resource and its draft questions into their matching subject/topic learning section. Returns `{message, job, resource, publishedQuestions}`. |
 | DELETE | `/api/admin/resources/jobs/{id}` | **ADMIN.** Delete an ingestion job with its imported resource and extracted questions → 204. |
 | PUT | `/api/admin/resources/{id}` | **ADMIN.** Edit imported resource fields before publishing (`title`, `summary`, `publisher`, `author`, `publicationDate`, `attribution`, `subjectId`, `topicLabel`, `extractedContent`, `sourceType`). |
 | POST | `/api/admin/resources/{id}/publish` | **ADMIN.** Publish this resource and any draft questions linked to it/jobs. |
 | DELETE | `/api/admin/resources/{id}` | **ADMIN.** Delete a resource with its linked jobs/questions → 204. |
 | POST | `/api/admin/resources` | **ADMIN.** Manual curated resource: `{url, title, publisher?, author?, publicationDate?, subjectId?, topicLabel?, summary, attribution?, sourceType?}` → 201. No fetch is performed. |
+
+## Admin question preflight and deterministic cleanup
+
+All routes below are **ADMIN only** (`403` for normal users). None use AI or external services.
+
+### Admin question review/edit with similarity preflight
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/admin/questions` | List active (non-archived) questions for review. Query `status?, resourceId?, jobId?, search?` → `AdminQuestionSummary[]` including `similarityWarning`, `sourceResourceId`, `ingestionJobId` and archive fields. |
+| GET | `/api/admin/questions/{id}` | Full editable question detail including answers, follow-ups, references, tags, category IDs and `similarityWarning`. |
+| POST | `/api/admin/questions/check-similarity` | Query `excludeId?`; body uses the same question fields as create/edit (`title`, `subjectId`, `topicId`, optional `subtopicId`, `difficulty`, `experienceLevel`, `questionType`, `tags`, answer fields, etc.). Runs deterministic normalization, similarity and taxonomy rules and returns `QuestionSimilarityCheck`: `{hasWarnings, exactMatch, message, matches[], suggestedCategory}`. `matches` contain `{id, slug, title, subjectId, subjectTitle, topicId, topicTitle, publicationStatus, exact, similar, score, titleSimilarity, contentSimilarity, tfidfCosine, sharedTokens, reasons[]}`. `suggestedCategory` has `{subjectId, subjectSlug, subjectTitle, topicId, topicSlug, topicTitle, status: CONFIDENT|NEEDS_REVIEW, confidence, score, reason, evidence[]}`. |
+| POST | `/api/admin/questions` | Create a question after preflight. Body is the edit payload plus optional `acknowledgeSimilar`. If exact/similar matches exist and `acknowledgeSimilar=true` is absent, returns **409 `SIMILAR_QUESTIONS_FOUND`** with the warning message so the admin can review and explicitly choose to save it as distinct. Successful response is **201** `AdminQuestionDetail` with `similarityWarning` set when the saved question matched an existing one. |
+| PUT | `/api/admin/questions/{id}` | Edit a question. Runs the same preflight excluding the question itself and applies the same `SIMILAR_QUESTIONS_FOUND` acknowledgement rule. |
+| POST | `/api/admin/questions/{id}/publish` | Publish a draft question (`PUBLISHED`). |
+| POST | `/api/admin/questions/{id}/unpublish` | Move a published question back to `DRAFT`. |
+| DELETE | `/api/admin/questions/{id}` | Delete a question → 204. Cleanup itself never hard-deletes; it soft-archives duplicates. |
+
+Similarity rules are deterministic: exact normalized title or normalized question+answer content keys mark an exact duplicate; near-duplicates require combined title and answer evidence (token Jaccard, TF-IDF cosine) rather than a shared keyword alone. Category suggestions with insufficient evidence return `NEEDS_REVIEW` instead of guessing.
+
+### Question bank cleanup
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/admin/question-bank/cleanup/preview` | **Read-only** deterministic analysis. Returns `{generatedAt, totalAnalyzed, duplicateGroupsCount, duplicatesToArchive, exactDuplicateGroupsCount, exactDuplicatesToArchive, similarDuplicateGroupsCount, similarDuplicatesToArchive, incorrectCategoriesCount, recommendedCategoryChangesCount, needsReviewCount, exactDuplicateGroups[], similarDuplicateGroups[], incorrectCategories[], recommendedCategoryChanges[], needsReviewItems[], fingerprint, alreadyClean}`. Groups show retained question, duplicates to archive, max score and reasons. Category changes show current→recommended subject/topic, confidence, reason and evidence. Uncertain items appear under `needsReviewItems` and are never changed automatically. |
+| POST | `/api/admin/question-bank/cleanup/apply` | Confirm cleanup. Body `{fingerprint}` must equal the latest preview fingerprint. Missing/blank fingerprint → **400 `CLEANUP_FINGERPRINT_REQUIRED`**; stale or changed plan → **409 `CLEANUP_PLAN_CHANGED`**. On success: retains the most complete copy per duplicate group, **soft-archives** other copies (`archived_at`, `archived_by`, `archived_by_run_id`, `archive_reason`; answers/code/references/metadata preserved), applies confident category updates, leaves `Needs Review` items untouched, records audit entries and returns `CleanupApplyResult` with `runId` (omitted/null when already clean), counts, `message`, `run`, and refreshed `refreshedPreview`. Re-applying after cleanup is an idempotent no-op with no new run. |
+| GET | `/api/admin/question-bank/cleanup/runs` | Applied cleanup runs with status `APPLIED`/`REVERSED`, counts, fingerprint, timestamps, archived-question details and category changes. |
+| POST | `/api/admin/question-bank/cleanup/runs/{id}/reverse` | Restore still-archived questions from the run and revert its category changes when the item is still in the state applied by the run; manually restored/changed items are skipped and counted. Idempotent: reversing again returns `alreadyReversed=true` with zero restored/reverted. |
+| GET | `/api/admin/question-bank/cleanup/archived` | Archived questions available for restore, with archive reason/run/actor/time. |
+| POST | `/api/admin/question-bank/cleanup/archived/{id}/restore` | Restore one archived question to the active bank with preserved content; idempotent (`restored=false` if not archived). |
+| GET | `/api/admin/question-bank/cleanup/audit` | Query `limit` (clamped 1–300) → cleanup/restore audit history (`QUESTION_CLEANUP_APPLIED`, `QUESTION_ARCHIVED`, `QUESTION_CLEANUP_CATEGORY_UPDATED`, `QUESTION_RESTORED`, `QUESTION_CLEANUP_REVERSED`, `QUESTION_CLEANUP_RESTORED`, `QUESTION_CLEANUP_CATEGORY_REVERTED`). |
+
+Archived questions are excluded from all learner-facing queries (search, lists, detail, revision, mock, roadmap/dashboard/review flows), from admin review lists, and from duplicate detection.
+
+## Coding Playground
+
+The Spring Boot app **never compiles or runs submitted code**. These authenticated endpoints proxy execution only to a separately deployed, hardened sandbox runner. The runner is disabled by default (`PLAYGROUND_RUNNER_ENABLED=false`); when disabled, unconfigured or unreachable, `POST /api/playground/run` returns HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, empty output fields and a clear `message` — never an unsafe in-process fallback.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/playground/exercises` | Query optional `language` (currently `JAVA`; omit returns all languages) → `PlaygroundExerciseSummary[]` with `{id, slug, title, language, difficulty, topic, summary, sampleCount}`. |
+| GET | `/api/playground/exercises/{slug}` | Exercise detail: `{id, slug, title, language, difficulty, topic, description, starterCode, solutionCode, hints[], samples[{id, input, expectedOutput, explanation}]}`. 404 if not found. |
+| POST | `/api/playground/run` | Body `{language, code, stdin?, exerciseSlug?, sampleId?}`. `language` currently only `JAVA` (unsupported → 400 `UNSUPPORTED_LANGUAGE`); limits: 20,000 code chars (`400 CODE_TOO_LONG`), 20,000 stdin chars (`400 STDIN_TOO_LONG`); `sampleId` must belong to the exercise (`400 INVALID_SAMPLE`). Returns `{status, language, stdout, stderr, compilerOutput, exitCode, durationMs, timedOut, executed, expectedOutput, outputMatches, comparisonMessage, message}`. When a sample is supplied and execution happens, stdout is compared with the sample expected output forgiving line endings/trailing whitespace (`outputMatches true|false`, `comparisonMessage`). Timeouts/compile errors are reported explicitly; `UNAVAILABLE` has `executed=false` and `outputMatches` unset/null. |
+
+Runner deployment, TLS/token requirements, container hardening and the network-isolation architecture are documented in [`sandbox/README.md`](../sandbox/README.md).
 
 ## AI
 

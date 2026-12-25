@@ -13,7 +13,8 @@ public final class AdminQuestionDtos {
             Long topicId, String topicTitle, Long subtopicId, String subtopicTitle,
             String difficulty, String experienceLevel, String questionType, List<String> tags,
             String publicationStatus, boolean frequentlyAsked, Long sourceResourceId, Long ingestionJobId,
-            Instant createdAt, Instant updatedAt
+            Instant createdAt, Instant updatedAt, String similarityWarning,
+            Instant archivedAt, Long archivedByRunId, String archiveReason
     ) {
     }
 
@@ -25,7 +26,8 @@ public final class AdminQuestionDtos {
             String commonMistakes, String interviewerExpectations,
             List<QuestionDtos.FollowUpDto> followUps, List<QuestionDtos.ReferenceDto> references,
             String publicationStatus, boolean frequentlyAsked, Long sourceResourceId, Long ingestionJobId,
-            Instant createdAt, Instant updatedAt
+            Instant createdAt, Instant updatedAt, String similarityWarning,
+            Instant archivedAt, Long archivedByRunId, String archiveReason
     ) {
     }
 
@@ -53,7 +55,29 @@ public final class AdminQuestionDtos {
             List<FollowUpInput> followUps,
             List<QuestionDtos.ReferenceDto> references,
             Boolean frequentlyAsked,
-            String publicationStatus
+            String publicationStatus,
+            Boolean acknowledgeSimilar
+    ) {
+    }
+
+    public record SimilarQuestionMatch(
+            Long id, String slug, String title, Long subjectId, String subjectTitle,
+            Long topicId, String topicTitle, String publicationStatus,
+            boolean exact, boolean similar, double score, double titleSimilarity,
+            double contentSimilarity, double tfidfCosine, int sharedTokens, List<String> reasons
+    ) {
+    }
+
+    public record ClassificationSuggestion(
+            Long subjectId, String subjectSlug, String subjectTitle,
+            Long topicId, String topicSlug, String topicTitle,
+            String status, double confidence, int score, String reason, List<String> evidence
+    ) {
+    }
+
+    public record QuestionSimilarityCheck(
+            boolean hasWarnings, boolean exactMatch, String message,
+            List<SimilarQuestionMatch> matches, ClassificationSuggestion suggestedCategory
     ) {
     }
 }

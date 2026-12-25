@@ -2,6 +2,7 @@ package com.academy.question;
 
 import com.academy.question.AdminQuestionDtos.AdminQuestionDetail;
 import com.academy.question.AdminQuestionDtos.AdminQuestionSummary;
+import com.academy.question.AdminQuestionDtos.QuestionSimilarityCheck;
 import com.academy.question.AdminQuestionDtos.QuestionUpdateRequest;
 import com.academy.user.User;
 import io.swagger.v3.oas.annotations.Operation;
@@ -37,6 +38,21 @@ public class AdminQuestionController {
     @Operation(summary = "Get the full editable question content")
     public AdminQuestionDetail get(@PathVariable Long id) {
         return service.get(id);
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Create a question after running similarity and category preflight checks")
+    public AdminQuestionDetail create(@AuthenticationPrincipal User admin,
+                                      @RequestBody QuestionUpdateRequest request) {
+        return service.create(admin.getId(), request);
+    }
+
+    @PostMapping("/check-similarity")
+    @Operation(summary = "Warn about exact/similar existing questions and suggest a category before saving")
+    public QuestionSimilarityCheck checkSimilarity(@RequestParam(required = false) Long excludeId,
+                                                   @RequestBody QuestionUpdateRequest request) {
+        return service.checkSimilarity(excludeId, request);
     }
 
     @PutMapping("/{id}")

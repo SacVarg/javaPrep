@@ -7,8 +7,10 @@ import {
 import { api } from '../services/api';
 import type {
   AdminAiConfig, AdminQuestionDetail, AdminQuestionSummary, AdminResourceView, AdminUserView,
-  IngestResult, IngestionJobDetail, IngestionJobView, PublishResult, SubjectDetail, SubjectSummary,
+  IngestResult, IngestionJobDetail, IngestionJobView, PublishResult, QuestionSimilarityCheck,
+  SubjectDetail, SubjectSummary,
 } from '../types/api';
+import CleanupTab from './admin/CleanupTab';
 import { useAuth } from '../context/AuthContext';
 import { EmptyState, ErrorState, Loading, PageHeader, Tabs, Tag, Toast } from '../components/ui';
 
@@ -60,7 +62,7 @@ export default function AdminPage() {
       <PageHeader
         eyebrow="Admin"
         title="Admin Console"
-        subtitle="Manage username accounts, review URL ingestion, edit and publish extracted questions, and configure the optional AI provider. Every endpoint here is role-protected on the server."
+        subtitle="Manage username accounts, review URL ingestion, edit and publish extracted questions, run deterministic question-bank cleanup, and configure the optional AI provider. Every endpoint here is role-protected on the server."
       />
       {toast && <div className="mb-4"><Toast message={toast.message} tone={toast.tone} /></div>}
       <div className="mb-5">
@@ -69,6 +71,7 @@ export default function AdminPage() {
             { key: 'users', label: 'Users' },
             { key: 'ingestion', label: 'URL Ingestion' },
             { key: 'review', label: 'Question Review' },
+            { key: 'cleanup', label: 'Bank Cleanup' },
             { key: 'ai', label: 'AI Provider' },
           ]}
           active={tab}
@@ -87,6 +90,7 @@ export default function AdminPage() {
           setEditQuestionId={setEditQuestionId}
         />
       )}
+      {tab === 'cleanup' && <CleanupTab setToast={setToast} />}
       {tab === 'ai' && <AiTab setToast={setToast} />}
     </div>
   );
@@ -599,6 +603,7 @@ function JobDetailPanel({ jobId, subjects, setToast, onClose, onEditQuestion, in
                     <div className="min-w-0 flex-1">
                       <p className="font-semibold">{q.title}</p>
                       <p className="mt-1 text-[11px] text-slate-500">{q.subjectTitle} · {q.topicTitle} · {q.difficulty} · {q.publicationStatus}{q.frequentlyAsked ? ' · frequently asked' : ''}</p>
+                      {q.similarityWarning && <p className="mt-1 rounded-lg bg-amber-500/10 px-2 py-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300">Similarity warning: {q.similarityWarning}</p>}
                     </div>
                     <button onClick={() => onEditQuestion(q.id)} className="btn-secondary px-2.5 py-1.5 text-[11px]"><Pencil className="h-3 w-3" /> Edit in review</button>
                   </div>
@@ -624,6 +629,7 @@ function ReviewTab({ setToast, jobId, clearJobFilter, editQuestionId, setEditQue
   const [statusFilter, setStatusFilter] = useState('DRAFT');
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
+  const [creatingNew, setCreatingNew] = useState(false);
 
   const { data: questions = [], isLoading, error, refetch } = useQuery({
     queryKey: ['admin-questions', statusFilter, jobId, search],
@@ -674,8 +680,18 @@ function ReviewTab({ setToast, jobId, clearJobFilter, editQuestionId, setEditQue
           <option value="">All statuses</option>
         </select>
         {jobId !== null && <button onClick={clearJobFilter} className="btn-secondary px-3 py-2 text-xs">Clear job filter (job #{jobId})</button>}
+        <button onClick={() => { setCreatingNew(true); setEditQuestionId(null); }} className="btn-primary px-3 py-2 text-xs"><Plus className="h-3.5 w-3.5" /> New question</button>
         <button onClick={() => refetch()} className="btn-ghost px-2 py-2 text-xs"><RefreshCw className="h-3.5 w-3.5" /> Refresh</button>
       </div>
+
+      {creatingNew && (
+        <QuestionEditor
+          questionId={null}
+          setToast={setToast}
+          onClose={() => setCreatingNew(false)}
+          onSaved={() => { invalidate(); refetch(); }}
+        />
+      )}
 
       {editQuestionId !== null && (
         <QuestionEditor
@@ -703,13 +719,14 @@ function ReviewTab({ setToast, jobId, clearJobFilter, editQuestionId, setEditQue
                       <p className="mt-1 text-[11px] text-slate-500">{q.slug}</p>
                       <div className="mt-1 flex flex-wrap gap-1">{q.tags.slice(0, 4).map((t) => <Tag key={t}>{t}</Tag>)}</div>
                       {(q.sourceResourceId || q.ingestionJobId) && <p className="mt-1 text-[10px] text-slate-400">source resource #{q.sourceResourceId ?? '—'} · job #{q.ingestionJobId ?? '—'}</p>}
+                      {q.similarityWarning && <p className="mt-1 rounded-lg bg-amber-500/10 px-2 py-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300">Similarity warning: {q.similarityWarning}</p>}
                     </td>
                     <td className="px-4 py-3"><p className="font-medium">{q.subjectTitle}</p><p className="text-[11px] text-slate-500">{q.topicTitle}{q.subtopicTitle ? ` · ${q.subtopicTitle}` : ''}</p></td>
                     <td className="px-4 py-3"><p>{q.difficulty} · {q.experienceLevel}</p><p className="text-[11px] text-slate-500">{q.questionType}{q.frequentlyAsked ? ' · frequently asked' : ''}</p></td>
                     <td className="px-4 py-3"><span className={`badge ${q.publicationStatus === 'PUBLISHED' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>{q.publicationStatus}</span></td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
-                        <button onClick={() => setEditQuestionId(editQuestionId === q.id ? null : q.id)} className="btn-secondary px-2.5 py-1.5 text-[11px]"><Pencil className="h-3 w-3" /> {editQuestionId === q.id ? 'Close editor' : 'Edit'}</button>
+                        <button onClick={() => { setCreatingNew(false); setEditQuestionId(editQuestionId === q.id ? null : q.id); }} className="btn-secondary px-2.5 py-1.5 text-[11px]"><Pencil className="h-3 w-3" /> {editQuestionId === q.id ? 'Close editor' : 'Edit'}</button>
                         {q.publicationStatus === 'DRAFT'
                           ? <button onClick={() => publish(q, true)} className="btn-primary px-2.5 py-1.5 text-[11px]"><CheckCircle2 className="h-3 w-3" /> Publish</button>
                           : <button onClick={() => publish(q, false)} className="btn-secondary px-2.5 py-1.5 text-[11px]">Unpublish</button>}
@@ -727,9 +744,42 @@ function ReviewTab({ setToast, jobId, clearJobFilter, editQuestionId, setEditQue
   );
 }
 
+type QuestionEditorForm = {
+  title: string;
+  subjectId: number | null;
+  topicId: number | null;
+  subtopicId?: number | null;
+  difficulty: string;
+  experienceLevel: string;
+  questionType: string;
+  javaVersion?: string | null;
+  springVersion?: string | null;
+  publicationStatus: 'DRAFT' | 'PUBLISHED';
+  frequentlyAsked: boolean;
+  answers: { quick: string; detailed: string; realWorld: string };
+  practicalExample?: string | null;
+  codeExample?: string | null;
+  commonMistakes?: string | null;
+  interviewerExpectations?: string | null;
+  followUps: { prompt: string; answer: string }[];
+  references: { title: string; url: string }[];
+};
+
+function emptyQuestionForm(): QuestionEditorForm {
+  return {
+    title: '', subjectId: null, topicId: null, subtopicId: null,
+    difficulty: 'MEDIUM', experienceLevel: 'MID', questionType: 'CONCEPTUAL',
+    javaVersion: '', springVersion: '', publicationStatus: 'DRAFT', frequentlyAsked: false,
+    answers: { quick: '', detailed: '', realWorld: '' },
+    practicalExample: '', codeExample: '', commonMistakes: '', interviewerExpectations: '',
+    followUps: [], references: [],
+  };
+}
+
 function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
-  questionId: number; setToast: (t: ToastState) => void; onClose: () => void; onSaved: () => void;
+  questionId: number | null; setToast: (t: ToastState) => void; onClose: () => void; onSaved: () => void;
 }) {
+  const isCreate = questionId === null;
   const { data: subjects = [] } = useQuery({
     queryKey: ['subjects'],
     queryFn: () => api<SubjectSummary[]>('/api/subjects'),
@@ -737,17 +787,38 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
   const { data: q, isLoading, error, refetch } = useQuery({
     queryKey: ['admin-question', questionId],
     queryFn: () => api<AdminQuestionDetail>(`/api/admin/questions/${questionId}`),
+    enabled: questionId !== null,
   });
-  const [form, setForm] = useState<AdminQuestionDetail | null>(null);
+  const [form, setForm] = useState<QuestionEditorForm | null>(isCreate ? emptyQuestionForm() : null);
   const [tagsText, setTagsText] = useState('');
+  const [referencesText, setReferencesText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [pendingCheck, setPendingCheck] = useState<QuestionSimilarityCheck | null>(null);
 
   useEffect(() => {
-    if (q) {
-      setForm(q);
-      setTagsText(q.tags.join(', '));
+    if (q && questionId !== null) {
+      setForm({
+        title: q.title, subjectId: q.subjectId ?? null, topicId: q.topicId ?? null, subtopicId: q.subtopicId ?? null,
+        difficulty: q.difficulty, experienceLevel: q.experienceLevel, questionType: q.questionType,
+        javaVersion: q.javaVersion ?? '', springVersion: q.springVersion ?? '',
+        publicationStatus: q.publicationStatus, frequentlyAsked: q.frequentlyAsked,
+        answers: { ...q.answers },
+        practicalExample: q.practicalExample ?? '', codeExample: q.codeExample ?? '',
+        commonMistakes: q.commonMistakes ?? '', interviewerExpectations: q.interviewerExpectations ?? '',
+        followUps: q.followUps ?? [], references: q.references ?? [],
+      });
+      setTagsText((q.tags ?? []).join(', '));
+      setReferencesText((q.references ?? []).map((r) => `${r.title} | ${r.url}`).join('\n'));
+      setPendingCheck(null);
     }
   }, [q?.id, q?.updatedAt]);
+
+  useEffect(() => {
+    if (isCreate && subjects.length > 0) {
+      setForm((f) => (f && f.subjectId === null ? { ...f, subjectId: subjects[0].id } : f));
+    }
+  }, [isCreate, subjects]);
 
   const selectedSubject = subjects.find((s) => s.id === form?.subjectId);
   const { data: subjectDetail } = useQuery({
@@ -758,44 +829,66 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
   const topics = subjectDetail?.topics ?? [];
   const selectedTopic = topics.find((t) => t.id === form?.topicId);
 
-  if (isLoading) return <Loading label="Loading question editor…" />;
-  if (error) return <ErrorState message={(error as Error).message} onRetry={() => refetch()} />;
+  if (!isCreate && isLoading) return <Loading label="Loading question editor…" />;
+  if (!isCreate && error) return <ErrorState message={(error as Error).message} onRetry={() => refetch()} />;
   if (!form) return null;
 
-  const update = <K extends keyof AdminQuestionDetail>(key: K, value: AdminQuestionDetail[K]) => setForm((f) => f ? { ...f, [key]: value } : f);
+  const update = <K extends keyof QuestionEditorForm>(key: K, value: QuestionEditorForm[K]) =>
+    setForm((f) => (f ? { ...f, [key]: value } : f));
 
-  const save = async () => {
+  const updateAnswer = (key: 'quick' | 'detailed' | 'realWorld', value: string) => {
+    setForm((f) => (f ? { ...f, answers: { ...f.answers, [key]: value } } : f));
+  };
+
+  const buildPayload = (acknowledgeSimilar: boolean) => ({
+    title: form.title,
+    subjectId: form.subjectId,
+    topicId: form.topicId,
+    subtopicId: form.subtopicId || null,
+    difficulty: form.difficulty,
+    experienceLevel: form.experienceLevel,
+    questionType: form.questionType,
+    javaVersion: form.javaVersion || null,
+    springVersion: form.springVersion || null,
+    tags: tagsText.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean),
+    quick: form.answers.quick,
+    detailed: form.answers.detailed,
+    realWorld: form.answers.realWorld,
+    practicalExample: form.practicalExample || null,
+    codeExample: form.codeExample || null,
+    commonMistakes: form.commonMistakes || null,
+    interviewerExpectations: form.interviewerExpectations || null,
+    followUps: form.followUps,
+    references: form.references,
+    frequentlyAsked: form.frequentlyAsked,
+    publicationStatus: form.publicationStatus,
+    acknowledgeSimilar,
+  });
+
+  const persist = async (acknowledgeSimilar: boolean) => {
     setSaving(true);
     try {
-      await api(`/api/admin/questions/${questionId}`, {
-        method: 'PUT',
-        body: {
-          title: form.title,
-          subjectId: form.subjectId,
-          topicId: form.topicId,
-          subtopicId: form.subtopicId || null,
-          difficulty: form.difficulty,
-          experienceLevel: form.experienceLevel,
-          questionType: form.questionType,
-          javaVersion: form.javaVersion || null,
-          springVersion: form.springVersion || null,
-          tags: tagsText.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean),
-          quick: form.answers.quick,
-          detailed: form.answers.detailed,
-          realWorld: form.answers.realWorld,
-          practicalExample: form.practicalExample || null,
-          codeExample: form.codeExample || null,
-          commonMistakes: form.commonMistakes || null,
-          interviewerExpectations: form.interviewerExpectations || null,
-          followUps: form.followUps,
-          references: form.references,
-          frequentlyAsked: form.frequentlyAsked,
-          publicationStatus: form.publicationStatus,
-        },
-      });
-      setToast({ message: 'Question saved.', tone: 'success' });
-      refetch();
-      onSaved();
+      if (isCreate) {
+        const created = await api<AdminQuestionDetail>('/api/admin/questions', {
+          method: 'POST',
+          body: buildPayload(acknowledgeSimilar),
+        });
+        setToast({
+          message: `Created question "${created.title}"${acknowledgeSimilar ? ' as a distinct question after similarity review' : ''}.`,
+          tone: 'success',
+        });
+        onSaved();
+        onClose();
+      } else {
+        await api(`/api/admin/questions/${questionId}`, {
+          method: 'PUT',
+          body: buildPayload(acknowledgeSimilar),
+        });
+        setToast({ message: 'Question saved.', tone: 'success' });
+        setPendingCheck(null);
+        refetch();
+        onSaved();
+      }
     } catch (err) {
       setToast({ message: (err as Error).message, tone: 'error' });
     } finally {
@@ -803,19 +896,115 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
     }
   };
 
-  const updateAnswer = (key: 'quick' | 'detailed' | 'realWorld', value: string) => {
-    setForm((f) => f ? { ...f, answers: { ...f.answers, [key]: value } } : f);
+  const preflightAndSave = async () => {
+    if (!form) return;
+    if (!form.title.trim() || !form.subjectId || !form.topicId) {
+      setToast({ message: 'Title, subject and topic are required before saving.', tone: 'error' });
+      return;
+    }
+    setChecking(true);
+    try {
+      const check = await api<QuestionSimilarityCheck>('/api/admin/questions/check-similarity', {
+        method: 'POST',
+        params: questionId !== null ? { excludeId: questionId } : undefined,
+        body: buildPayload(false),
+      });
+      if (check.hasWarnings) {
+        setPendingCheck(check);
+        return;
+      }
+      await persist(false);
+    } catch (err) {
+      setToast({ message: (err as Error).message, tone: 'error' });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const applySuggestedCategory = () => {
+    const suggestion = pendingCheck?.suggestedCategory;
+    if (!suggestion || suggestion.subjectId == null) return;
+    setForm((f) => f ? {
+      ...f,
+      subjectId: suggestion.subjectId ?? f.subjectId,
+      topicId: suggestion.topicId ?? f.topicId,
+      subtopicId: null,
+    } : f);
+    setPendingCheck(null);
+    setToast({ message: 'Suggested category applied. Run the check again before saving.', tone: 'success' });
   };
 
   return (
     <div className="card border-indigo-200 p-5 dark:border-indigo-500/30">
+      {!isCreate && q?.similarityWarning && (
+        <div className="mb-4 rounded-xl bg-amber-500/10 p-3 text-xs leading-5 text-amber-800 dark:text-amber-200">
+          <span className="font-bold">Similarity warning from import:</span> {q.similarityWarning}
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-bold">Edit question · {form.slug}</h2>
+        <h2 className="text-sm font-bold">{isCreate ? 'Create a new question' : `Edit question · ${q?.slug}`}</h2>
         <div className="flex gap-2">
-          <button onClick={save} disabled={saving} className="btn-primary px-3 py-2 text-xs"><Save className="h-3.5 w-3.5" /> {saving ? 'Saving…' : 'Save changes'}</button>
+          <button onClick={preflightAndSave} disabled={saving || checking} className="btn-primary px-3 py-2 text-xs">
+            <Save className="h-3.5 w-3.5" /> {checking ? 'Checking similarity…' : saving ? 'Saving…' : isCreate ? 'Check & create question' : 'Check & save changes'}
+          </button>
           <button onClick={onClose} className="btn-ghost px-2 py-1 text-xs">Close</button>
         </div>
       </div>
+
+      {pendingCheck && (
+        <div className="mb-4 rounded-xl border border-amber-400/40 bg-amber-50 p-4 text-xs dark:bg-amber-500/10">
+          <p className="font-bold text-amber-800 dark:text-amber-200">Similarity check: review before saving</p>
+          <p className="mt-1 leading-5 text-amber-800 dark:text-amber-200">{pendingCheck.message}</p>
+          {pendingCheck.matches.length > 0 && (
+            <div className="mt-3 space-y-2">
+              {pendingCheck.matches.map((m) => (
+                <div key={m.id} className="rounded-lg border border-amber-400/30 bg-white/70 p-2.5 dark:bg-black/20">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold">#{m.id} · {m.title}</span>
+                    <span className={`badge ${m.exact ? 'bg-rose-500/10 text-rose-600' : 'bg-amber-500/10 text-amber-700'}`}>
+                      {m.exact ? 'Exact duplicate' : 'Similar'}
+                    </span>
+                    <span className="text-[10px] text-slate-500">{m.subjectTitle}{m.topicTitle ? ` · ${m.topicTitle}` : ''} · score {m.score}</span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{m.reasons.join('; ')}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          {pendingCheck.suggestedCategory && (
+            <div className="mt-3 rounded-lg border border-indigo-400/30 bg-indigo-50/70 p-2.5 dark:bg-indigo-500/10">
+              <p className="font-semibold text-indigo-700 dark:text-indigo-300">
+                Suggested category: {pendingCheck.suggestedCategory.subjectTitle ?? 'Unknown subject'}
+                {pendingCheck.suggestedCategory.topicTitle ? ` · ${pendingCheck.suggestedCategory.topicTitle}` : ''}
+                <span className="ml-2 font-normal">({pendingCheck.suggestedCategory.status}, confidence {pendingCheck.suggestedCategory.confidence})</span>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">{pendingCheck.suggestedCategory.reason}</p>
+              {pendingCheck.suggestedCategory.subjectId != null && pendingCheck.suggestedCategory.subjectId !== form.subjectId && (
+                <button type="button" onClick={applySuggestedCategory} className="btn-secondary mt-2 px-2.5 py-1.5 text-[11px]">
+                  Use suggested category
+                </button>
+              )}
+            </div>
+          )}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => persist(true)}
+              className="btn-primary px-3 py-2 text-xs"
+            >
+              {saving ? 'Saving…' : pendingCheck.exactMatch ? 'Save anyway as a distinct question' : 'Keep as a distinct question and save'}
+            </button>
+            <button type="button" disabled={saving} onClick={() => setPendingCheck(null)} className="btn-secondary px-3 py-2 text-xs">
+              Cancel and edit existing instead
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
+            Similar questions are never rejected automatically. Choose to edit/delete the existing question, or explicitly save this one as distinct.
+          </p>
+        </div>
+      )}
+
       <div className="space-y-4 text-xs">
         <div>
           <label className="label">Title / interview question</label>
@@ -824,23 +1013,25 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
             <label className="label">Subject</label>
-            <select className="input" value={form.subjectId} onChange={(e) => {
+            <select className="input" value={form.subjectId ?? ''} onChange={(e) => {
               const sid = Number(e.target.value);
-              setForm((f) => f ? { ...f, subjectId: sid, topicId: undefined, subtopicId: undefined } : f);
+              setForm((f) => f ? { ...f, subjectId: sid || null, topicId: null, subtopicId: null } : f);
+              setPendingCheck(null);
             }}>
+              <option value="">Select subject…</option>
               {subjects.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
             </select>
           </div>
           <div>
             <label className="label">Topic</label>
-            <select className="input" value={form.topicId ?? ''} onChange={(e) => setForm((f) => f ? { ...f, topicId: Number(e.target.value), subtopicId: undefined } : f)}>
+            <select className="input" value={form.topicId ?? ''} onChange={(e) => setForm((f) => f ? { ...f, topicId: e.target.value ? Number(e.target.value) : null, subtopicId: null } : f)}>
               <option value="">Select topic…</option>
               {topics.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
             </select>
           </div>
           <div>
             <label className="label">Subtopic (optional)</label>
-            <select className="input" value={form.subtopicId ?? ''} onChange={(e) => update('subtopicId', e.target.value ? Number(e.target.value) : undefined)}>
+            <select className="input" value={form.subtopicId ?? ''} onChange={(e) => update('subtopicId', e.target.value ? Number(e.target.value) : null)}>
               <option value="">None</option>
               {(selectedTopic?.subtopics ?? []).map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
             </select>
@@ -889,15 +1080,20 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
           <textarea
             rows={2}
             className="input font-mono text-[11px]"
-            defaultValue={form.references.map((r) => `${r.title} | ${r.url}`).join('\n')}
-            onChange={(e) => update('references', e.target.value.split('\n').map((line) => {
-              const [title, ...rest] = line.split('|');
-              return { title: (title ?? '').trim(), url: rest.join('|').trim() };
-            }).filter((r) => r.title && r.url))}
+            value={referencesText}
+            onChange={(e) => {
+              setReferencesText(e.target.value);
+              update('references', e.target.value.split('\n').map((line) => {
+                const [title, ...rest] = line.split('|');
+                return { title: (title ?? '').trim(), url: rest.join('|').trim() };
+              }).filter((r) => r.title && r.url));
+            }}
           />
         </div>
         <div className="flex justify-end gap-2">
-          <button onClick={save} disabled={saving} className="btn-primary"><Save className="h-4 w-4" /> {saving ? 'Saving…' : 'Save changes'}</button>
+          <button onClick={preflightAndSave} disabled={saving || checking} className="btn-primary">
+            <Save className="h-4 w-4" /> {checking ? 'Checking similarity…' : saving ? 'Saving…' : isCreate ? 'Check & create question' : 'Check & save changes'}
+          </button>
         </div>
       </div>
     </div>

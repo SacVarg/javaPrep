@@ -214,7 +214,8 @@ public class ResourceIngestionService {
         Optional<LearningResource> existing = resourceRepository.findByUrl(normalized);
         if (existing.isPresent()) {
             LearningResource resource = existing.get();
-            int questionCount = (int) questionRepository.findBySourceResourceId(resource.getId()).size();
+            int questionCount = (int) questionRepository.findBySourceResourceId(resource.getId()).stream()
+                    .filter(q -> !q.isArchived()).count();
             ResourceIngestionJob duplicate = new ResourceIngestionJob();
             Instant now = Instant.now();
             duplicate.setUrl(normalized);
@@ -365,6 +366,7 @@ public class ResourceIngestionService {
                         + (saved.duplicateCount() > 0
                         ? " Skipped " + saved.duplicateCount() + " duplicate question"
                         + (saved.duplicateCount() == 1 ? "" : "s") + " already in the bank." : "")
+                        + similarWarningNote(saved)
                         + " Review, edit and publish them to the matching subject/topic.";
             } else {
                 outcomeMessage = "Extracted " + saved.duplicateCount() + " question-and-answer pair"
@@ -382,7 +384,8 @@ public class ResourceIngestionService {
 
             auditService.record(job.getRequestedBy(), "RESOURCE_INGESTED", "RESOURCE", resource.getId(),
                     page.finalUri().toString() + " via=" + page.via() + " status=" + outcomeStatus
-                            + " questions=" + saved.savedCount() + " duplicates=" + saved.duplicateCount());
+                            + " questions=" + saved.savedCount() + " duplicates=" + saved.duplicateCount()
+                            + " similarWarnings=" + saved.similarWarningCount());
 
             String retrievalNote = "READER_FALLBACK".equals(page.via())
                     ? " The site blocked direct server requests, so the page was retrieved through an alternate reader fallback." : "";
@@ -404,7 +407,7 @@ public class ResourceIngestionService {
         }
     }
 
-    private record ExtractionSave(int savedCount, int duplicateCount) {
+    private record ExtractionSave(int savedCount, int duplicateCount, int similarWarningCount) {
     }
 
     private ExtractionSave saveExtractedQuestions(ResourceIngestionJob job, LearningResource resource,
@@ -412,6 +415,7 @@ public class ResourceIngestionService {
                                                    List<InterviewQaExtractor.ExtractedQa> qaPairs) {
         Set<String> existingKeys = new HashSet<>();
         for (Question existing : questionRepository.findAll()) {
+            if (existing.isArchived()) continue;
             String key = QuestionKeys.normalizeTitle(existing.getTitle());
             if (!key.isBlank()) existingKeys.add(key);
         }
@@ -427,10 +431,14 @@ public class ResourceIngestionService {
             toSave.add(toGeneratedQuestion(pair, resource, classification));
             if (toSave.size() >= 100) break;
         }
-        int saved = toSave.isEmpty() ? 0 : questionWriter.saveDrafts(job.getRequestedBy(), job, resource,
-                classification, toSave).size();
+        List<Long> savedIds = toSave.isEmpty() ? List.of()
+                : questionWriter.saveDrafts(job.getRequestedBy(), job, resource, classification, toSave);
+        int saved = savedIds.size();
         int skipped = duplicates + Math.max(0, qaPairs.size() - saved - duplicates);
-        return new ExtractionSave(saved, skipped);
+        int warnings = savedIds.isEmpty() ? 0 : (int) questionRepository.findByIdIn(savedIds).stream()
+                .filter(q -> q.getSimilarityWarning() != null && !q.getSimilarityWarning().isBlank())
+                .count();
+        return new ExtractionSave(saved, skipped, warnings);
     }
 
     private GeneratedQuestion toGeneratedQuestion(InterviewQaExtractor.ExtractedQa pair, LearningResource resource,
@@ -506,6 +514,13 @@ public class ResourceIngestionService {
         return trimmed.length() <= 500 ? trimmed : trimmed.substring(0, 500).trim();
     }
 
+    private String similarWarningNote(ExtractionSave saved) {
+        if (saved.similarWarningCount() <= 0) return "";
+        return " Flagged " + saved.similarWarningCount() + " draft"
+                + (saved.similarWarningCount() == 1 ? "" : "s")
+                + " as potentially similar to existing questions; review before publishing.";
+    }
+
     public IngestResult retryJob(Long adminId, Long jobId) {
         enforceRateLimit(adminId);
         ResourceIngestionJob job = requireJob(jobId);
@@ -519,7 +534,7 @@ public class ResourceIngestionService {
                             subjectSlug(resource.getSubjectId()), resource.getTopicLabel());
                 }
                 List<Question> drafts = questionRepository.findByIngestionJobId(jobId).stream()
-                        .filter(q -> "DRAFT".equals(q.getPublicationStatus())).toList();
+                        .filter(q -> !q.isArchived() && "DRAFT".equals(q.getPublicationStatus())).toList();
                 if ("EXTRACTED".equals(job.getGenerationStatus()) && !drafts.isEmpty()) {
                     String message = "Questions were already extracted for this import (" + drafts.size()
                             + " draft" + (drafts.size() == 1 ? "" : "s") + "). Open them in the Review Queue to edit and publish.";
@@ -560,6 +575,7 @@ public class ResourceIngestionService {
                             + (saved.duplicateCount() > 0
                             ? " Skipped " + saved.duplicateCount() + " duplicate question"
                             + (saved.duplicateCount() == 1 ? "" : "s") + " already in the bank." : "")
+                            + similarWarningNote(saved)
                             + " Review, edit and publish them to the matching subject/topic.";
                 } else {
                     message = "Extracted " + saved.duplicateCount() + " question-and-answer pair"
@@ -578,7 +594,8 @@ public class ResourceIngestionService {
                 job = jobRepository.save(job);
                 auditService.record(adminId, "INGESTION_RETRIED", "RESOURCE", resource.getId(),
                         "extraction=" + status + " questions=" + saved.savedCount()
-                                + " duplicates=" + saved.duplicateCount());
+                                + " duplicates=" + saved.duplicateCount()
+                                + " similarWarnings=" + saved.similarWarningCount());
                 return new IngestResult(job.getId(), job.getStatus(), false, toView(resource), message,
                         status, message, saved.savedCount(),
                         classification.subjectSlug(), classification.topicLabel());
@@ -644,6 +661,7 @@ public class ResourceIngestionService {
         int published = 0;
         Instant now = Instant.now();
         for (Question q : candidates.values()) {
+            if (q.isArchived()) continue;
             if (!"PUBLISHED".equals(q.getPublicationStatus())) {
                 q.setPublicationStatus("PUBLISHED");
                 q.setUpdatedAt(now);
@@ -769,10 +787,14 @@ public class ResourceIngestionService {
     private void deleteQuestionsForImport(Long jobId, Long resourceId) {
         Map<Long, Question> questions = new LinkedHashMap<>();
         if (jobId != null) {
-            for (Question q : questionRepository.findByIngestionJobId(jobId)) questions.put(q.getId(), q);
+            for (Question q : questionRepository.findByIngestionJobId(jobId)) {
+                if (!q.isArchived()) questions.put(q.getId(), q);
+            }
         }
         if (resourceId != null) {
-            for (Question q : questionRepository.findBySourceResourceId(resourceId)) questions.put(q.getId(), q);
+            for (Question q : questionRepository.findBySourceResourceId(resourceId)) {
+                if (!q.isArchived()) questions.put(q.getId(), q);
+            }
         }
         if (!questions.isEmpty()) questionRepository.deleteAll(questions.values());
     }
