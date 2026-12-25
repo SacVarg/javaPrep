@@ -20,8 +20,14 @@ public class QuestionCleanupRun {
     @Column(name = "created_by")
     private Long createdBy;
 
+    @Column(name = "job_id")
+    private Long jobId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
+
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt = Instant.now();
 
     @Column(nullable = false, length = 80)
     private String fingerprint;

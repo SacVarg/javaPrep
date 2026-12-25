@@ -64,6 +64,18 @@ public class QuestionSimilarityAnalyzer {
     ) {
     }
 
+    public record PairBatch(
+            List<PairResult> results,
+            int compared,
+            int nextI,
+            int nextJ,
+            boolean done
+    ) {
+    }
+
+    public record PreparedCorpus(List<Features> features, Map<String, Double> idf) {
+    }
+
     private static final double TITLE_ONLY_THRESHOLD = 0.82;
     private static final double TITLE_WITH_CONTENT_THRESHOLD = 0.55;
     private static final double CONTENT_WITH_TITLE_THRESHOLD = 0.45;
@@ -113,6 +125,48 @@ public class QuestionSimilarityAnalyzer {
             }
         }
         return results;
+    }
+
+    /**
+     * Prepares the deterministic corpus features and inverse document frequencies once so a
+     * resumable cleanup job can compare the same pair sequence in checkpoints. The comparison
+     * rules are identical to {@link #compareAll(List)}; this only exposes paged execution.
+     */
+    public PreparedCorpus prepareCorpus(List<QuestionText> questions) {
+        if (questions == null || questions.isEmpty()) {
+            return new PreparedCorpus(List.of(), Map.of());
+        }
+        List<Features> features = questions.stream().map(this::features).toList();
+        return new PreparedCorpus(features, idf(features));
+    }
+
+    /** Compares the next slice of the exact same i/j pair sequence used by compareAll. */
+    public PairBatch compareNext(PreparedCorpus corpus, int startI, int startJ, int maxPairs) {
+        List<Features> features = corpus.features();
+        int n = features.size();
+        if (n < 2 || maxPairs <= 0) {
+            return new PairBatch(List.of(), 0, Math.max(0, n - 1), n, true);
+        }
+        int i = Math.max(0, startI);
+        int j = Math.max(0, startJ);
+        if (j <= i) j = i + 1;
+        List<PairResult> results = new ArrayList<>();
+        int compared = 0;
+        while (i < n - 1 && compared < maxPairs) {
+            while (j < n && compared < maxPairs) {
+                results.add(compare(features.get(i), features.get(j), corpus.idf()));
+                compared++;
+                j++;
+            }
+            if (j >= n) {
+                i++;
+                j = i + 1;
+            }
+        }
+        boolean done = i >= n - 1;
+        int nextI = done ? n - 1 : i;
+        int nextJ = done ? n : j;
+        return new PairBatch(results, compared, nextI, nextJ, done);
     }
 
     /** Compares one candidate against existing questions. */

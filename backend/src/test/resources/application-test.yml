@@ -35,6 +35,12 @@ app:
     api-key: ""
     enabled: true
     daily-request-limit: 40
+  cleanup:
+    batch-size: 10
+    pair-batch-size: 2000
+    max-batches-per-tick: 200
+    poll-interval-ms: 100
+    lease-seconds: 5
 
 logging:
   level:

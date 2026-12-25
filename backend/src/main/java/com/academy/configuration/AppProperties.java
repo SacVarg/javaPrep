@@ -20,6 +20,7 @@ public class AppProperties {
     private Ai ai = new Ai();
     private Ingestion ingestion = new Ingestion();
     private Playground playground = new Playground();
+    private Cleanup cleanup = new Cleanup();
 
     @Getter
     @Setter
@@ -95,6 +96,17 @@ public class AppProperties {
         private int runTimeoutSeconds = 5;
         private int maxCodeChars = 20_000;
         private int maxStdinChars = 20_000;
+    }
+
+    @Getter
+    @Setter
+    public static class Cleanup {
+        private int batchSize = 25;
+        private int pairBatchSize = 500;
+        private int maxBatchesPerTick = 20;
+        private long pollIntervalMs = 1000;
+        private int leaseSeconds = 30;
+        private boolean schedulerEnabled = true;
     }
 
     @Getter

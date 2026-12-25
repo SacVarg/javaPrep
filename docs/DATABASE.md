@@ -46,11 +46,15 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 ### Admin cleanup and Coding Playground
 | Table | Purpose | Notable constraints/columns |
 | --- | --- | --- |
-| `question_cleanup_runs` | Applied deterministic question-bank cleanup history | `created_by`, `created_at`, `fingerprint`, `status` (`APPLIED`/`REVERSED`), counts (`archived_count`, `category_change_count`, `exact_duplicate_count`, `similar_duplicate_count`, `needs_review_count`), `plan_json`, `changes_json` (archived items + category before/after state for restore/reversal), `reversed_at`, `reversed_by`; index on `created_at DESC` |
+| `question_cleanup_runs` | Deterministic question-bank cleanup run history | `created_by`, `job_id`, `created_at`, `updated_at`, `fingerprint`, `status` (`APPLYING`/`APPLIED`/`FAILED`/`REVERSED`), counts (`archived_count`, `category_change_count`, `exact_duplicate_count`, `similar_duplicate_count`, `needs_review_count`), `plan_json`, `changes_json` (archived items + category before/after state for restore/reversal), `reversed_at`, `reversed_by`; indexes on `created_at DESC` and `job_id` |
+| `question_cleanup_jobs` | Persistent resumable cleanup analysis/apply jobs | status (`QUEUED`/`ANALYZING`/`ANALYSIS_COMPLETED`/`READY_TO_APPLY`/`APPLYING`/`COMPLETED`/`FAILED`/`INTERRUPTED`/`SUPERSEDED`), phase, batch/pair batch sizes, snapshot cursor, compare `(i,j)`, totals/progress/error counts, saved `plan_json`/fingerprint, apply phase/totals, `run_id`, result message, lease owner/expiry, `auto_resume`; partial unique index enforces at most one active job; indexes for listing and claim/recovery |
+| `question_cleanup_job_items` | Per-job question snapshots with deterministic text and completeness metadata | unique `(job_id, question_id)` and `(job_id, position)`; cascade on job delete |
+| `question_cleanup_job_pairs` | Persisted exact/similar duplicate pair results with reasons | unique `(job_id, pair_order)`; cascade on job delete |
+| `question_cleanup_job_operations` | Idempotent apply operations checkpointed per job (`ARCHIVE`/`CATEGORY`) | unique `(job_id, op_index)`, status (`PENDING`/`DONE`/`SKIPPED`), payload JSON, processed time; pending index for batch selection |
 | `playground_exercises` | Seeded Coding Playground exercises (Java first, language-extensible) | unique `slug`; `language` (check constraint dropped in V5 to allow future languages), `difficulty` check, `topic`, `description`, `starter_code`, `solution_code`, `hints_json`, `sort_order`; index on `language` |
 | `playground_samples` | Sample stdin/expected stdout for a playground exercise | FK `exercise_id` → `playground_exercises` `ON DELETE CASCADE`; `input`, `expected_output`, `explanation`, `sort_order` |
 
-Cleanup never hard-deletes questions: duplicate copies receive `archived_at` and `archived_by_run_id` while their `question_answers`, code examples, references and metadata stay intact. Restore/reverse clear the archive fields; category changes are stored with original and recommended subject/topic IDs so a run can be reversed. Every cleanup/restore/reverse action is also appended to `audit_logs`.
+Cleanup never hard-deletes questions: duplicate copies receive `archived_at`, `archived_by`, `archived_by_run_id` and `archive_reason` while their `question_answers`, code examples, references and metadata stay intact. Restore/reverse clear the archive fields; category changes are stored with original and recommended subject/topic IDs so a run can be reversed. Every cleanup/restore/reverse action is also appended to `audit_logs`. Analysis/apply progress is checkpointed in the job/item/pair/operation tables; interrupted jobs resume from committed checkpoints without repeating completed batches or duplicating applied operations.
 
 ### Learning state
 | Table | Purpose | Notable constraints |
@@ -83,7 +87,8 @@ Cleanup never hard-deletes questions: duplicate copies receive `archived_at` and
 - `V3__extracted_question_statuses.sql` expands the extraction status constraint with `EXTRACTED` and `DUPLICATES`.
 - `V4__question_cleanup_and_playground.sql` adds question archive/similarity-warning columns and `idx_questions_archived`, `question_cleanup_runs`, `playground_exercises` and `playground_samples`.
 - `V5__playground_language_extensible.sql` drops `chk_playground_language` so additional runner languages can be added without altering the exercise table.
-- Add new migrations as `V6__description.sql` etc.; never edit an applied migration.
+- `V6__resumable_cleanup_jobs.sql` extends `question_cleanup_runs` (`job_id`, `updated_at`, expanded status constraint with `APPLYING`/`FAILED`) and adds `question_cleanup_jobs`, `question_cleanup_job_items`, `question_cleanup_job_pairs` and `question_cleanup_job_operations` with checkpoint/claim/idempotency constraints and indexes.
+- Add new migrations as `V7__description.sql` etc.; never edit an applied migration.
 - Seed content is **not** in migrations. It is loaded idempotently by `ContentSeeder` from YAML at startup (`APP_SEED_ENABLED`).
 
 ## Seeded data (actual)

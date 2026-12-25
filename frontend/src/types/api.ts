@@ -826,12 +826,14 @@ export interface CleanupAppliedArchive {
   reasons: string[];
 }
 
+export type CleanupRunStatus = 'APPLYING' | 'APPLIED' | 'FAILED' | 'REVERSED';
+
 export interface CleanupRunView {
   id: number;
   createdBy?: number | null;
   createdAt: string;
   fingerprint: string;
-  status: 'APPLIED' | 'REVERSED';
+  status: CleanupRunStatus;
   archivedCount: number;
   categoryChangeCount: number;
   exactDuplicateCount: number;
@@ -841,6 +843,51 @@ export interface CleanupRunView {
   reversedBy?: number | null;
   archivedQuestions: CleanupAppliedArchive[];
   categoryChanges: CleanupCategoryChange[];
+}
+
+export type CleanupJobStatus =
+  | 'QUEUED'
+  | 'ANALYZING'
+  | 'ANALYSIS_COMPLETED'
+  | 'READY_TO_APPLY'
+  | 'APPLYING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'INTERRUPTED'
+  | 'SUPERSEDED';
+
+export interface CleanupJobView {
+  id: number;
+  createdBy?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string | null;
+  analysisCompletedAt?: string | null;
+  completedAt?: string | null;
+  status: CleanupJobStatus;
+  phase: string;
+  fingerprint?: string | null;
+  totalQuestions: number;
+  processedQuestions: number;
+  progressPercent: number;
+  duplicateGroupsCount: number;
+  duplicatesToArchive: number;
+  categoryCorrectionsCount: number;
+  needsReviewCount: number;
+  errorCount: number;
+  lastError?: string | null;
+  preview?: CleanupPreview | null;
+  applyTotal: number;
+  applyProcessed: number;
+  archivedAppliedCount: number;
+  categoryChangesAppliedCount: number;
+  runId?: number | null;
+  run?: CleanupRunView | null;
+  resultMessage?: string | null;
+}
+
+export interface StartCleanupJobRequest {
+  refresh?: boolean;
 }
 
 export interface CleanupApplyResult {

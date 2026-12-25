@@ -94,4 +94,41 @@ describe('API client', () => {
     expect(apiError).toMatchObject({ status: 0, code: 'NETWORK_ERROR' });
     expect(apiError.message).toMatch(/unable to reach the server/i);
   });
+
+  it('keeps the auth token and does not emit logout on transient 502/503 or network failures', async () => {
+    setToken('still-valid-token');
+    const unauthorized = vi.fn();
+    window.addEventListener('academy:unauthorized', unauthorized);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response('<html>503 Service Unavailable</html>', { status: 503, headers: { 'Content-Type': 'text/html' } }),
+    ));
+    await expect(api('/api/auth/me')).rejects.toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' });
+    expect(getToken()).toBe('still-valid-token');
+    expect(unauthorized).not.toHaveBeenCalled();
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(api('/api/auth/me')).rejects.toMatchObject({ status: 0, code: 'NETWORK_ERROR' });
+    expect(getToken()).toBe('still-valid-token');
+    expect(unauthorized).not.toHaveBeenCalled();
+    window.removeEventListener('academy:unauthorized', unauthorized);
+  });
+
+  it('does not let a stale 401 clear a newer login token', async () => {
+    setToken('old-token');
+    let resolveFetch!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise<Response>((resolve) => {
+      resolveFetch = resolve;
+    })));
+
+    const pending = api('/api/questions');
+    setToken('new-token');
+    resolveFetch(new Response(JSON.stringify({ code: 'UNAUTHORIZED', message: 'Session expired' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    await expect(pending).rejects.toMatchObject({ status: 401 });
+    expect(getToken()).toBe('new-token');
+  });
 });

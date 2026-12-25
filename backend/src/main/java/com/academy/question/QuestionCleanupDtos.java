@@ -59,6 +59,24 @@ public final class QuestionCleanupDtos {
     public record ApplyCleanupRequest(String fingerprint) {
     }
 
+    public record StartCleanupJobRequest(Boolean refresh) {
+    }
+
+    /**
+     * Persistent cleanup job state. Progress and plan survive browser refreshes,
+     * server restarts and temporary backend outages.
+     */
+    public record CleanupJobView(
+            Long id, Long createdBy, Instant createdAt, Instant updatedAt, Instant startedAt,
+            Instant analysisCompletedAt, Instant completedAt, String status, String phase,
+            String fingerprint, int totalQuestions, int processedQuestions, int progressPercent,
+            int duplicateGroupsCount, int duplicatesToArchive, int categoryCorrectionsCount,
+            int needsReviewCount, int errorCount, String lastError, CleanupPreview preview,
+            int applyTotal, int applyProcessed, int archivedAppliedCount,
+            int categoryChangesAppliedCount, Long runId, CleanupRunView run, String resultMessage
+    ) {
+    }
+
     public record AppliedArchive(
             Long questionId, String slug, String title,
             Long retainedQuestionId, String retainedTitle,

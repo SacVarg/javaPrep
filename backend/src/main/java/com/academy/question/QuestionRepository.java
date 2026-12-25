@@ -52,6 +52,12 @@ public interface QuestionRepository extends JpaRepository<Question, Long>, JpaSp
 
     @Query("select q from Question q where q.archivedAt is not null order by q.archivedAt desc, q.id desc")
     List<Question> findArchived();
+
+    @Query("select q from Question q where q.archivedAt is null and q.id > :afterId order by q.id asc")
+    List<Question> findActiveAfterId(@Param("afterId") Long afterId, Pageable pageable);
+
+    @Query("select count(q) from Question q where q.archivedAt is null")
+    long countActive();
     List<Question> findByIdIn(Collection<Long> ids);
     List<Question> findBySlugIn(Collection<String> slugs);
     List<Question> findByIngestionJobId(Long ingestionJobId);

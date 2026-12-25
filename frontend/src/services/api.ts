@@ -96,8 +96,13 @@ export async function api<T>(path: string, options: Options = {}): Promise<T> {
 
     if (!response.ok) {
       if (response.status === 401 && !path.startsWith('/api/auth/login')) {
-        setToken(null);
-        window.dispatchEvent(new Event('academy:unauthorized'));
+        // Only clear the token if it is still the token this request used; a stale
+        // 401 must not log out a newer session. Transient 502/503/network failures
+        // never reach this branch and keep the session intact.
+        if (getToken() === token) {
+          setToken(null);
+          window.dispatchEvent(new Event('academy:unauthorized'));
+        }
       }
       const message = typeof data === 'object' && data ? (data.message ?? data.error ?? 'Request failed') : String(data || 'Request failed');
       const code = typeof data === 'object' && data ? (data.code ?? 'ERROR') : 'ERROR';

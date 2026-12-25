@@ -67,15 +67,24 @@ The backend follows a package-by-feature structure under `com.academy`:
 
 ## Deterministic question cleanup and similarity preflight
 
-Question-bank cleanup is admin-only and fully deterministic — no AI or external API calls:
+Question-bank cleanup is admin-only, persistent and fully deterministic — no AI or external API calls:
 
 - `QuestionTextNormalizer` produces canonical keys from normalized titles and question/answer text (case, punctuation, whitespace, HTML/code-fence noise folded).
-- `QuestionSimilarityAnalyzer` groups questions by exact normalized title/content keys and detects near-duplicates only when combined title+answer evidence is strong (token Jaccard and TF-IDF cosine plus length/structure checks). Shared keywords alone never mark questions as duplicates, and conceptually distinct questions remain separate.
+- `QuestionSimilarityAnalyzer` groups questions by exact normalized title/content keys and detects near-duplicates only when combined title+answer evidence is strong (token Jaccard and TF-IDF cosine plus length/structure checks). Shared keywords alone never mark questions as duplicates, and conceptually distinct questions remain separate. The resumable job compares the exact same pair sequence as `compareAll` through paged `prepareCorpus`/`compareNext` helpers, with no change to deterministic rules.
 - `QuestionTaxonomyClassifier` scores title, answers and tags against the seeded subject/topic taxonomy. Only confident, high-evidence classifications produce a recommended category change; weak or ambiguous matches return `NEEDS_REVIEW` and are never guessed or auto-changed.
-- `GET /api/admin/question-bank/cleanup/preview` is read-only and returns a deterministic plan plus a `fingerprint` of the plan. `POST .../apply` requires that fingerprint (400 when missing, 409 when the bank changed), retains the most complete question per duplicate group, soft-archives duplicates (never deletes) with answers/code/references/metadata intact, applies confident category corrections, leaves `Needs Review` items untouched, and persists a `question_cleanup_runs` record plus audit log entries. Re-running preview/apply on an already-clean bank is a no-op.
+- `POST /api/admin/question-bank/cleanup/jobs` creates (or returns) a persistent background job and returns immediately. A scheduled worker (`QuestionCleanupJobWorker` + `QuestionCleanupJobProcessor`) claims one active job using a database lease, then advances bounded batches per tick and commits a checkpoint after each batch:
+  - Analysis snapshots active questions into `question_cleanup_job_items` with a cursor, compares bounded pair ranges into `question_cleanup_job_pairs`, and finalizes the saved preview/fingerprint. Re-running after a crash continues from the persisted cursor/compare indices.
+  - Apply writes `question_cleanup_job_operations` (`ARCHIVE`/`CATEGORY`) once from the confirmed preview and processes pending operations in batches, marking each row `DONE`/`SKIPPED` in the same transaction as the question update, audit record and run change list. Replays are idempotent and never archive/update twice.
+- `GET .../jobs/latest` and `GET .../jobs/{id}` expose live status/phase/progress/totals and the saved plan so browser refreshes restore state. `POST .../jobs/{id}/resume` resumes a `FAILED` or `INTERRUPTED` job from its checkpoint.
+- A partial unique index and atomic lease claim prevent concurrent cleanup jobs; on restart/outage, jobs with expired leases become `INTERRUPTED` with `auto_resume` and resume from saved progress. Failure messages are stored sanitized (passwords/tokens/connection URLs redacted) and logged without secrets.
+- `POST .../jobs/{id}/apply` (and legacy `.../apply`) requires the preview fingerprint (400 when missing, 409 when the bank changed), retains the most complete question per duplicate group, soft-archives duplicates (never deletes) with answers/code/references/metadata intact, applies confident category corrections, leaves `Needs Review` items untouched, and persists a `question_cleanup_runs` record plus audit log entries. Re-applying an already completed/already-clean plan is a no-op.
 - Every archived question can be restored individually; an applied run can be reversed to restore still-archived questions and revert category changes still in the state applied by that run. Manual changes made after the run are skipped and reported.
 - `QuestionPreflightService` reuses the same normalizer, analyzer and classifier for admin create/edit (`/api/admin/questions/check-similarity`, create and update). Matches produce warnings and a required explicit `acknowledgeSimilar=true` before saving a flagged question as distinct; category suggestions are offered but admins decide.
 - Archived questions are excluded from every learner query (lists, search, detail, review, mock, roadmap, dashboard) and from admin review lists and duplicate detection.
+
+## Session resilience during backend outages
+
+`services/api.ts` clears the token and broadcasts `academy:unauthorized` only on HTTP **401** (and only if the token is still the one used by the failing request). Transient gateway errors (502/503/504), Render cold starts and network errors become readable `ApiError`s without touching the session. `AuthContext` keeps the token and authenticated user during such failures and keeps retrying session restoration (`/api/auth/me`) with the loading screen until the backend responds or returns 401, so a temporary Render wake never logs an admin out.
 
 ## Isolated Coding Playground
 
@@ -109,12 +118,12 @@ Roadmap generation distributes subjects, questions, coding/design/scenario tasks
 
 ## Frontend architecture
 
-- `src/services/api.ts`: typed fetch wrapper, bearer token storage, unified `ApiError`, query serialization, 401 broadcast.
-- `AuthContext` / `ThemeContext`: session restore, login/logout, dark/light theme (public registration UI is removed).
+- `src/services/api.ts`: typed fetch wrapper, bearer token storage, unified `ApiError`, query serialization, transient-outage token retention, 401-only session invalidation broadcast.
+- `AuthContext` / `ThemeContext`: session restore with retry during Render wake/outages, login/logout, dark/light theme (public registration UI is removed).
 - `Layout`: grouped sidebar (Overview, Practice, Study Plan, Workspace, full curriculum), global search, mobile drawer, admin entry.
 - TanStack Query for server state and cache invalidation after mutations; React Router routes for every module.
 - `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; the Coding Playground reuses the lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, output/compile-error panels and clear `UNAVAILABLE` messaging.
-- Admin Console includes a Bank Cleanup tab for read-only preview, fingerprint-confirmed apply, run history, manual restore/reversal and audit history.
+- Admin Console includes a Bank Cleanup tab that starts/surveys persistent background jobs, polls live analysis/apply progress, restores saved previews/errors after browser refresh, resumes interrupted/failed jobs, confirms fingerprint-based apply, and manages run history, manual restore/reversal and audit history.
 - Charts are hand-built SVG/CSS to keep the bundle dependency-light; no external chart library.
 
 ## Trade-offs

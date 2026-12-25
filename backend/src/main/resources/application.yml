@@ -113,3 +113,10 @@ app:
     max-redirects: 3
     max-summary-chars: 700
     max-content-chars: ${APP_INGESTION_MAX_CONTENT_CHARS:20000}
+  cleanup:
+    batch-size: ${CLEANUP_BATCH_SIZE:25}
+    pair-batch-size: ${CLEANUP_PAIR_BATCH_SIZE:500}
+    max-batches-per-tick: ${CLEANUP_MAX_BATCHES_PER_TICK:20}
+    poll-interval-ms: ${CLEANUP_POLL_INTERVAL_MS:1000}
+    lease-seconds: ${CLEANUP_LEASE_SECONDS:30}
+    scheduler-enabled: ${CLEANUP_SCHEDULER_ENABLED:true}

@@ -1,17 +1,84 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertCircle, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Trash2, XCircle,
+  AlertCircle, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import type {
-  CleanupAppliedArchive, CleanupApplyResult, CleanupArchivedQuestion, CleanupAuditEntry,
-  CleanupCategoryChange, CleanupDuplicateGroup, CleanupNeedsReviewItem, CleanupPreview,
-  CleanupQuestionRef, CleanupRestoreResult, CleanupReverseResult, CleanupRunView,
+  CleanupAppliedArchive, CleanupArchivedQuestion, CleanupAuditEntry,
+  CleanupCategoryChange, CleanupDuplicateGroup, CleanupJobStatus, CleanupJobView,
+  CleanupNeedsReviewItem, CleanupPreview, CleanupQuestionRef, CleanupRestoreResult,
+  CleanupReverseResult, CleanupRunView,
 } from '../../types/api';
-import { EmptyState, ErrorState, Loading, Tag } from '../../components/ui';
+import { EmptyState, ErrorState, Loading, ProgressBar, Tag } from '../../components/ui';
 
 type ToastState = { message: string; tone: 'success' | 'error' } | null;
+
+const ACTIVE_JOB_STATUSES: CleanupJobStatus[] = ['QUEUED', 'ANALYZING', 'ANALYSIS_COMPLETED', 'APPLYING'];
+
+const STATUS_LABELS: Record<CleanupJobStatus, string> = {
+  QUEUED: 'Queued',
+  ANALYZING: 'Analyzing',
+  ANALYSIS_COMPLETED: 'Analysis completed',
+  READY_TO_APPLY: 'Ready to apply',
+  APPLYING: 'Applying changes',
+  COMPLETED: 'Completed',
+  FAILED: 'Failed',
+  INTERRUPTED: 'Interrupted',
+  SUPERSEDED: 'Superseded',
+};
+
+const STATUS_STYLES: Record<CleanupJobStatus, string> = {
+  QUEUED: 'bg-slate-500/10 text-slate-600 dark:text-slate-300',
+  ANALYZING: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300',
+  ANALYSIS_COMPLETED: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300',
+  READY_TO_APPLY: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
+  APPLYING: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  COMPLETED: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300',
+  FAILED: 'bg-rose-500/10 text-rose-600 dark:text-rose-300',
+  INTERRUPTED: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  SUPERSEDED: 'bg-slate-500/10 text-slate-500 dark:text-slate-400',
+};
+
+const PHASE_LABELS: Record<string, string> = {
+  SNAPSHOT: 'Snapshotting questions',
+  COMPARE: 'Comparing duplicates',
+  FINALIZE: 'Finalizing preview',
+  READY: 'Preview ready',
+  ARCHIVE: 'Archiving duplicates',
+  CATEGORY: 'Updating categories',
+  DONE: 'Done',
+};
+
+function isActiveStatus(status?: CleanupJobStatus | null) {
+  return Boolean(status && ACTIVE_JOB_STATUSES.includes(status));
+}
+
+function describeJob(job: CleanupJobView) {
+  const phase = PHASE_LABELS[job.phase] ?? job.phase;
+  switch (job.status) {
+    case 'QUEUED':
+      return 'Queued. Cleanup analysis runs in the background in small saved batches.';
+    case 'ANALYZING':
+      return `Analyzing the question bank in batches (${job.processedQuestions}/${job.totalQuestions} questions processed; ${phase.toLowerCase()}).`;
+    case 'ANALYSIS_COMPLETED':
+      return 'Analysis completed. Finalizing the saved preview…';
+    case 'READY_TO_APPLY':
+      return 'Analysis completed. Review the saved plan below, then confirm to apply the cleanup.';
+    case 'APPLYING':
+      return `Applying changes in batches (${job.applyProcessed}/${job.applyTotal} operations; ${phase.toLowerCase()}). You can leave this page — progress is saved.`;
+    case 'COMPLETED':
+      return job.resultMessage ?? 'Cleanup completed.';
+    case 'FAILED':
+      return 'The job stopped at its last saved checkpoint. Resume it to continue without repeating completed work.';
+    case 'INTERRUPTED':
+      return 'The job was interrupted by a server restart or temporary outage. Saved progress will resume from the last checkpoint.';
+    case 'SUPERSEDED':
+      return 'This analysis was replaced by a newer cleanup job.';
+    default:
+      return '';
+  }
+}
 
 function formatDate(value?: string | null) {
   if (!value) return '—';
@@ -130,13 +197,20 @@ function AppliedArchiveRows({ rows }: { rows: CleanupAppliedArchive[] }) {
 
 export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => void }) {
   const queryClient = useQueryClient();
+  const [starting, setStarting] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [applying, setApplying] = useState(false);
   const [busyRunId, setBusyRunId] = useState<number | null>(null);
   const [busyArchivedId, setBusyArchivedId] = useState<number | null>(null);
+  const previousStatusRef = useRef<CleanupJobStatus | null>(null);
 
-  const previewQuery = useQuery({
-    queryKey: ['cleanup-preview'],
-    queryFn: () => api<CleanupPreview>('/api/admin/question-bank/cleanup/preview'),
+  const jobQuery = useQuery<CleanupJobView | null>({
+    queryKey: ['cleanup-job'],
+    queryFn: async () => (await api<CleanupJobView | undefined>('/api/admin/question-bank/cleanup/jobs/latest')) ?? null,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return isActiveStatus(status) ? 1000 : false;
+    },
   });
   const runsQuery = useQuery({
     queryKey: ['cleanup-runs'],
@@ -151,12 +225,14 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
     queryFn: () => api<CleanupAuditEntry[]>('/api/admin/question-bank/cleanup/audit', { params: { limit: 50 } }),
   });
 
-  const preview = previewQuery.data;
-  const isLoading = previewQuery.isLoading;
-  const error = previewQuery.error;
+  const job = jobQuery.data ?? null;
+  const preview = job?.preview ?? null;
+  const jobActive = isActiveStatus(job?.status);
+  const resumable = job?.status === 'FAILED' || job?.status === 'INTERRUPTED';
+  const resumingApply = Boolean(job && (job.runId != null || job.applyTotal > 0));
+  const applyingStatus = job?.status === 'APPLYING' || applying;
 
-  const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['cleanup-preview'] });
+  const invalidateRelated = () => {
     queryClient.invalidateQueries({ queryKey: ['cleanup-runs'] });
     queryClient.invalidateQueries({ queryKey: ['cleanup-archived'] });
     queryClient.invalidateQueries({ queryKey: ['cleanup-audit'] });
@@ -166,34 +242,104 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
     queryClient.invalidateQueries({ queryKey: ['admin-jobs'] });
   };
 
-  const refreshAll = () => {
-    previewQuery.refetch();
+  useEffect(() => {
+    const previous = previousStatusRef.current;
+    const current = job?.status ?? null;
+    if (current === previous) return;
+    previousStatusRef.current = current;
+    if (current === 'COMPLETED') {
+      invalidateRelated();
+      if (previous === 'APPLYING') {
+        setToast({ message: job?.resultMessage ?? 'Cleanup completed.', tone: 'success' });
+      }
+    }
+  }, [job?.status, job?.resultMessage]);
+
+  const reloadAll = () => {
+    jobQuery.refetch();
     runsQuery.refetch();
     archivedQuery.refetch();
     auditQuery.refetch();
   };
 
+  const startAnalysis = async () => {
+    const previousStatus = job?.status;
+    if (previousStatus === 'READY_TO_APPLY' && preview && !preview.alreadyClean) {
+      const ok = window.confirm(
+        'Start a new cleanup analysis?\n\nThis will replace the current pending preview without applying it. Saved cleanup runs and audit history are not affected.',
+      );
+      if (!ok) return;
+    }
+    const refresh = previousStatus !== undefined;
+    setStarting(true);
+    try {
+      const next = await api<CleanupJobView>('/api/admin/question-bank/cleanup/jobs', {
+        method: 'POST',
+        body: { refresh },
+      });
+      queryClient.setQueryData(['cleanup-job'], next);
+      jobQuery.refetch();
+      setToast({
+        message: next.status === 'QUEUED' ? `Cleanup analysis job #${next.id} queued.` : `Cleanup analysis job #${next.id} is ${STATUS_LABELS[next.status].toLowerCase()}.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setToast({ message: (err as Error).message, tone: 'error' });
+      jobQuery.refetch();
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const resumeJob = async () => {
+    if (!job) return;
+    setResuming(true);
+    try {
+      const next = await api<CleanupJobView>(`/api/admin/question-bank/cleanup/jobs/${job.id}/resume`, { method: 'POST' });
+      queryClient.setQueryData(['cleanup-job'], next);
+      jobQuery.refetch();
+      setToast({
+        message: resumingApply
+          ? `Resuming cleanup apply job #${job.id} from its last checkpoint.`
+          : `Resuming cleanup analysis job #${job.id} from its last checkpoint.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      setToast({ message: (err as Error).message, tone: 'error' });
+      jobQuery.refetch();
+    } finally {
+      setResuming(false);
+    }
+  };
+
   const applyCleanup = async () => {
-    if (!preview) return;
+    if (!job || !preview) return;
+    const fingerprint = job.fingerprint ?? preview.fingerprint;
     const ok = window.confirm(
       `Confirm deterministic cleanup?\n\n`
       + `• Archive ${preview.duplicatesToArchive} duplicate question${preview.duplicatesToArchive === 1 ? '' : 's'} (never permanently deleted; the most complete copy per group is retained)\n`
       + `• Update ${preview.recommendedCategoryChangesCount} confidently misclassified categor${preview.recommendedCategoryChangesCount === 1 ? 'y' : 'ies'}\n`
       + `• Leave ${preview.needsReviewCount} uncertain question${preview.needsReviewCount === 1 ? '' : 's'} marked Needs Review without guessing\n\n`
-      + `Every change is recorded in audit history and can be restored or reversed.`,
+      + `Changes are applied in saved batches. Every change is recorded in audit history and can be restored or reversed.`,
     );
     if (!ok) return;
     setApplying(true);
     try {
-      const result = await api<CleanupApplyResult>('/api/admin/question-bank/cleanup/apply', {
+      const next = await api<CleanupJobView>(`/api/admin/question-bank/cleanup/jobs/${job.id}/apply`, {
         method: 'POST',
-        body: { fingerprint: preview.fingerprint },
+        body: { fingerprint },
       });
-      setToast({ message: result.message, tone: 'success' });
-      invalidate();
+      queryClient.setQueryData(['cleanup-job'], next);
+      if (next.status === 'COMPLETED') {
+        setToast({ message: next.resultMessage ?? 'Cleanup completed.', tone: 'success' });
+        invalidateRelated();
+      } else {
+        jobQuery.refetch();
+      }
     } catch (err) {
       setToast({ message: (err as Error).message, tone: 'error' });
-      invalidate();
+      jobQuery.refetch();
+      invalidateRelated();
     } finally {
       setApplying(false);
     }
@@ -208,10 +354,10 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
     try {
       const result = await api<CleanupReverseResult>(`/api/admin/question-bank/cleanup/runs/${run.id}/reverse`, { method: 'POST' });
       setToast({ message: result.message, tone: 'success' });
-      invalidate();
+      invalidateRelated();
     } catch (err) {
       setToast({ message: (err as Error).message, tone: 'error' });
-      invalidate();
+      invalidateRelated();
     } finally {
       setBusyRunId(null);
     }
@@ -224,14 +370,41 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
     try {
       const result = await api<CleanupRestoreResult>(`/api/admin/question-bank/cleanup/archived/${q.id}/restore`, { method: 'POST' });
       setToast({ message: result.message, tone: 'success' });
-      invalidate();
+      invalidateRelated();
     } catch (err) {
       setToast({ message: (err as Error).message, tone: 'error' });
-      invalidate();
+      invalidateRelated();
     } finally {
       setBusyArchivedId(null);
     }
   };
+
+  const startDisabled = starting || jobActive || resuming || applying
+    || (resumable && resumingApply);
+  const startLabel = starting
+    ? 'Starting analysis…'
+    : !job
+      ? 'Analyze question bank'
+      : job.status === 'READY_TO_APPLY'
+        ? 'Refresh analysis'
+        : jobActive
+          ? job.status === 'APPLYING' ? 'Applying changes…' : 'Analysis running…'
+          : 'Start new analysis';
+
+  const jobError = jobQuery.error as Error | null;
+  const previewBanner = !preview ? '' : job?.status === 'COMPLETED'
+    ? `This plan was applied${job.completedAt ? ` ${formatDate(job.completedAt)}` : ''}. See applied runs and audit history below.`
+    : job?.status === 'APPLYING'
+      ? 'Cleanup is applying this saved plan in saved batches. Progress continues even if you leave this page.'
+      : resumable
+        ? resumingApply
+          ? 'Applying changes stopped at a saved checkpoint. Resume the job to continue without repeating completed work.'
+          : 'Analysis stopped at a saved checkpoint. Resume the analysis before applying.'
+        : job?.status !== 'READY_TO_APPLY'
+          ? 'This preview is not currently ready to apply.'
+          : preview.alreadyClean
+            ? 'No duplicate archiving or confident category corrections remain. Confirming again is a safe no-op.'
+            : `Preview generated ${formatDate(preview.generatedAt)}. Nothing has been changed yet. Confirm to archive ${preview.duplicatesToArchive} duplicate${preview.duplicatesToArchive === 1 ? '' : 's'} and update ${preview.recommendedCategoryChangesCount} categor${preview.recommendedCategoryChangesCount === 1 ? 'y' : 'ies'}.`;
 
   return (
     <div className="space-y-5">
@@ -240,67 +413,160 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
           <div className="max-w-3xl">
             <h2 className="flex items-center gap-2 text-sm font-bold"><ShieldCheck className="h-4 w-4 text-indigo-500" /> Deterministic Question Bank Cleanup</h2>
             <p className="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
-              No AI or external services are used. The preview is read-only and applies the same normalization, exact/near-duplicate similarity and taxonomy rules used by creation/import warnings.
+              No AI or external services are used. Analysis runs as a persistent background job with saved progress, so a slow request, Render restart or temporary outage can resume without repeating completed batches.
               Confirming archives duplicate questions (never deletes them), preserves the most complete copy per group, updates only confident category corrections, leaves uncertain items as Needs Review, and logs every change in audit history.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button onClick={refreshAll} className="btn-secondary px-3 py-2 text-xs"><RefreshCw className="h-3.5 w-3.5" /> Refresh analysis</button>
+            <button onClick={reloadAll} className="btn-secondary px-3 py-2 text-xs" title="Reload saved cleanup job, runs and audit history">
+              <RefreshCw className="h-3.5 w-3.5" /> Reload
+            </button>
+            {resumable && (
+              <button
+                onClick={resumeJob}
+                disabled={resuming || applying}
+                className="btn-primary px-3 py-2 text-xs"
+                title="Resume from the last saved checkpoint without repeating completed batches"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${resuming ? 'animate-spin' : ''}`} />
+                {resuming ? 'Resuming…' : resumingApply ? 'Resume apply' : 'Resume analysis'}
+              </button>
+            )}
+            <button
+              onClick={startAnalysis}
+              disabled={startDisabled}
+              className={!job ? 'btn-primary px-3 py-2 text-xs' : 'btn-secondary px-3 py-2 text-xs'}
+              title={resumable && resumingApply ? 'Resume the pending apply job before starting a new analysis' : 'Run deterministic analysis in the background'}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${starting || jobActive ? 'animate-spin' : ''}`} />
+              {startLabel}
+            </button>
             <button
               onClick={applyCleanup}
-              disabled={!preview || preview.alreadyClean || applying}
+              disabled={!job || !preview || !job.fingerprint || preview.alreadyClean || applying || job.status !== 'READY_TO_APPLY'}
               className="btn-primary px-3 py-2 text-xs"
-              title={!preview ? 'Preview is required before confirming' : preview.alreadyClean ? 'No changes to apply' : 'Archive duplicates and apply confident category corrections'}
+              title={!job || !preview ? 'Analysis is required before confirming' : preview.alreadyClean ? 'No changes to apply' : job.status !== 'READY_TO_APPLY' ? 'Wait until the analysis is Ready to apply' : 'Archive duplicates and apply confident category corrections'}
             >
-              <CheckCircle2 className="h-3.5 w-3.5" /> {applying ? 'Applying cleanup…' : 'Confirm & apply cleanup'}
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {applying ? 'Starting apply…' : job?.status === 'APPLYING' ? 'Applying cleanup…' : 'Confirm & apply cleanup'}
             </button>
           </div>
         </div>
 
-        {isLoading ? <Loading label="Analyzing the question bank…" /> : error ? (
-          <div className="mt-4"><ErrorState message={(error as Error).message} onRetry={() => previewQuery.refetch()} /></div>
-        ) : preview ? (
-          <>
-            <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-              <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Questions analyzed</p>
-                <p className="mt-1 text-2xl font-bold">{preview.totalAnalyzed}</p>
-              </div>
-              <div className="rounded-xl bg-rose-500/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-rose-500">Exact duplicates</p>
-                <p className="mt-1 text-2xl font-bold text-rose-600">{preview.exactDuplicatesToArchive}</p>
-                <p className="text-[11px] text-slate-500">to archive · {preview.exactDuplicateGroupsCount} group{preview.exactDuplicateGroupsCount === 1 ? '' : 's'}</p>
-              </div>
-              <div className="rounded-xl bg-amber-500/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-600">Potential similar duplicates</p>
-                <p className="mt-1 text-2xl font-bold text-amber-600">{preview.similarDuplicatesToArchive}</p>
-                <p className="text-[11px] text-slate-500">to archive · {preview.similarDuplicateGroupsCount} group{preview.similarDuplicateGroupsCount === 1 ? '' : 's'}</p>
-              </div>
-              <div className="rounded-xl bg-indigo-500/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-500">Category corrections</p>
-                <p className="mt-1 text-2xl font-bold text-indigo-600">{preview.recommendedCategoryChangesCount}</p>
-                <p className="text-[11px] text-slate-500">{preview.incorrectCategoriesCount} incorrect categor{preview.incorrectCategoriesCount === 1 ? 'y' : 'ies'}</p>
-              </div>
-              <div className="rounded-xl bg-sky-500/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-sky-600">Needs Review</p>
-                <p className="mt-1 text-2xl font-bold text-sky-600">{preview.needsReviewCount}</p>
-                <p className="text-[11px] text-slate-500">left unchanged · not guessed</p>
-              </div>
-            </div>
-            <div className={`mt-4 flex flex-wrap items-center gap-2 rounded-xl p-3 text-xs ${preview.alreadyClean ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
-              {preview.alreadyClean ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
-              <span>
-                {preview.alreadyClean
-                  ? 'No duplicate archiving or confident category corrections remain. Confirming again is a safe no-op.'
-                  : `Preview generated ${formatDate(preview.generatedAt)}. Nothing has been changed yet. Confirm to archive ${preview.duplicatesToArchive} duplicate${preview.duplicatesToArchive === 1 ? '' : 's'} and update ${preview.recommendedCategoryChangesCount} categor${preview.recommendedCategoryChangesCount === 1 ? 'y' : 'ies'}.`}
+        {jobQuery.isLoading ? <Loading label="Restoring saved cleanup job…" /> : !job && jobError ? (
+          <div className="mt-4"><ErrorState message={jobError.message} onRetry={() => jobQuery.refetch()} /></div>
+        ) : !job ? (
+          <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.02] dark:text-slate-300">
+            No cleanup analysis has been saved yet. Click <span className="font-semibold">Analyze question bank</span> to start a background job; you can leave or reload the page while it runs.
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`badge ${STATUS_STYLES[job.status] ?? STATUS_STYLES.QUEUED}`}>{STATUS_LABELS[job.status] ?? job.status}</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Job #{job.id} · {PHASE_LABELS[job.phase] ?? job.phase} · updated {formatDate(job.updatedAt)}
               </span>
-              <span className="ml-auto font-mono text-[10px] text-slate-400">plan {preview.fingerprint.slice(0, 12)}</span>
+              {job.errorCount > 0 && <span className="text-xs text-rose-500">errors {job.errorCount}</span>}
+              <span className="ml-auto text-xs font-semibold text-indigo-600 dark:text-indigo-300">{job.progressPercent}%</span>
             </div>
-          </>
-        ) : null}
+            <ProgressBar value={job.progressPercent} />
+            <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">{describeJob(job)}</p>
+
+            {job.status === 'FAILED' || job.status === 'INTERRUPTED' ? (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">{job.status === 'FAILED' ? 'Cleanup job failed' : 'Cleanup job was interrupted'}</p>
+                  <p className="mt-0.5 break-words">{job.lastError || 'The job stopped before completing. Resume it from the last saved checkpoint.'}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {job.status === 'COMPLETED' && job.resultMessage && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{job.resultMessage}</span>
+              </div>
+            )}
+
+            {(job.status === 'APPLYING' || job.applyTotal > 0 || job.runId != null) && (
+              <div className="rounded-xl bg-slate-50 p-3 text-xs dark:bg-white/[0.03]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">Apply progress</span>
+                  <span className="text-slate-500">{job.applyProcessed} / {job.applyTotal} operations</span>
+                  {job.runId != null && <span className="text-slate-400">run #{job.runId}</span>}
+                </div>
+                {job.applyTotal > 0 && (
+                  <ProgressBar
+                    value={Math.round(100 * job.applyProcessed / Math.max(1, job.applyTotal))}
+                    className="mt-2"
+                  />
+                )}
+                <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  Archived {job.archivedAppliedCount} duplicate{job.archivedAppliedCount === 1 ? '' : 's'} · {job.categoryChangesAppliedCount} category change{job.categoryChangesAppliedCount === 1 ? '' : 's'} applied
+                </p>
+              </div>
+            )}
+
+            {!resumingApply && (job.status === 'ANALYZING' || job.status === 'ANALYSIS_COMPLETED'
+              || job.status === 'INTERRUPTED' || job.status === 'FAILED') ? (
+              <div className="grid gap-2 text-[11px] text-slate-500 sm:grid-cols-3 dark:text-slate-400">
+                <div className="rounded-lg bg-slate-50 p-2 dark:bg-white/[0.03]">Questions processed: {job.processedQuestions} / {job.totalQuestions}</div>
+                <div className="rounded-lg bg-slate-50 p-2 dark:bg-white/[0.03]">Duplicate groups found: {job.duplicateGroupsCount}</div>
+                <div className="rounded-lg bg-slate-50 p-2 dark:bg-white/[0.03]">Category corrections: {job.categoryCorrectionsCount}</div>
+              </div>
+            ) : null}
+
+            {jobError && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                Unable to refresh job status ({jobError.message}). Showing the last saved checkpoints.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
-      {preview && !error && (
+      {job && preview && (
+        <div className="card p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-bold">Saved cleanup preview</h2>
+            <span className="text-[11px] text-slate-400">Generated {formatDate(preview.generatedAt)}</span>
+            <span className="ml-auto font-mono text-[10px] text-slate-400">plan {preview.fingerprint.slice(0, 12)}</span>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="rounded-xl bg-slate-50 p-3 dark:bg-white/[0.03]">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Questions analyzed</p>
+              <p className="mt-1 text-2xl font-bold">{preview.totalAnalyzed}</p>
+            </div>
+            <div className="rounded-xl bg-rose-500/10 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-rose-500">Exact duplicates</p>
+              <p className="mt-1 text-2xl font-bold text-rose-600">{preview.exactDuplicatesToArchive}</p>
+              <p className="text-[11px] text-slate-500">to archive · {preview.exactDuplicateGroupsCount} group{preview.exactDuplicateGroupsCount === 1 ? '' : 's'}</p>
+            </div>
+            <div className="rounded-xl bg-amber-500/10 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-600">Potential similar duplicates</p>
+              <p className="mt-1 text-2xl font-bold text-amber-600">{preview.similarDuplicatesToArchive}</p>
+              <p className="text-[11px] text-slate-500">to archive · {preview.similarDuplicateGroupsCount} group{preview.similarDuplicateGroupsCount === 1 ? '' : 's'}</p>
+            </div>
+            <div className="rounded-xl bg-indigo-500/10 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-indigo-500">Category corrections</p>
+              <p className="mt-1 text-2xl font-bold text-indigo-600">{preview.recommendedCategoryChangesCount}</p>
+              <p className="text-[11px] text-slate-500">{preview.incorrectCategoriesCount} incorrect categor{preview.incorrectCategoriesCount === 1 ? 'y' : 'ies'}</p>
+            </div>
+            <div className="rounded-xl bg-sky-500/10 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-sky-600">Needs Review</p>
+              <p className="mt-1 text-2xl font-bold text-sky-600">{preview.needsReviewCount}</p>
+              <p className="text-[11px] text-slate-500">left unchanged · not guessed</p>
+            </div>
+          </div>
+          <div className={`mt-4 flex flex-wrap items-center gap-2 rounded-xl p-3 text-xs ${preview.alreadyClean || job.status === 'COMPLETED' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
+            {preview.alreadyClean || job.status === 'COMPLETED' ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
+            <span>{previewBanner}</span>
+          </div>
+        </div>
+      )}
+
+      {job && preview && (
         <>
           <DuplicateGroups title="Exact duplicate groups" groups={preview.exactDuplicateGroups} tone="exact" />
           <DuplicateGroups title="Potential similar duplicate groups" groups={preview.similarDuplicateGroups} tone="similar" />
@@ -330,7 +596,7 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
               <div key={run.id} className="rounded-xl border border-slate-200 p-3.5 text-xs dark:border-white/10">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold">Run #{run.id}</span>
-                  <span className={`badge ${run.status === 'REVERSED' ? 'bg-slate-500/10 text-slate-500' : 'bg-emerald-500/10 text-emerald-600'}`}>{run.status}</span>
+                  <span className={`badge ${run.status === 'REVERSED' ? 'bg-slate-500/10 text-slate-500' : run.status === 'FAILED' ? 'bg-rose-500/10 text-rose-600' : run.status === 'APPLYING' ? 'bg-amber-500/10 text-amber-700' : 'bg-emerald-500/10 text-emerald-600'}`}>{run.status}</span>
                   <span className="text-slate-500">{formatDate(run.createdAt)}</span>
                   <span className="text-slate-500">archived {run.archivedCount} · category changes {run.categoryChangeCount} · needs review {run.needsReviewCount}</span>
                   {run.status === 'APPLIED' && (
