@@ -383,7 +383,7 @@ describe('CleanupTab', () => {
   it('restores a saved ready analysis and shows preview totals, duplicate groups, categories, needs review and auditability', async () => {
     renderCleanup();
 
-    expect(await screen.findByText('Deterministic Question Bank Cleanup')).toBeInTheDocument();
+    expect(await screen.findByText('Question Bank Cleanup')).toBeInTheDocument();
     expect(await screen.findByText('Ready to apply')).toBeInTheDocument();
     expect(screen.getByText('12')).toBeInTheDocument();
     expect(screen.getByText(/Potential similar duplicates/)).toBeInTheDocument();
@@ -398,6 +398,7 @@ describe('CleanupTab', () => {
     expect(screen.getAllByText(/confidence 0\.88/).length).toBeGreaterThan(0);
 
     expect(screen.getByText(/Ambiguous taxonomy evidence; left unchanged for manual review/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'About Needs Review' }));
     expect(screen.getByText(/Cleanup never guesses a category/)).toBeInTheDocument();
 
     expect(screen.getByText('QUESTION_CLEANUP_APPLIED')).toBeInTheDocument();

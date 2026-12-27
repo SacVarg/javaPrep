@@ -204,9 +204,12 @@ public class AdminQuestionService {
         String quick = trimToNull(request.quick());
         String detailed = trimToNull(request.detailed());
         String realWorld = trimToNull(request.realWorld());
-        if (quick == null || detailed == null || realWorld == null) {
+        boolean consolidated = existing != null && existing.getAnswersConsolidatedAt() != null;
+        if (quick == null || (!consolidated && (detailed == null || realWorld == null))) {
             throw ApiException.badRequest("INCOMPLETE_ANSWERS",
-                    "Quick, detailed and real-world answers are all required");
+                    consolidated
+                            ? "The interview-ready answer is required"
+                            : "Quick, detailed and real-world answers are all required");
         }
         Difficulty difficulty = parseEnum(Difficulty.class, request.difficulty(), Difficulty.MEDIUM, "difficulty");
         ExperienceLevel experience = parseEnum(ExperienceLevel.class, request.experienceLevel(), ExperienceLevel.MID, "experienceLevel");
@@ -328,7 +331,8 @@ public class AdminQuestionService {
                 q.getPracticalExample(), q.getCodeExample(), q.getCommonMistakes(),
                 q.getInterviewerExpectations(), followUps, references, q.getPublicationStatus(),
                 q.isFrequentlyAsked(), q.getSourceResourceId(), q.getIngestionJobId(), q.getCreatedAt(), q.getUpdatedAt(),
-                q.getSimilarityWarning(), q.getArchivedAt(), q.getArchivedByRunId(), q.getArchiveReason());
+                q.getSimilarityWarning(), q.getArchivedAt(), q.getArchivedByRunId(), q.getArchiveReason(),
+                q.getAnswersConsolidatedAt());
     }
 
     private void upsertAnswer(Long questionId, AnswerFormat format, String content) {
@@ -336,7 +340,7 @@ public class AdminQuestionService {
                 .orElseGet(QuestionAnswer::new);
         answer.setQuestionId(questionId);
         answer.setAnswerFormat(format);
-        answer.setContent(content);
+        answer.setContent(content == null ? "" : content);
         answerRepository.save(answer);
     }
 

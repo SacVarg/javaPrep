@@ -165,28 +165,30 @@ export default function QuestionDetailPage() {
               <h2 className="flex items-center gap-2 text-sm font-bold"><Sparkles className="h-4 w-4 text-indigo-500" /> Interview-ready answers</h2>
             </div>
             <div className="space-y-4">
-              <section>
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Short answer</h3>
-                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
-                  <RichText text={q.answers.quick} />
-                </div>
-              </section>
-              <section>
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Detailed technical explanation</h3>
-                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
-                  <RichText text={q.answers.detailed} />
-                </div>
-              </section>
-              <section>
-                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Real-world answer</h3>
-                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
-                  <RichText text={q.answers.realWorld} />
-                </div>
-              </section>
-            </div>
-            <div className="mt-4 flex items-start gap-2 text-[11px] text-slate-400">
-              <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Read the short answer first, then the depth and real-world trade-offs. Mark the question completed or for revision once you can explain it in your own words.
+              {q.answers.quick?.trim() && (
+                <section>
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Interview-ready answer</h3>
+                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                    <RichText text={q.answers.quick} />
+                  </div>
+                </section>
+              )}
+              {q.answers.detailed?.trim() && (
+                <section>
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Detailed technical explanation</h3>
+                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                    <RichText text={q.answers.detailed} />
+                  </div>
+                </section>
+              )}
+              {q.answers.realWorld?.trim() && (
+                <section>
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Real-world answer</h3>
+                  <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4 dark:border-white/[0.05] dark:bg-white/[0.02]">
+                    <RichText text={q.answers.realWorld} />
+                  </div>
+                </section>
+              )}
             </div>
           </div>
 
@@ -308,8 +310,7 @@ export default function QuestionDetailPage() {
           </div>
 
           <div className="card p-5">
-            <h2 className="mb-1 text-sm font-bold">Practice & self-assess</h2>
-            <p className="mb-3 text-[11px] leading-5 text-slate-500 dark:text-slate-400">Answer out loud or in writing, then rate yourself honestly. This drives your revision schedule.</p>
+            <h2 className="mb-3 text-sm font-bold">Practice & self-assess</h2>
             <div className="mb-3">
               <label className="label">Self-rating</label>
               <div className="flex gap-1">

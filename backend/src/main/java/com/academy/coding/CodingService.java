@@ -128,18 +128,25 @@ public class CodingService {
             throw ApiException.badRequest("INVALID_REQUEST", "Run request payload is required");
         }
         String code = request.code() == null ? "" : request.code();
-        executionService.validateSubmission(CodeExecutionService.DEFAULT_LANGUAGE, code, "");
+        String customStdin = request.stdin();
+        String customExpected = request.expectedOutput();
+        if (customExpected != null && customExpected.isEmpty()) customExpected = null;
+        boolean customRun = customStdin != null || customExpected != null;
+        executionService.validateSubmission(CodeExecutionService.DEFAULT_LANGUAGE, code,
+                customRun ? (customStdin == null ? "" : customStdin) : "");
         CodingHarness.Spec harness = CodingHarness.forSlug(problem.getSlug());
         if (harness == null) {
             throw ApiException.badRequest("CODE_EXECUTION_UNSUPPORTED",
                     "This coding problem does not have an execution harness configured yet.");
         }
+        String source = code + "\n" + harness.harnessSource();
+        if (customRun) {
+            return runCustomInput(problem, source, harness, customStdin == null ? "" : customStdin, customExpected);
+        }
         List<CodingTestCase> testCases = testCaseRepository.findByProblemIdOrderBySortOrderAsc(problem.getId());
         if (testCases.isEmpty()) {
             throw ApiException.badRequest("NO_TEST_CASES", "This coding problem has no sample test cases to run.");
         }
-
-        String source = code + "\n" + harness.harnessSource();
         List<CodingTestCaseRun> results = new ArrayList<>();
         long totalDurationMs = 0;
         String compileError = "";
@@ -198,6 +205,47 @@ public class CodingService {
                 : passedCount + " of " + testCases.size() + " sample test cases passed.";
         return new CodingRunResult(status, CodeExecutionService.DEFAULT_LANGUAGE, true, compileError,
                 totalDurationMs, passedCount, testCases.size(), allPassed, timedOut, results, message);
+    }
+
+    private CodingRunResult runCustomInput(CodingProblem problem, String source, CodingHarness.Spec harness,
+                                           String stdin, String expectedOutput) {
+        SandboxRunnerClient.RunnerResult runner = executionService.executeJava(
+                source, stdin, harness.fileName(), harness.mainClass());
+        if (!runner.executed()) {
+            String message = "UNAVAILABLE".equals(runner.status())
+                    ? CodeExecutionService.unavailableMessage(runner.message())
+                    : runner.message();
+            return new CodingRunResult(runner.status(), CodeExecutionService.DEFAULT_LANGUAGE, false,
+                    runner.compilerOutput(), 0, 0, 1, false, false, List.of(), message);
+        }
+        boolean compileFailure = "FAILED".equals(runner.status()) || isCompileFailure(runner);
+        boolean timedOut = runner.timedOut();
+        boolean runtimeError = !compileFailure && !timedOut
+                && (runner.exitCode() == null || runner.exitCode() != 0);
+        boolean compared = expectedOutput != null && !expectedOutput.isEmpty();
+        boolean outputMatches = compared && !compileFailure && !timedOut && !runtimeError
+                && outputsMatch(problem.getSlug(), runner.stdout(), expectedOutput);
+        boolean passed = !compileFailure && !timedOut && !runtimeError && (!compared || outputMatches);
+        String caseMessage = compileFailure ? "Compilation failed."
+                : timedOut ? "Execution timed out in the isolated sandbox."
+                : runtimeError ? "Execution exited with code " + runner.exitCode() + "."
+                : compared && !outputMatches ? "Output does not match the expected output."
+                : "Executed in the isolated sandbox.";
+        CodingTestCaseRun testCaseRun = new CodingTestCaseRun(1, stdin,
+                compared ? expectedOutput : "", runner.stdout(), runner.stderr(), runner.compilerOutput(),
+                runner.exitCode(), runner.durationMs(), timedOut, passed, false, caseMessage);
+        String status = timedOut ? "TIMEOUT"
+                : compileFailure || runtimeError || (compared && !outputMatches) ? "FAILED" : "COMPLETED";
+        String message = compileFailure
+                ? "Compilation failed. Fix the compiler errors and run again."
+                : timedOut ? "Execution exceeded the time limit in the isolated sandbox."
+                : runtimeError ? "Program exited with code " + runner.exitCode() + ". Check standard error for details."
+                : compared && !outputMatches ? "Your output does not match the expected output."
+                : compared ? "Your output matches the expected output."
+                : "Program executed successfully.";
+        return new CodingRunResult(status, CodeExecutionService.DEFAULT_LANGUAGE, true,
+                runner.compilerOutput(), runner.durationMs(), passed ? 1 : 0, 1, passed, timedOut,
+                List.of(testCaseRun), message);
     }
 
     private static boolean isCompileFailure(SandboxRunnerClient.RunnerResult runner) {

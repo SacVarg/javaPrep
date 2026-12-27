@@ -161,6 +161,103 @@ class CodingServiceExecutionTest {
     }
 
     @Test
+    void runsCustomStdinAndComparesExpectedOutputWithoutTouchingSampleCases() {
+        problem("two-sum");
+        when(runnerClient.run(eq("JAVA"), contains("class Solution"), eq("5 9\n"), eq("Solution.java"), eq("Main")))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "0 1\n", "", "",
+                        0, 64, false, "Executed in the isolated sandbox."));
+
+        CodingRunResult result = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "5 9\n", "1 0"));
+        assertTrue(result.executed());
+        assertEquals("COMPLETED", result.status());
+        assertEquals(1, result.totalCount());
+        assertEquals(1, result.passedCount());
+        assertTrue(result.allPassed());
+        assertEquals(64, result.durationMs());
+        CodingDtos.CodingTestCaseRun run = result.cases().get(0);
+        assertEquals("5 9\n", run.input());
+        assertEquals("0 1\n", run.actualOutput());
+        assertEquals("1 0", run.expectedOutput());
+        assertTrue(run.passed());
+        assertEquals("Your output matches the expected output.", result.message());
+        verifyNoInteractions(testCaseRepository);
+    }
+
+    @Test
+    void runsCustomStdinWithoutComparisonWhenExpectedOutputIsMissingOrBlank() {
+        problem("two-sum");
+        when(runnerClient.run(anyString(), anyString(), eq("2 3\n"), eq("Solution.java"), eq("Main")))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "anything\n", "", "",
+                        0, 20, false, "Executed in the isolated sandbox."));
+
+        CodingRunResult result = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "2 3\n", ""));
+        assertEquals("COMPLETED", result.status());
+        assertTrue(result.allPassed());
+        assertEquals("", result.cases().get(0).expectedOutput());
+        assertEquals("Program executed successfully.", result.message());
+        verifyNoInteractions(testCaseRepository);
+    }
+
+    @Test
+    void reportsCustomRunOutputMismatchCompileErrorRuntimeErrorTimeoutAndUnavailable() {
+        problem("two-sum");
+
+        when(runnerClient.run(anyString(), anyString(), eq("1 2\n"), anyString(), anyString()))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "not expected\n", "", "",
+                        0, 31, false, "Executed in the isolated sandbox."));
+        CodingRunResult mismatch = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "1 2\n", "9 9"));
+        assertEquals("FAILED", mismatch.status());
+        assertEquals(0, mismatch.passedCount());
+        assertEquals("not expected\n", mismatch.cases().get(0).actualOutput());
+        assertEquals("9 9", mismatch.cases().get(0).expectedOutput());
+        assertEquals("Your output does not match the expected output.", mismatch.message());
+
+        when(runnerClient.run(anyString(), anyString(), eq("bad\n"), anyString(), anyString()))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "FAILED", "", "",
+                        "Solution.java:1: error: ';' expected", 1, 15, false, "Compilation failed."));
+        CodingRunResult compile = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {", "bad\n", "0 1"));
+        assertEquals("FAILED", compile.status());
+        assertEquals(1, compile.totalCount());
+        assertTrue(compile.compilerOutput().contains("';' expected"));
+        assertTrue(compile.cases().get(0).compilerOutput().contains("';' expected"));
+        assertEquals("Compilation failed. Fix the compiler errors and run again.", compile.message());
+
+        when(runnerClient.run(anyString(), anyString(), eq("boom\n"), anyString(), anyString()))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "COMPLETED", "", "Exception in thread main",
+                        "", 1, 22, false, "Executed in the isolated sandbox."));
+        CodingRunResult runtime = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "boom\n", "0 1"));
+        assertEquals("FAILED", runtime.status());
+        assertTrue(runtime.cases().get(0).stderr().contains("Exception in thread main"));
+        assertTrue(runtime.message().contains("exited with code 1"));
+
+        when(runnerClient.run(anyString(), anyString(), eq("loop\n"), anyString(), anyString()))
+                .thenReturn(new SandboxRunnerClient.RunnerResult(true, "TIMEOUT", "", "", "",
+                        null, 5000, true, "Execution exceeded the 5s limit and was terminated."));
+        CodingRunResult timeout = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "loop\n", "0 1"));
+        assertEquals("TIMEOUT", timeout.status());
+        assertTrue(timeout.timedOut());
+        assertTrue(timeout.cases().get(0).timedOut());
+        assertFalse(timeout.cases().get(0).passed());
+
+        when(runnerClient.run(anyString(), anyString(), eq("off\n"), anyString(), anyString()))
+                .thenReturn(SandboxRunnerClient.RunnerResult.unavailable(
+                        "The isolated sandbox runner is not enabled on this deployment (PLAYGROUND_RUNNER_ENABLED=false). No code was executed."));
+        CodingRunResult unavailable = service.runProblem("two-sum",
+                new CodingRunRequest("public class Solution {}", "off\n", "0 1"));
+        assertEquals("UNAVAILABLE", unavailable.status());
+        assertFalse(unavailable.executed());
+        assertTrue(unavailable.cases().isEmpty());
+        assertEquals(1, unavailable.totalCount());
+        assertTrue(unavailable.message().contains("PLAYGROUND_RUNNER_ENABLED=false"));
+    }
+
+    @Test
     void validatesPayloadAndProblemExistence() {
         when(problemRepository.findBySlug("does-not-exist")).thenReturn(java.util.Optional.empty());
         assertThrows(ApiException.class, () -> service.runProblem("does-not-exist", new CodingRunRequest("code")));

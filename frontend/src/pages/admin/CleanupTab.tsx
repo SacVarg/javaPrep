@@ -10,7 +10,7 @@ import type {
   CleanupNeedsReviewItem, CleanupPreview, CleanupQuestionRef, CleanupRestoreResult,
   CleanupReverseResult, CleanupRunView,
 } from '../../types/api';
-import { EmptyState, ErrorState, Loading, ProgressBar, Tag } from '../../components/ui';
+import { EmptyState, ErrorState, InfoHint, Loading, ProgressBar, Tag } from '../../components/ui';
 
 type ToastState = { message: string; tone: 'success' | 'error' } | null;
 
@@ -410,13 +410,12 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
     <div className="space-y-5">
       <div className="card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="max-w-3xl">
-            <h2 className="flex items-center gap-2 text-sm font-bold"><ShieldCheck className="h-4 w-4 text-indigo-500" /> Deterministic Question Bank Cleanup</h2>
-            <p className="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">
-              No AI or external services are used. Analysis runs as a persistent background job with saved progress, so a slow request, Render restart or temporary outage can resume without repeating completed batches.
-              Confirming archives duplicate questions (never deletes them), preserves the most complete copy per group, updates only confident category corrections, leaves uncertain items as Needs Review, and logs every change in audit history.
-            </p>
-          </div>
+          <h2 className="flex items-center gap-2 text-sm font-bold">
+            <ShieldCheck className="h-4 w-4 text-indigo-500" /> Question Bank Cleanup
+            <InfoHint label="About question-bank cleanup">
+              Deterministic and AI-free. Analysis saves progress in the background and resumes from its last checkpoint. Confirming archives duplicate questions without deleting them, applies only confident category corrections, leaves uncertain items as Needs Review, and records audit history.
+            </InfoHint>
+          </h2>
           <div className="flex flex-wrap gap-2">
             <button onClick={reloadAll} className="btn-secondary px-3 py-2 text-xs" title="Reload saved cleanup job, runs and audit history">
               <RefreshCw className="h-3.5 w-3.5" /> Reload
@@ -577,8 +576,12 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
           </div>
 
           <div className="card p-5">
-            <h2 className="mb-1 text-sm font-bold">Needs Review ({preview.needsReviewItems.length})</h2>
-            <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">These questions have weak or ambiguous taxonomy evidence. Cleanup never guesses a category for them; review them manually in Question Review.</p>
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold">
+              Needs Review ({preview.needsReviewItems.length})
+              <InfoHint label="About Needs Review">
+                Weak or ambiguous taxonomy evidence. Cleanup never guesses a category here; review these manually in Question Review.
+              </InfoHint>
+            </h2>
             <NeedsReviewRows items={preview.needsReviewItems} />
           </div>
         </>
@@ -589,7 +592,7 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
         {runsQuery.isLoading ? <Loading label="Loading cleanup runs…" /> : runsQuery.error ? (
           <ErrorState message={(runsQuery.error as Error).message} onRetry={() => runsQuery.refetch()} />
         ) : (runsQuery.data ?? []).length === 0 ? (
-          <EmptyState icon={<ShieldCheck className="h-5 w-5" />} title="No cleanup has been applied yet" description="A preview is always required first. Confirmed cleanup runs appear here with everything they changed." />
+          <EmptyState icon={<ShieldCheck className="h-5 w-5" />} title="No cleanup has been applied yet" description="Confirm a preview to see applied runs here." />
         ) : (
           <div className="space-y-3">
             {(runsQuery.data ?? []).map((run) => (
@@ -623,8 +626,12 @@ export default function CleanupTab({ setToast }: { setToast: (t: ToastState) => 
       </div>
 
       <div className="card p-5">
-        <h2 className="mb-3 text-sm font-bold">Archived questions ({archivedQuery.data?.length ?? 0})</h2>
-        <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">Archived duplicates are excluded from all learner lists and can be restored at any time with their answers, code, references and metadata intact.</p>
+        <h2 className="mb-3 flex items-center gap-2 text-sm font-bold">
+          Archived questions ({archivedQuery.data?.length ?? 0})
+          <InfoHint label="About archived questions">
+            Archived duplicates are hidden from learner lists and can be restored with their answers, code, references and metadata intact.
+          </InfoHint>
+        </h2>
         {archivedQuery.isLoading ? <Loading label="Loading archived questions…" /> : archivedQuery.error ? (
           <ErrorState message={(archivedQuery.error as Error).message} onRetry={() => archivedQuery.refetch()} />
         ) : (archivedQuery.data ?? []).length === 0 ? (

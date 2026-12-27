@@ -11,8 +11,9 @@ import type {
   SubjectDetail, SubjectSummary,
 } from '../types/api';
 import CleanupTab from './admin/CleanupTab';
+import AnswerConsolidationTab from './admin/AnswerConsolidationTab';
 import { useAuth } from '../context/AuthContext';
-import { EmptyState, ErrorState, Loading, PageHeader, Tabs, Tag, Toast } from '../components/ui';
+import { EmptyState, ErrorState, InfoHint, Loading, PageHeader, Tabs, Tag, Toast } from '../components/ui';
 
 const DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD', 'EXPERT'];
 const LEVELS = ['JUNIOR', 'MID', 'SENIOR', 'LEAD', 'ARCHITECT'];
@@ -62,7 +63,11 @@ export default function AdminPage() {
       <PageHeader
         eyebrow="Admin"
         title="Admin Console"
-        subtitle="Manage username accounts, review URL ingestion, edit and publish extracted questions, run deterministic question-bank cleanup, and configure the optional AI provider. Every endpoint here is role-protected on the server."
+        actions={
+          <InfoHint label="About Admin Console">
+            Manage accounts, URL ingestion, question review, answer consolidation, bank cleanup and AI settings. All admin endpoints are role-protected on the server.
+          </InfoHint>
+        }
       />
       {toast && <div className="mb-4"><Toast message={toast.message} tone={toast.tone} /></div>}
       <div className="mb-5">
@@ -71,6 +76,7 @@ export default function AdminPage() {
             { key: 'users', label: 'Users' },
             { key: 'ingestion', label: 'URL Ingestion' },
             { key: 'review', label: 'Question Review' },
+            { key: 'answers', label: 'Answer Consolidation' },
             { key: 'cleanup', label: 'Bank Cleanup' },
             { key: 'ai', label: 'AI Provider' },
           ]}
@@ -90,6 +96,7 @@ export default function AdminPage() {
           setEditQuestionId={setEditQuestionId}
         />
       )}
+      {tab === 'answers' && <AnswerConsolidationTab setToast={setToast} />}
       {tab === 'cleanup' && <CleanupTab setToast={setToast} />}
       {tab === 'ai' && <AiTab setToast={setToast} />}
     </div>
@@ -172,10 +179,12 @@ function UsersTab({ setToast }: { setToast: (t: ToastState) => void }) {
   return (
     <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
       <form onSubmit={createUser} className="card h-fit space-y-4 p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-bold"><UserPlus className="h-4 w-4 text-indigo-500" /> Create user account</h2>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">New accounts always receive the USER role. Users sign in with their username; email is optional.</p>
-        </div>
+        <h2 className="flex items-center gap-2 text-sm font-bold">
+          <UserPlus className="h-4 w-4 text-indigo-500" /> Create user account
+          <InfoHint label="About user accounts">
+            New accounts receive the USER role. Users sign in with their username; email is optional.
+          </InfoHint>
+        </h2>
         <div>
           <label className="label" htmlFor="u-username">Username</label>
           <input id="u-username" required minLength={3} maxLength={50} className="input" placeholder="e.g. priya.dev" value={form.username} onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))} />
@@ -358,14 +367,12 @@ function IngestionTab({ setToast, onEditQuestion }: { setToast: (t: ToastState) 
   return (
     <div className="space-y-5">
       <form onSubmit={ingest} className="card space-y-4 p-5">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-bold"><Globe className="h-4 w-4 text-indigo-500" /> Extract existing Q&amp;A from a public URL</h2>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            Fetches an allowed public HTML/text page and extracts existing interview question-and-answer pairs from common layouts (FAQ structured data, accordions, question headings, tables, definition lists and Q/A text), plus the resource title, metadata and summary.
-            Extracted Q&amp;A is classified into a subject/topic, deduplicated against the question bank, and saved as draft questions with the original source URL preserved. No AI provider is required; review, edit and publish the drafts to show them in the matching learning sections.
-            It respects robots.txt, blocks private/internal addresses and non-HTTP schemes, revalidates every redirect, and applies size/time limits. If no Q&amp;A can be extracted, the job fails with a clear error instead of reporting success.
-          </p>
-        </div>
+        <h2 className="flex items-center gap-2 text-sm font-bold">
+          <Globe className="h-4 w-4 text-indigo-500" /> Extract existing Q&amp;A from a public URL
+          <InfoHint label="About URL ingestion">
+            Fetches an allowed public page, extracts Q&amp;A pairs, classifies them and saves drafts with the source URL. No AI provider is required; review and publish drafts before learners see them. Private/internal addresses and unsafe redirects are blocked.
+          </InfoHint>
+        </h2>
         <div>
           <label className="label" htmlFor="i-url">URL</label>
           <input id="i-url" type="url" required className="input" placeholder="https://example.com/article" value={url} onChange={(e) => setUrl(e.target.value)} />
@@ -1050,9 +1057,9 @@ function QuestionEditor({ questionId, setToast, onClose, onSaved }: {
           <label className="mt-6 flex items-center gap-2 font-medium"><input type="checkbox" checked={form.frequentlyAsked} onChange={(e) => update('frequentlyAsked', e.target.checked)} className="h-4 w-4 accent-indigo-600" /> Frequently asked interview question</label>
         </div>
         <div className="grid gap-3 lg:grid-cols-3">
-          <div><label className="label">Quick answer (required)</label><textarea rows={5} className="input" value={form.answers.quick} onChange={(e) => updateAnswer('quick', e.target.value)} /></div>
-          <div><label className="label">Detailed technical explanation (required)</label><textarea rows={8} className="input" value={form.answers.detailed} onChange={(e) => updateAnswer('detailed', e.target.value)} /></div>
-          <div><label className="label">Real-world answer/example (required)</label><textarea rows={5} className="input" value={form.answers.realWorld} onChange={(e) => updateAnswer('realWorld', e.target.value)} /></div>
+          <div><label className="label">Interview-ready answer (required)</label><textarea rows={5} className="input" value={form.answers.quick} onChange={(e) => updateAnswer('quick', e.target.value)} /></div>
+          <div><label className="label">Detailed technical explanation {q?.answersConsolidatedAt ? '(optional)' : '(required)'}</label><textarea rows={8} className="input" value={form.answers.detailed} onChange={(e) => updateAnswer('detailed', e.target.value)} /></div>
+          <div><label className="label">Real-world answer/example {q?.answersConsolidatedAt ? '(optional)' : '(required)'}</label><textarea rows={5} className="input" value={form.answers.realWorld} onChange={(e) => updateAnswer('realWorld', e.target.value)} /></div>
         </div>
         <div className="grid gap-3 lg:grid-cols-2">
           <div><label className="label">Practical example</label><textarea rows={3} className="input" value={form.practicalExample ?? ''} onChange={(e) => update('practicalExample', e.target.value)} /></div>
@@ -1151,14 +1158,12 @@ function AiTab({ setToast }: { setToast: (t: ToastState) => void }) {
   return (
     <form onSubmit={saveAi} className="card max-w-2xl space-y-4 p-5">
       <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-bold"><Bot className="h-4 w-4 text-indigo-500" /> Optional AI provider</h2>
-          <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            Uses an OpenAI-compatible chat completions endpoint. The API key is read only from the server environment variable
-            <code className="mx-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-white/10">{aiConfig.apiKeyEnvVar}</code>
-            and is never stored in the database or returned by the API. URL ingestion still extracts and saves content when AI is unavailable.
-          </p>
-        </div>
+        <h2 className="flex items-center gap-2 text-sm font-bold">
+          <Bot className="h-4 w-4 text-indigo-500" /> Optional AI provider
+          <InfoHint label="About the AI provider">
+            OpenAI-compatible chat completions endpoint. The API key is read only from server env var {aiConfig.apiKeyEnvVar}; it is never stored in the database or returned by the API. The app works without AI.
+          </InfoHint>
+        </h2>
         <span className={`badge shrink-0 ${aiConfig.available ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>
           {aiConfig.available ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />} {aiConfig.available ? 'Available' : 'Unavailable'}
         </span>

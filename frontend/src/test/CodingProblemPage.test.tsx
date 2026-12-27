@@ -289,6 +289,57 @@ describe('CodingProblemPage execution', () => {
     expect(screen.getAllByText('Failed')).toHaveLength(2);
   });
 
+  it('runs custom stdin with optional expected-output comparison through the same coding endpoint', async () => {
+    runResponse = {
+      status: 'COMPLETED',
+      language: 'JAVA',
+      executed: true,
+      compilerOutput: '',
+      durationMs: 74,
+      passedCount: 1,
+      totalCount: 1,
+      allPassed: true,
+      timedOut: false,
+      message: 'Your output matches the expected output.',
+      cases: [
+        {
+          index: 1,
+          input: '2 7 11 15\n9',
+          expectedOutput: '0 1',
+          actualOutput: '0 1\n',
+          stderr: '',
+          compilerOutput: '',
+          exitCode: 0,
+          durationMs: 32,
+          timedOut: false,
+          passed: true,
+          skipped: false,
+          message: 'Executed in the isolated sandbox.',
+        },
+      ],
+    };
+    const captured = installFetchMock();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByRole('heading', { name: 'Two Sum' });
+    fireEvent.change(screen.getByLabelText('Standard input (stdin)'), { target: { value: '2 7 11 15\n9' } });
+    fireEvent.change(screen.getByLabelText('Expected output (optional)'), { target: { value: '0 1' } });
+    await user.click(screen.getByRole('button', { name: /Run with stdin/i }));
+
+    expect(await screen.findByText('Your output matches the expected output.')).toBeInTheDocument();
+    expect(screen.getByText('Custom run result')).toBeInTheDocument();
+    expect(screen.getByText('Passed')).toBeInTheDocument();
+    expect(screen.getByText('74 ms · exit 0')).toBeInTheDocument();
+    expect(screen.getByText('Standard output (stdout)')).toBeInTheDocument();
+    expect(screen.getAllByText('0 1').length).toBeGreaterThan(0);
+    expect(captured.runBody).toEqual({
+      code: detail.starterCode,
+      stdin: '2 7 11 15\n9',
+      expectedOutput: '0 1',
+    });
+  });
+
   it('shows a clear unavailable warning when the isolated runner is disabled', async () => {
     runResponse = {
       status: 'UNAVAILABLE',

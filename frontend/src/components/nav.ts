@@ -41,7 +41,6 @@ export const NAV_GROUPS: { label: string; items: { to: string; label: string; ic
     items: [
       { to: '/questions', label: 'Question Bank', icon: FileQuestion },
       { to: '/coding', label: 'Coding Practice', icon: Code2 },
-      { to: '/playground', label: 'Coding Playground', icon: Play },
       { to: '/sql', label: 'SQL Exercises', icon: Terminal },
       { to: '/system-design', label: 'System Design', icon: Layers },
       { to: '/scenarios', label: 'Production Scenarios', icon: Briefcase },

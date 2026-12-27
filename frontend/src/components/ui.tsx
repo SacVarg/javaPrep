@@ -1,5 +1,5 @@
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { AlertCircle, CheckCircle2, Info, Loader2, RefreshCw } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 
 export const DIFFICULTY_STYLES: Record<string, string> = {
   EASY: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/20',
@@ -85,6 +85,35 @@ export function EmptyState({ icon, title, description, action }: { icon?: ReactN
       {description && <p className="max-w-md text-sm text-slate-500 dark:text-slate-400">{description}</p>}
       {action}
     </div>
+  );
+}
+
+export function InfoHint({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="relative inline-flex align-middle">
+      <button
+        type="button"
+        aria-label={label}
+        aria-expanded={open}
+        title={label}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') setOpen(false);
+        }}
+        className="inline-flex h-6 w-6 items-center justify-center rounded-full text-slate-400 transition hover:bg-indigo-500/10 hover:text-indigo-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      >
+        <Info className="h-3.5 w-3.5" />
+      </button>
+      {open && (
+        <span
+          role="tooltip"
+          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-slate-200 bg-white p-3 text-left text-xs font-normal leading-5 text-slate-600 shadow-xl dark:border-white/10 dark:bg-slate-900 dark:text-slate-300"
+        >
+          {children}
+        </span>
+      )}
+    </span>
   );
 }
 

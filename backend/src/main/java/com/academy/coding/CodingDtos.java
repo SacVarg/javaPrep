@@ -36,7 +36,15 @@ public final class CodingDtos {
     public record CodingAttemptResult(Long attemptId, ProgressDto progress) {
     }
 
-    public record CodingRunRequest(String code) {
+    /**
+     * Empty-test-case mode runs every seeded sample test case. Providing stdin
+     * (or expectedOutput) runs a single custom-input attempt and optionally
+     * compares stdout with the expected output.
+     */
+    public record CodingRunRequest(String code, String stdin, String expectedOutput) {
+        public CodingRunRequest(String code) {
+            this(code, null, null);
+        }
     }
 
     public record CodingTestCaseRun(

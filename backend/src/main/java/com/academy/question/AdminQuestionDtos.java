@@ -27,7 +27,8 @@ public final class AdminQuestionDtos {
             List<QuestionDtos.FollowUpDto> followUps, List<QuestionDtos.ReferenceDto> references,
             String publicationStatus, boolean frequentlyAsked, Long sourceResourceId, Long ingestionJobId,
             Instant createdAt, Instant updatedAt, String similarityWarning,
-            Instant archivedAt, Long archivedByRunId, String archiveReason
+            Instant archivedAt, Long archivedByRunId, String archiveReason,
+            Instant answersConsolidatedAt
     ) {
     }
 

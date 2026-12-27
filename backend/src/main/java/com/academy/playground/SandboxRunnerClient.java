@@ -101,8 +101,13 @@ public class SandboxRunnerClient {
                     .connectTimeout(Duration.ofSeconds(Math.max(1, cfg.getConnectTimeoutSeconds())))
                     .followRedirects(HttpClient.Redirect.NEVER)
                     .build();
+            // The runner may spend up to its compile budget (10s) plus the requested
+            // execution timeout before replying. Always leave margin so the backend
+            // does not abandon a valid request while the runner still holds the sandbox.
+            int requestTimeoutSeconds = Math.max(cfg.getRequestTimeoutSeconds(),
+                    Math.max(1, Math.min(30, cfg.getRunTimeoutSeconds())) + 15);
             HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(Math.max(2, cfg.getRequestTimeoutSeconds())))
+                    .timeout(Duration.ofSeconds(Math.max(2, requestTimeoutSeconds)))
                     .header("Content-Type", "application/json")
                     .header("Authorization", "Bearer " + token)
                     .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(payload)))

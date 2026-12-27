@@ -102,7 +102,7 @@ app:
     runner-url: ${PLAYGROUND_RUNNER_URL:}
     runner-token: ${PLAYGROUND_RUNNER_TOKEN:}
     connect-timeout-seconds: ${PLAYGROUND_RUNNER_CONNECT_TIMEOUT_SECONDS:3}
-    request-timeout-seconds: ${PLAYGROUND_RUNNER_REQUEST_TIMEOUT_SECONDS:15}
+    request-timeout-seconds: ${PLAYGROUND_RUNNER_REQUEST_TIMEOUT_SECONDS:30}
     run-timeout-seconds: ${PLAYGROUND_RUN_TIMEOUT_SECONDS:5}
     max-code-chars: ${PLAYGROUND_MAX_CODE_CHARS:20000}
     max-stdin-chars: ${PLAYGROUND_MAX_STDIN_CHARS:20000}

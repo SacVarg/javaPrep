@@ -250,13 +250,13 @@ Workflow per batch:
 - Update actual counts in `README.md`, `docs/DATABASE.md`, `docs/PROJECT_PROGRESS.md`, and the seeder log assertion if any.
 - Optionally add a seed validation test that fails on missing quick/detailed/realWorld/followups or duplicate slugs.
 
-### 3.8 Server-side code execution (deliberate decision)
+### 3.8 Code execution (implemented isolation boundaries)
 
-Do not run user Java/SQL on the Spring Boot app server. If execution-based grading becomes a requirement, isolate it:
-- Separate service/VM or managed judge (Judge0, Piston, custom Firecracker/gVisor sandbox) with no DB/app secrets.
-- Queue submissions, enforce CPU/memory/time/process/file limits and network egress denial at the sandbox layer, cap output size, clean workspace per run.
-- Treat SQL execution similarly: dedicated read-only DB role with statement timeout and restricted schema.
-- Until then, keep honest self-reported attempts and show reference solutions/test cases as today.
+Never run untrusted Java or SQL inside the Spring Boot app server:
+
+- **Java (Coding Practice + embedded Java Playground):** implemented through the separate hardened runner in `sandbox/` (`CodeExecutionService` → `SandboxRunnerClient`, `PLAYGROUND_RUNNER_ENABLED/URL/TOKEN`, bearer auth, HTTPS for non-loopback hosts, compile/run timeouts, output caps and documented container/network isolation). It stays disabled in the free-tier Render blueprint until a sandbox-capable host (for example GKE Standard with gVisor + egress-deny NetworkPolicy) is deployed and verified with a real compile/run smoke test.
+- **SQL Practice:** implemented in the browser with PGlite — each run uses a fresh isolated in-memory PostgreSQL-compatible database loaded with only the exercise's sample schema/data and never uses production Neon credentials or a backend SQL execution endpoint. Learner progress stays in existing progress records.
+- Keep honest `UNAVAILABLE` messaging and self-reported attempt recording when the Java runner is not deployed; never fabricate execution results or add an in-process fallback.
 
 ---
 

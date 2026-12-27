@@ -93,8 +93,8 @@ class RealSandboxRunnerTest {
         properties.getPlayground().setRunnerEnabled(true);
         properties.getPlayground().setRunnerUrl("http://127.0.0.1:" + port);
         properties.getPlayground().setRunnerToken(TOKEN);
-        properties.getPlayground().setConnectTimeoutSeconds(2);
-        properties.getPlayground().setRequestTimeoutSeconds(10);
+        properties.getPlayground().setConnectTimeoutSeconds(5);
+        properties.getPlayground().setRequestTimeoutSeconds(30);
         properties.getPlayground().setRunTimeoutSeconds(2);
         SandboxRunnerClient runnerClient = new SandboxRunnerClient(properties, new ObjectMapper());
         executionService = new CodeExecutionService(runnerClient, properties);

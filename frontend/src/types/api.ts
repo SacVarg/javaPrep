@@ -657,6 +657,7 @@ export interface AdminQuestionDetail extends AdminQuestionSummary {
   interviewerExpectations?: string;
   followUps: { prompt: string; answer: string }[];
   references: { title: string; url: string }[];
+  answersConsolidatedAt?: string | null;
 }
 
 export interface IngestionJobView {
@@ -965,6 +966,89 @@ export interface CleanupAuditEntry {
   details?: string | null;
   ipAddress?: string | null;
   createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Admin Answer Consolidation (preview / apply / rollback)
+// ---------------------------------------------------------------------------
+
+export interface AnswerSections {
+  quick: string;
+  detailed: string;
+  realWorld: string;
+}
+
+export interface AnswerConsolidationItem {
+  questionId: number;
+  slug: string;
+  title: string;
+  subjectSlug?: string | null;
+  subjectTitle?: string | null;
+  publicationStatus: 'DRAFT' | 'PUBLISHED';
+  before: AnswerSections;
+  after: AnswerSections;
+  removedBlocks: number;
+  reasons: string[];
+  charsBefore: number;
+  charsAfter: number;
+}
+
+export interface AnswerConsolidationPreview {
+  generatedAt: string;
+  totalQuestionsScanned: number;
+  questionsChanged: number;
+  duplicateBlocksRemoved: number;
+  charsBefore: number;
+  charsAfter: number;
+  items: AnswerConsolidationItem[];
+  fingerprint: string;
+  alreadyConsolidated: boolean;
+}
+
+export interface AnswerConsolidationRunItem {
+  questionId: number;
+  slug: string;
+  title: string;
+  original: AnswerSections;
+  consolidated: AnswerSections;
+  removedBlocks: number;
+  reasons: string[];
+  rolledBackAt?: string | null;
+}
+
+export interface AnswerConsolidationRunView {
+  id: number;
+  createdBy?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  fingerprint: string;
+  status: 'APPLIED' | 'ROLLED_BACK';
+  questionsChanged: number;
+  sectionsBefore: number;
+  sectionsAfter: number;
+  charsBefore: number;
+  charsAfter: number;
+  rolledBackAt?: string | null;
+  rolledBackBy?: number | null;
+  items: AnswerConsolidationRunItem[];
+}
+
+export interface AnswerConsolidationApplyResult {
+  runId: number;
+  appliedAt: string;
+  questionsChanged: number;
+  message: string;
+  run: AnswerConsolidationRunView;
+  refreshedPreview: AnswerConsolidationPreview;
+}
+
+export interface AnswerConsolidationRollbackResult {
+  runId: number;
+  alreadyRolledBack: boolean;
+  restoredQuestions: number;
+  skipped: number;
+  message: string;
+  run: AnswerConsolidationRunView;
 }
 
 // ---------------------------------------------------------------------------

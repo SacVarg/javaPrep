@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import type { CodingAttemptResult, CodingProblemDetail, CodingRunResult } from '../types/api';
-import { DifficultyBadge, ErrorState, Loading, ProgressBar, RichText, StatusBadge, Tag, Toast } from '../components/ui';
+import { DifficultyBadge, ErrorState, InfoHint, Loading, ProgressBar, RichText, StatusBadge, Tag, Toast } from '../components/ui';
 import { useTheme } from '../context/ThemeContext';
 
 export default function CodingProblemPage() {
@@ -25,6 +25,11 @@ export default function CodingProblemPage() {
   const [runResult, setRunResult] = useState<CodingRunResult | null>(null);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [stdin, setStdin] = useState('');
+  const [expectedOutput, setExpectedOutput] = useState('');
+  const [customResult, setCustomResult] = useState<CodingRunResult | null>(null);
+  const [customRunning, setCustomRunning] = useState(false);
+  const [customError, setCustomError] = useState<string | null>(null);
   const [startedAt] = useState(Date.now());
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
 
@@ -42,6 +47,11 @@ export default function CodingProblemPage() {
       setNotes(p.note ?? '');
       setRunResult(null);
       setRunError(null);
+      setCustomResult(null);
+      setCustomError(null);
+      const firstCase = p.testCases[0];
+      setStdin(firstCase?.input ?? p.exampleInput ?? '');
+      setExpectedOutput(firstCase?.expectedOutput ?? p.exampleOutput ?? '');
     }
   }, [p?.id]);
 
@@ -98,6 +108,37 @@ export default function CodingProblemPage() {
     localStorage.setItem(draftKey, starter);
     setRunResult(null);
     setRunError(null);
+    setCustomResult(null);
+    setCustomError(null);
+  };
+
+  const useSampleInput = (sample: { input: string; expectedOutput: string }) => {
+    setStdin(sample.input);
+    setExpectedOutput(sample.expectedOutput);
+    setCustomResult(null);
+    setCustomError(null);
+  };
+
+  const runWithStdin = async () => {
+    if (!p) return;
+    setCustomRunning(true);
+    setCustomError(null);
+    try {
+      const result = await api<CodingRunResult>(`/api/coding/problems/${p.slug}/run`, {
+        method: 'POST',
+        body: {
+          code,
+          stdin,
+          expectedOutput: expectedOutput.trim().length > 0 ? expectedOutput : null,
+        },
+      });
+      setCustomResult(result);
+    } catch (err) {
+      setCustomResult(null);
+      setCustomError((err as Error).message);
+    } finally {
+      setCustomRunning(false);
+    }
   };
 
   const runCode = async () => {
@@ -244,9 +285,7 @@ export default function CodingProblemPage() {
                 <Eye className="h-3.5 w-3.5" /> {showSolution ? 'Hide solution' : 'Reveal solution'}
               </button>
             </div>
-            {!showSolution ? (
-              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">Try to solve it first — revealing the solution is more useful after an honest attempt.</p>
-            ) : p.javaSolution ? (
+            {!showSolution ? null : p.javaSolution ? (
               <pre className="scrollbar-thin mt-3 max-h-[480px] overflow-auto rounded-xl border border-slate-200 bg-slate-950 p-4 text-xs leading-6 text-slate-100 dark:border-white/10">
                 <code>{p.javaSolution}</code>
               </pre>
@@ -292,6 +331,135 @@ export default function CodingProblemPage() {
               }}
             />
           </div>
+
+          <div className="card p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-bold"><Terminal className="h-4 w-4 text-indigo-500" /> Custom input run</h2>
+              <button type="button" onClick={runWithStdin} disabled={customRunning} className="btn-primary px-3 py-1.5 text-xs disabled:opacity-60">
+                {customRunning ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {customRunning ? 'Running…' : 'Run with stdin'}
+              </button>
+            </div>
+            {p.testCases.length > 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Use sample:</span>
+                {p.testCases.map((tc, i) => (
+                  <button key={i} type="button" onClick={() => useSampleInput(tc)} className="btn-secondary px-2 py-1 text-[11px]">
+                    Sample {i + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="coding-stdin">Standard input (stdin)</label>
+                <textarea
+                  id="coding-stdin"
+                  rows={4}
+                  spellCheck={false}
+                  value={stdin}
+                  onChange={(e) => setStdin(e.target.value)}
+                  placeholder="Input passed to your program…"
+                  className="input w-full resize-y font-mono text-xs leading-6"
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="coding-expected-output">Expected output (optional)</label>
+                <textarea
+                  id="coding-expected-output"
+                  rows={4}
+                  spellCheck={false}
+                  value={expectedOutput}
+                  onChange={(e) => setExpectedOutput(e.target.value)}
+                  placeholder="Leave empty to skip comparison…"
+                  className="input w-full resize-y font-mono text-xs leading-6"
+                />
+              </div>
+            </div>
+          </div>
+
+          {customError && (
+            <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{customError}</span>
+            </div>
+          )}
+
+          {customResult && (
+            <div className="card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold">Custom run result</h2>
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className={`badge ring-1 ${
+                    !customResult.executed
+                      ? 'bg-amber-500/10 text-amber-700 ring-amber-500/20 dark:text-amber-300'
+                      : customResult.allPassed
+                      ? 'bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300'
+                      : 'bg-rose-500/10 text-rose-700 ring-rose-500/20 dark:text-rose-300'
+                  }`}>
+                    {!customResult.executed
+                      ? customResult.status === 'UNAVAILABLE' ? 'Execution unavailable' : 'Execution did not run'
+                      : customResult.allPassed ? 'Passed' : 'Failed'}
+                  </span>
+                  {customResult.executed && (
+                    <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                      <Clock className="h-3.5 w-3.5" /> {customResult.durationMs} ms
+                      {customResult.cases[0]?.exitCode !== null && customResult.cases[0]?.exitCode !== undefined
+                        ? ` · exit ${customResult.cases[0].exitCode}` : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {!customResult.executed ? (
+                <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-50 p-4 text-xs leading-6 text-amber-950 dark:bg-amber-500/10 dark:text-amber-100">
+                  <p className="font-semibold">
+                    {customResult.status === 'UNAVAILABLE'
+                      ? 'Execution is unavailable on this deployment — no code was executed.'
+                      : 'Execution did not run — no code was executed.'}
+                  </p>
+                  <p className="mt-1">{customResult.message}</p>
+                </div>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  <p className={`text-xs leading-5 ${customResult.allPassed ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'}`}>
+                    {customResult.message}
+                  </p>
+                  {customResult.compilerOutput?.trim() && (
+                    <div>
+                      <p className="label">Compiler output</p>
+                      <pre className="scrollbar-thin mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-rose-200 bg-rose-50 p-3.5 font-mono text-xs leading-6 text-rose-900 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-200">
+                        {customResult.compilerOutput}
+                      </pre>
+                    </div>
+                  )}
+                  {customResult.cases[0]?.stderr?.trim() && (
+                    <div>
+                      <p className="label">Standard error (stderr)</p>
+                      <pre className="scrollbar-thin mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-rose-200 bg-rose-50 p-3.5 font-mono text-xs leading-6 text-rose-900 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-200">
+                        {customResult.cases[0].stderr}
+                      </pre>
+                    </div>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="label">Standard output (stdout)</p>
+                      <pre className="scrollbar-thin mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs leading-6 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                        {customResult.cases[0]?.actualOutput || '(no output)'}
+                      </pre>
+                    </div>
+                    {customResult.cases[0]?.expectedOutput !== undefined && customResult.cases[0]?.expectedOutput !== '' && (
+                      <div>
+                        <p className="label">Expected output</p>
+                        <pre className="scrollbar-thin mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50 p-3.5 font-mono text-xs leading-6 dark:border-white/[0.06] dark:bg-white/[0.03]">
+                          {customResult.cases[0].expectedOutput}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {runError && (
             <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
@@ -423,11 +591,12 @@ export default function CodingProblemPage() {
           )}
 
           <div className="card p-5">
-            <h2 className="mb-2 text-sm font-bold">Record your attempt</h2>
-            <p className="mb-3 text-xs leading-5 text-slate-500 dark:text-slate-400">
-              Run Code executes in the separate isolated sandbox runner and never inside the API server. The server stores
-              your code and self-assessment; passing marks the problem as mastered and schedules a revision.
-            </p>
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold">
+              Record your attempt
+              <InfoHint label="About attempts">
+                Code runs in the separate isolated sandbox runner, never inside the API server. Passing marks the problem as mastered and schedules a revision.
+              </InfoHint>
+            </h2>
             <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-5 text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.03] dark:text-slate-400">
               <p className="font-semibold">Attempts: {p.progress.attemptsCount} · Correct: {p.progress.correctCount}</p>
               {p.progress.nextReviewAt && (

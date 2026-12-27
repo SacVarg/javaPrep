@@ -1,8 +1,9 @@
 # Isolated Coding Playground Sandbox
 
 The Spring Boot backend **never compiles or executes submitted code**. Both Coding Practice
-("Run Code" against seeded sample test cases) and Coding Playground (scratch Java with stdin)
-share one backend proxy, `CodeExecutionService`, which calls this separate runner service
+("Run Code" against seeded sample test cases, plus custom stdin/expected-output runs) and the
+embedded Coding Practice → **Java Playground** tab (scratch Java with stdin and the `/api/playground`
+API) share one backend proxy, `CodeExecutionService`, which calls this separate runner service
 configured through:
 
 ```

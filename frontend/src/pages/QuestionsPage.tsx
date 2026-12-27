@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Bookmark, BookOpen, Filter, Flame, Search, Star, X } from 'lucide-react';
 import { api } from '../services/api';
 import type { PageResponse, QuestionSummary, SubjectDetail, SubjectSummary } from '../types/api';
-import { DifficultyBadge, EmptyState, ErrorState, Loading, PageHeader, StatusBadge, Tag } from '../components/ui';
+import { DifficultyBadge, EmptyState, ErrorState, InfoHint, Loading, PageHeader, StatusBadge, Tag } from '../components/ui';
 
 const DIFFICULTY_OPTIONS = [
   { value: 'EASY', label: 'Basic' },
@@ -125,11 +125,15 @@ export default function QuestionsPage() {
       <PageHeader
         eyebrow="Read & Practice"
         title="Question Bank"
-        subtitle="Read interview-ready answers with detailed explanations, real-world examples, code, pitfalls and follow-ups. Filter by difficulty, frequently asked or scenario-based questions."
         actions={
-          <button onClick={() => setShowFilters((v) => !v)} className="btn-secondary lg:hidden">
-            <Filter className="h-4 w-4" /> Filters {activeFilterCount > 0 && `(${activeFilterCount})`}
-          </button>
+          <>
+            <InfoHint label="About Question Bank">
+              Interview-ready answers with technical depth, real-world examples, code and follow-ups. Filter by difficulty, frequently asked or scenario.
+            </InfoHint>
+            <button onClick={() => setShowFilters((v) => !v)} className="btn-secondary lg:hidden">
+              <Filter className="h-4 w-4" /> Filters {activeFilterCount > 0 && `(${activeFilterCount})`}
+            </button>
+          </>
         }
       />
 

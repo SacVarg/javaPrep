@@ -92,7 +92,7 @@ public class AppProperties {
         private String runnerUrl = "";
         private String runnerToken = "";
         private int connectTimeoutSeconds = 3;
-        private int requestTimeoutSeconds = 15;
+        private int requestTimeoutSeconds = 30;
         private int runTimeoutSeconds = 5;
         private int maxCodeChars = 20_000;
         private int maxStdinChars = 20_000;

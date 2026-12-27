@@ -56,7 +56,7 @@ function OutputBlock({ title, content, tone = 'slate' }: { title: string; conten
   );
 }
 
-export default function PlaygroundPage() {
+export default function PlaygroundPage({ embedded = false }: { embedded?: boolean }) {
   const { theme } = useTheme();
   const [activeSlug, setActiveSlug] = useState('');
   const [code, setCode] = useState('');
@@ -177,18 +177,13 @@ export default function PlaygroundPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow="Practice"
-        title="Coding Playground"
-        subtitle="Write and run beginner Java exercises with syntax highlighting, sample input/output, hints and ready sample solutions. Code runs only in a separate isolated sandbox runner, never in the API server or your browser."
-      />
-
-      <div className="mb-5 rounded-xl border border-indigo-500/20 bg-indigo-500/[0.06] px-4 py-3 text-xs leading-6 text-slate-600 dark:text-slate-300">
-        <span className="font-semibold text-indigo-600 dark:text-indigo-300">Sandbox safety:</span>{' '}
-        The playground never compiles or runs untrusted code inside the Spring Boot app. If the isolated runner is not enabled or
-        unreachable on this deployment, a run returns a clear <span className="font-mono font-semibold">UNAVAILABLE</span> result
-        instead of falling back to unsafe execution. The editor, samples and sample solutions still work for learning.
-      </div>
+      {!embedded && (
+        <PageHeader
+          eyebrow="Practice"
+          title="Coding Playground"
+          subtitle="Java exercises with sample input/output, hints and sample solutions."
+        />
+      )}
 
       {!exercises || exercises.length === 0 ? (
         <EmptyState

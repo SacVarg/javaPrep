@@ -101,6 +101,12 @@ public class Question {
     @Column(name = "similarity_warning", columnDefinition = "text")
     private String similarityWarning;
 
+    @Column(name = "answers_consolidated_at")
+    private Instant answersConsolidatedAt;
+
+    @Column(name = "answers_consolidated_run_id")
+    private Long answersConsolidatedRunId;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 

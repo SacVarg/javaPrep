@@ -26,9 +26,9 @@ The backend follows a package-by-feature structure under `com.academy`:
 | --- | --- |
 | `auth` | Login (email or username), JWT issue/parse, password change, rate limits; public registration endpoint guarded and disabled by default |
 | `user` | Profile, preferences, bookmarks, personal notes, entity title resolution |
-| `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search; deterministic cleanup preview/apply/restore/reverse/audit and shared similarity/taxonomy preflight |
-| `coding` | Coding problems, test cases, attempts, SQL exercises, sample-case Run Code endpoint and method-skeleton harnesses (`CodingHarness`) |
-| `playground` | Coding Playground exercises/samples, input validation, expected-output comparison, shared `CodeExecutionService` proxy and `SandboxRunnerClient` |
+| `question` | Subjects, topics, subtopics, questions, answers, follow-ups, relations, search; deterministic cleanup preview/apply/restore/reverse/audit, answer-section consolidation preview/apply/rollback/audit and shared similarity/taxonomy preflight |
+| `coding` | Coding problems, test cases, attempts, SQL exercises, sample-case and custom-stdin Run Code endpoint and method-skeleton harnesses (`CodingHarness`) |
+| `playground` | Coding Playground exercises/samples, input validation, expected-output comparison, shared `CodeExecutionService` proxy and `SandboxRunnerClient` (UI embedded as a tab in Coding Practice; API retained) |
 | `systemdesign` | HLD/LLD design problems |
 | `scenario` | Production troubleshooting scenarios |
 | `learning` | Progress tracking, revision scheduling (SM-2), roadmaps and tasks |
@@ -48,7 +48,7 @@ The backend follows a package-by-feature structure under `com.academy`:
 - **Authorization:** user-owned data (progress, notes, bookmarks, attempts, interviews, roadmaps) is always scoped by `userId`; admin endpoints use `@PreAuthorize("hasRole('ADMIN')")` plus URL-level rules.
 - **Rate limiting:** in-process sliding window on auth endpoints (`APP_AUTH_RATE_LIMIT_PER_MINUTE`, default 30/min/IP) and admin ingestion (10/min/IP). AI has a per-user daily request quota persisted in `ai_usage`.
 - **Input validation:** Jakarta Bean Validation on request DTOs; JSON columns are parsed with bounded structured helpers; error responses never include stack traces (`server.error.include-stacktrace=never`).
-- **Audit:** security-relevant actions (auth, admin, AI config, ingestion, mock interview completion, question cleanup, archive, restore and run reversal) append to `audit_logs`; audit failures are logged and never break the business transaction.
+- **Audit:** security-relevant actions (auth, admin, AI config, ingestion, mock interview completion, question cleanup, answer consolidation apply/rollback, archive, restore and run reversal) append to `audit_logs`; audit failures are logged and never break the business transaction.
 - **CORS:** explicit allowed origins list from configuration.
 
 ## SSRF-safe resource ingestion
@@ -82,17 +82,30 @@ Question-bank cleanup is admin-only, persistent and fully deterministic — no A
 - `QuestionPreflightService` reuses the same normalizer, analyzer and classifier for admin create/edit (`/api/admin/questions/check-similarity`, create and update). Matches produce warnings and a required explicit `acknowledgeSimilar=true` before saving a flagged question as distinct; category suggestions are offered but admins decide.
 - Archived questions are excluded from every learner query (lists, search, detail, review, mock, roadmap, dashboard) and from admin review lists and duplicate detection.
 
+### Answer-section consolidation
+
+Admin-only consolidation removes essentially duplicate content between the three answer formats (`QUICK` / Interview-ready, `DETAILED` / Detailed technical explanation, `REAL_WORLD` / Real-world answer) on existing database questions without discarding unique detail or code:
+
+- `AnswerConsolidator` is deterministic (no AI). It detects sections that are identical or duplicates of a stronger section, preserves fenced code and genuinely distinct content/details, and removes only redundant text. Distinct seeded answers are left untouched.
+- `GET /api/admin/question-bank/answer-consolidation/preview` is read-only and returns a deterministic fingerprint, per-question before/after sections, reasons and character counts.
+- `POST .../apply` requires that fingerprint (stale plans are rejected with 409), snapshots the original three sections in `answer_consolidation_items`, updates `question_answers`, and sets `questions.answers_consolidated_at` / `answers_consolidated_run_id`. `ContentSeeder` skips answer upserts for marked questions so restart seeding cannot undo consolidation.
+- `POST .../runs/{id}/rollback` restores every original section and clears the marker (idempotent; skips questions owned by a newer consolidation run). Apply/rollback actions are appended to `audit_logs` and returned in the run history/audit endpoints.
+
 ## Session resilience during backend outages
 
 `services/api.ts` clears the token and broadcasts `academy:unauthorized` only on HTTP **401** (and only if the token is still the one used by the failing request). Transient gateway errors (502/503/504), Render cold starts and network errors become readable `ApiError`s without touching the session. `AuthContext` keeps the token and authenticated user during such failures and keeps retrying session restoration (`/api/auth/me`) with the loading screen until the backend responds or returns 401, so a temporary Render wake never logs an admin out.
 
-## Isolated Code Execution (Coding Practice + Coding Playground)
+## Isolated Code Execution (Coding Practice + embedded Java Playground)
 
-The Spring Boot process **never compiles or executes user-submitted code**. `PlaygroundService` serves seeded Playground exercises, validates input limits and compares output; `CodingService.runProblem` runs Coding Practice code against every seeded sample case. Both go through the single `CodeExecutionService` → `SandboxRunnerClient` proxy to a separately deployed hardened runner (`sandbox/`) configured by `PLAYGROUND_RUNNER_ENABLED`, `PLAYGROUND_RUNNER_URL` and `PLAYGROUND_RUNNER_TOKEN`. For method-style Coding Practice skeletons the backend appends a hidden per-problem `CodingHarness` that invokes the learner's method inside the sandbox; the learner's editor code is never modified.
+The Spring Boot process **never compiles or executes user-submitted code**. `PlaygroundService` serves seeded Playground exercises, validates input limits and compares output; `CodingService.runProblem` runs Coding Practice code against every seeded sample case, or a single custom-input attempt when `stdin`/`expectedOutput` is supplied. Both go through the single `CodeExecutionService` → `SandboxRunnerClient` proxy to a separately deployed hardened runner (`sandbox/`) configured by `PLAYGROUND_RUNNER_ENABLED`, `PLAYGROUND_RUNNER_URL` and `PLAYGROUND_RUNNER_TOKEN`. For method-style Coding Practice skeletons the backend appends a hidden per-problem `CodingHarness` that invokes the learner's method inside the sandbox; the learner's editor code is never modified. In the UI, Playground exercises are the embedded **Java Playground** tab in Coding Practice rather than a separate navigation section.
 
 - Disabled by default. When disabled, unconfigured or unreachable, runs from both interfaces return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no fabricated output, and an explanatory message (the UIs still support editing, samples, hints and sample solutions).
 - The client refuses plain HTTP for non-loopback hosts, disables redirect following, sends a short-lived bearer token, enforces connect/request timeouts, and parses malformed responses as an honest `ERROR` without throwing.
 - The standalone `sandbox/runner.py` compiles/runs Java inside a restrictive container deployment documented in `sandbox/README.md`: non-root user, read-only root filesystem, tmpfs `/tmp`, dropped capabilities, no-new-privileges, CPU/memory/PID limits, private network with no external egress, and per-request compile/run timeouts and output caps. gVisor/Kata or microVM-per-submission is recommended for stronger multi-tenant isolation. The language field and runner handlers are structured to add languages without changing the API contract.
+
+### SQL Practice execution
+
+SQL practice runs entirely in the browser using `@electric-sql/pglite`, a PostgreSQL-compatible WebAssembly build. For each run, `frontend/src/utils/sqlRunner.ts` creates a brand-new in-memory database, executes only the exercise's schema and sample-data SQL from the API, then runs the learner's SQL with typed array rows. It parses the stored psql-style expected output, compares columns/rows/values with numeric tolerance, and returns Passed/Failed or the SQL error, actual table, expected table and elapsed time. The in-memory database is closed after each run. This never connects to Neon, never includes production database credentials in the frontend, and adds no server-side SQL execution endpoint; learner progress remains in the existing `sql_exercises` progress records.
 
 ## AI design
 
@@ -122,8 +135,8 @@ Roadmap generation distributes subjects, questions, coding/design/scenario tasks
 - `AuthContext` / `ThemeContext`: session restore with retry during Render wake/outages, login/logout, dark/light theme (public registration UI is removed).
 - `Layout`: grouped sidebar (Overview, Practice, Study Plan, Workspace, full curriculum), global search, mobile drawer, admin entry.
 - TanStack Query for server state and cache invalidation after mutations; React Router routes for every module.
-- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; Coding Practice shows Run Code, Reset Code and per-test-case Passed/Failed with expected vs actual output, compile errors, stderr and timing, while Coding Playground uses the same lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, stdin, output/compile-error panels and clear `UNAVAILABLE` messaging.
-- Admin Console includes a Bank Cleanup tab that starts/surveys persistent background jobs, polls live analysis/apply progress, restores saved previews/errors after browser refresh, resumes interrupted/failed jobs, confirms fingerprint-based apply, and manages run history, manual restore/reversal and audit history.
+- `@monaco-editor/react` configured to load the locally bundled `monaco-editor` (no runtime CDN dependency). Draft code/SQL is persisted in `localStorage`; Coding Practice shows Run Code, Reset Code and per-test-case Passed/Failed with expected vs actual output, compile errors, stderr and timing, plus a **Custom input run** panel (`stdin`, optional expected output, sample-fill buttons, stdout/stderr/compilation/timing and comparison). The Java Playground is an embedded tab in Coding Practice (`?tab=playground`) using the same lazy `CodeEditor` with exercise selection, samples, hints, sample solutions, stdin, output/compile-error panels and clear `UNAVAILABLE` messaging; `/playground` redirects there and no separate menu entry remains. SQL Practice has a SQL editor with Run SQL/Reset, in-memory PGlite execution, results table, SQL errors, expected-vs-actual comparison, Passed/Failed and elapsed time. Explanatory copy across Question Bank, Coding Practice, SQL/Admin/AI/ingestion/cleanup screens is kept in compact `InfoHint` info popovers while headings, controls, validation and status messages remain visible.
+- Admin Console includes an Answer Consolidation tab (deterministic preview with diffs, fingerprint-confirmed apply, run history with preserved originals, rollback and audit) and a Bank Cleanup tab that starts/surveys persistent background jobs, polls live analysis/apply progress, restores saved previews/errors after browser refresh, resumes interrupted/failed jobs, confirms fingerprint-based apply, and manages run history, manual restore/reversal and audit history.
 - Charts are hand-built SVG/CSS to keep the bundle dependency-light; no external chart library.
 
 ## Trade-offs

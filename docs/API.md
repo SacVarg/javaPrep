@@ -96,9 +96,9 @@ Filters: `difficulty` = `EASY|MEDIUM|HARD|EXPERT`; `experienceLevel` = `JUNIOR|M
 | GET | `/api/coding/topics` | Distinct coding topics. |
 | GET | `/api/coding/problems/{slug}` | Detail; query `includeSolution=true` reveals `javaSolution`/`optimizedSolution` (hidden/null otherwise). |
 | POST | `/api/coding/problems/{slug}/attempts` | Body `{code, selfReportedPassed?, notes?, timeSpentSeconds?}` → `{attemptId, progress}`. Records a self-assessed attempt; it does not execute code. |
-| POST | `/api/coding/problems/{slug}/run` | Body `{code}` (max 20,000 chars) → `{status, language, executed, compilerOutput, durationMs, passedCount, totalCount, allPassed, timedOut, cases[], message}`. Runs the learner's Java against every seeded sample test case through the same separate isolated sandbox runner as Coding Playground (never in-process); the server appends a hidden per-problem harness to invoke the skeleton's method. Each `cases[]` item has `{index, input, expectedOutput, actualOutput, stderr, compilerOutput, exitCode, durationMs, timedOut, passed, skipped, message}`; compile failures mark later cases `skipped=true` and timeouts stop further cases. Passing does not automatically record a mastery attempt. When the runner is disabled/unreachable, HTTP 200 returns `status: "UNAVAILABLE"`, `executed:false`, `cases:[]` and an explanatory `message`. |
+| POST | `/api/coding/problems/{slug}/run` | Body `{code, stdin?, expectedOutput?}` (`code` max 20,000 chars, `stdin` max 20,000 chars) → `{status, language, executed, compilerOutput, durationMs, passedCount, totalCount, allPassed, timedOut, cases[], message}`. With neither `stdin` nor `expectedOutput`, runs the learner's Java against every seeded sample test case through the shared isolated sandbox runner (never in-process); the server appends a hidden per-problem harness to invoke the skeleton's method. Each `cases[]` item has `{index, input, expectedOutput, actualOutput, stderr, compilerOutput, exitCode, durationMs, timedOut, passed, skipped, message}`; compile failures mark later cases `skipped=true` and timeouts stop further cases. When `stdin` and/or `expectedOutput` is supplied, runs one custom-input attempt (`cases` has one item carrying stdout/stderr/compiler output/exit code/timing); a non-empty `expectedOutput` is compared with actual stdout and sets Passed/Failed, while a blank/missing expected output skips comparison. Passing does not automatically record a mastery attempt. When the runner is disabled/unreachable, HTTP 200 returns `status: "UNAVAILABLE"`, `executed:false`, `cases:[]` and an explanatory `message`. |
 | GET | `/api/sql-exercises` | List SQL exercises with progress status. |
-| GET | `/api/sql-exercises/{slug}` | Detail with schema, sample data, expected result, hint, solution and explanation. |
+| GET | `/api/sql-exercises/{slug}` | Detail with schema, sample data, expected result, hint, solution and explanation. SQL execution is **browser-only**: the frontend runs the query in a fresh in-memory PGlite database loaded with this exercise's sample schema/data, compares results with `expectedResult`, and never sends production database credentials or executes user SQL on the backend. |
 
 ## System design and production scenarios
 
@@ -210,11 +210,26 @@ Job statuses: `QUEUED`, `ANALYZING`, `ANALYSIS_COMPLETED`, `READY_TO_APPLY`, `AP
 
 Error states expose `lastError` with credentials, tokens and connection URLs redacted. Archived questions are excluded from all learner-facing queries (search, lists, detail, revision, mock, roadmap/dashboard/review flows), from admin review lists, and from duplicate detection.
 
+### Answer consolidation
+
+Deterministic, admin-only cleanup of duplicate answer sections (`QUICK` / Interview-ready, `DETAILED` / Detailed technical explanation, `REAL_WORLD` / Real-world answer) on existing database questions, including imported/edited records. Preview never changes data; apply requires the preview fingerprint and snapshots every original section for rollback.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/admin/question-bank/answer-consolidation/preview` | Scan active questions and return `{generatedAt, totalQuestionsScanned, questionsChanged, duplicateBlocksRemoved, charsBefore, charsAfter, items[], fingerprint, alreadyConsolidated}`. Each item contains before/after `{quick, detailed, realWorld}` sections, `removedBlocks`, `reasons[]` and character counts. Read-only; safe to call repeatedly. |
+| POST | `/api/admin/question-bank/answer-consolidation/apply` | Body `{fingerprint}`. Missing/blank → **400 `ANSWER_CONSOLIDATION_FINGERPRINT_REQUIRED`**; stale plan → **409 `ANSWER_CONSOLIDATION_STALE`**; nothing left → **409 `ANSWER_CONSOLIDATION_EMPTY`**. Preserves distinct details and code, snapshots originals in `answer_consolidation_items`, updates `question_answers`, marks `questions.answers_consolidated_at`/`answers_consolidated_run_id` so seeding will not overwrite consolidated answers, records audit history, and returns the run plus refreshed preview. |
+| GET | `/api/admin/question-bank/answer-consolidation/runs` | Query `limit` (1–50, default 20) → applied/rolled-back runs with preserved original and consolidated sections. |
+| GET | `/api/admin/question-bank/answer-consolidation/runs/{id}` | One consolidation run with item snapshots. |
+| POST | `/api/admin/question-bank/answer-consolidation/runs/{id}/rollback` | Restore all original sections from the snapshots and clear the consolidation marker (idempotent; skips questions owned by a newer consolidation run and reports counts). |
+| GET | `/api/admin/question-bank/answer-consolidation/audit` | Query `limit` (1–300, default 100) → audit entries for `ANSWER_CONSOLIDATION_APPLIED` and `ANSWER_CONSOLIDATION_ROLLED_BACK`. |
+
 ### Session behavior during backend outages
 
 Only HTTP **401** invalidates the stored token and clears the session. Temporary Render wake/outage responses (**502/503/504**), network failures and cold starts keep the token/user and retry session restoration once the backend is available; they never trigger an automatic admin logout.
 
-## Coding Playground
+## Coding Playground (embedded in Coding Practice)
+
+In the UI, Playground exercises are the **Java Playground** tab inside Coding Practice; the former `/playground` route redirects to `/coding?tab=playground` and the separate menu entry was removed. The `/api/playground` endpoints remain for compatibility and are served by the same shared runner proxy.
 
 The Spring Boot app **never compiles or runs submitted code**. These authenticated endpoints proxy execution only to a separately deployed, hardened sandbox runner (shared with `POST /api/coding/problems/{slug}/run`). The runner is disabled by default (`PLAYGROUND_RUNNER_ENABLED=false`); when disabled, unconfigured or unreachable, `POST /api/playground/run` and the coding run endpoint return HTTP 200 with `status: "UNAVAILABLE"`, `executed: false`, no execution output and a clear `message` — never an unsafe in-process fallback.
 

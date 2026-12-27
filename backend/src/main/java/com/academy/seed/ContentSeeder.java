@@ -240,9 +240,14 @@ public class ContentSeeder implements ApplicationRunner {
                 q.setUpdatedAt(Instant.now());
                 q = questionRepository.save(q);
 
-                upsertAnswer(q.getId(), AnswerFormat.QUICK, required(qn, "quick"));
-                upsertAnswer(q.getId(), AnswerFormat.DETAILED, required(qn, "detailed"));
-                upsertAnswer(q.getId(), AnswerFormat.REAL_WORLD, required(qn, "realWorld"));
+                // Admin-applied answer consolidation (with preserved originals and rollback)
+                // must survive application restarts. Once rolled back, the marker is cleared
+                // and the next seed refresh may safely restore the original sections.
+                if (q.getAnswersConsolidatedAt() == null) {
+                    upsertAnswer(q.getId(), AnswerFormat.QUICK, required(qn, "quick"));
+                    upsertAnswer(q.getId(), AnswerFormat.DETAILED, required(qn, "detailed"));
+                    upsertAnswer(q.getId(), AnswerFormat.REAL_WORLD, required(qn, "realWorld"));
+                }
 
                 followUpRepository.deleteByQuestionId(q.getId());
                 JsonNode followUps = qn.path("followUps");
