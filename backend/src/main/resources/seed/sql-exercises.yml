@@ -375,11 +375,10 @@
   difficulty: HARD
   description: |
     Given `subscriptions(id, user_id, started_at, cancelled_at)` where cancelled_at is NULL for active
-    subscriptions, report for each month in 2025 how many subscriptions were active at the end of that
-    month. A subscription is active at month end if started_at < first day of next month and
-    (cancelled_at IS NULL OR cancelled_at >= first day of next month). Months with zero active
-    subscriptions but at least one subscription event? Simpler: produce only months where at least
-    one subscription was started in 2025, for those month-ends.
+    subscriptions, report for every month that had at least one subscription started during 2025 how
+    many subscriptions were active at the end of that month. A subscription is active at month end if
+    started_at < first day of next month and (cancelled_at IS NULL OR cancelled_at >= first day of
+    next month). Return months in chronological order.
   schemaSql: |
     CREATE TABLE subscriptions (
         id SERIAL PRIMARY KEY,
@@ -400,12 +399,13 @@
     2025-01  3
     2025-02  3
     2025-03  3
-  hint: "Generate month-ends with generate_series, then join subscriptions with an overlap condition: started_at < next_month_start AND (cancelled_at IS NULL OR cancelled_at >= next_month_start)."
+  hint: "Build the distinct month starts from subscription started_at values in 2025, then left join subscriptions with an overlap condition: started_at < next_month_start AND (cancelled_at IS NULL OR cancelled_at >= next_month_start)."
   solutionSql: |
     WITH months AS (
-        SELECT date_trunc('month', d)::date AS month_start,
-               (date_trunc('month', d) + interval '1 month')::date AS next_month_start
-        FROM generate_series('2025-01-01'::date, '2025-03-01'::date, interval '1 month') AS d
+        SELECT DISTINCT date_trunc('month', started_at)::date AS month_start,
+               (date_trunc('month', started_at) + interval '1 month')::date AS next_month_start
+        FROM subscriptions
+        WHERE started_at >= '2025-01-01' AND started_at < '2026-01-01'
     )
     SELECT to_char(m.month_start, 'YYYY-MM') AS month,
            COUNT(s.id) AS active_subscriptions
@@ -416,10 +416,12 @@
     GROUP BY m.month_start
     ORDER BY m.month_start;
   explanation: |
-    Each month generates its boundary dates. The overlap condition checks that the subscription had
-    started before the next month began and had not been cancelled before the month-end boundary.
-    Cancelling on the exact boundary day counts as active through month end, which matches common
-    billing semantics where access is retained for the paid period.
+    The months CTE finds every month in 2025 with at least one subscription start and computes that
+    month's next-month boundary. The overlap condition then counts subscriptions that had started
+    before the next month began and had not been cancelled before that boundary. Cancelling on the
+    exact boundary day counts as active through month end, matching common billing semantics where
+    access is retained for the paid period. A subscription started in 2024 still counts in Jan 2025
+    because only the month set is limited to 2025 start events; the subscription overlap itself is not.
 
 - slug: median-order-value
   title: Median Order Value per Month

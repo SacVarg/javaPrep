@@ -127,8 +127,10 @@ questions:
       classes composed in configuration. A separate dynamic proxy handled @Transactional at the service boundary;
       keeping the concerns apart made unit tests straightforward.
     practicalExample: |
-      new CachedPricingClient(new MetricsPricingClient(new HttpPricingClient(baseUrl))) expresses decorator
-      composition cleanly.
+      new CachedPricingClient(new MetricsPricingClient(new HttpPricingClient(baseUrl))) composes three
+      PricingClient implementations. A quote call checks the cache first; on a miss it records metrics and
+      calls HTTP once, then caches the price. A repeat call returns the cached value, while each decorator
+      remains independently testable and callers still depend only on PricingClient.
     codeExample: |
       interface PricingClient { Price quote(String sku); }
       class CachedPricingClient implements PricingClient {

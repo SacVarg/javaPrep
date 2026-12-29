@@ -75,7 +75,10 @@ questions:
       silently missing. Changing to RUNTIME and adding a startup test that verifies annotated methods were detected
       prevented recurrence.
     practicalExample: |
-      A @Retry(maxAttempts = 3, backoffMillis = 200) annotation read by an AOP aspect at startup.
+      The snippet declares @Retry with RUNTIME retention (so reflection can see it; the default CLASS
+      retention would hide it) and gives maxAttempts/backoffMillis default values. At runtime an AOP
+      aspect reads @Retry on a service method: if the first call succeeds the method runs once, while
+      a failing call is retried up to 3 times with 200 ms pauses before the failure is propagated.
     codeExample: |
       @Retention(RetentionPolicy.RUNTIME)
       @Target(ElementType.METHOD)

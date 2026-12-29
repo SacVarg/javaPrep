@@ -250,14 +250,13 @@ Workflow per batch:
 - Update actual counts in `README.md`, `docs/DATABASE.md`, `docs/PROJECT_PROGRESS.md`, and the seeder log assertion if any.
 - Optionally add a seed validation test that fails on missing quick/detailed/realWorld/followups or duplicate slugs.
 
-### 3.8 Code execution (implemented isolation boundaries)
+### 3.8 Practice content without execution (implemented)
 
-Never run untrusted Java or SQL inside the Spring Boot app server:
+Coding Practice and SQL exercises are intentionally static learning content with no execution anywhere:
 
-- **Java (Coding Practice + embedded Java Playground):** implemented through the separate hardened runner in `sandbox/` (`CodeExecutionService` → `SandboxRunnerClient`, `PLAYGROUND_RUNNER_ENABLED/URL/TOKEN`, bearer auth, HTTPS for non-loopback hosts, compile/run timeouts, output caps and documented container/network isolation). It stays disabled in the free-tier Render blueprint until a sandbox-capable host (for example GKE Standard with gVisor + egress-deny NetworkPolicy) is deployed and verified with a real compile/run smoke test.
-- **SQL Practice:** implemented in the browser with PGlite — each run uses a fresh isolated in-memory PostgreSQL-compatible database loaded with only the exercise's sample schema/data and never uses production Neon credentials or a backend SQL execution endpoint. Learner progress stays in existing progress records.
-- Keep honest `UNAVAILABLE` messaging and self-reported attempt recording when the Java runner is not deployed; never fabricate execution results or add an in-process fallback.
-
+- **Java (Coding Practice):** each problem has a full statement, I/O requirements, example, constraints, starter code, hints, complexity, edge cases and sample test cases, plus an expandable **View Solution** showing the complete Java solution, approach and explanation. Learners edit a local draft (persisted in `localStorage`) and compare with the reference solution; they record progress with self-assessment. There is no run endpoint, runner client, sandbox, harness or execution configuration.
+- **SQL Practice:** each exercise has a problem statement, schema, sample records, expected result, hint and an expandable **View SQL Answer** with the reference query and explanation. No SQL is executed in the browser or backend, and no database credentials are exposed.
+- Do not reintroduce an execution service, sandbox, in-process compiler/interpreter or browser database engine; keep progress in existing progress/self-assessed attempt records and keep the reference content accurate by verifying seed solutions offline whenever it changes.
 ---
 
 ## 4. Phase 3 — Optional hardening and observability
@@ -283,4 +282,4 @@ Never run untrusted Java or SQL inside the Spring Boot app server:
 | 6 | Frontend lazy Monaco + page tests + a11y (3.5) | Can be implemented here | Initial bundle drops; page tests pass |
 | 7 | AI mock-provider tests (3.6), then live key validation | Tests here; live key by you | Malformed JSON rejected; live chat/mock verified |
 | 8 | Content expansion (3.7) | Can be drafted here, reviewed by you | Target counts reached with quality checklist |
-| 9 | Sandboxed code execution (3.8) only if required | Separate project/infra | Untrusted code cannot reach app/DB/secrets |
+| 9 | Keep practice content static and verified offline (3.8) | Can be implemented here | No execution dependency exists; seed solutions remain verified |

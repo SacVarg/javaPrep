@@ -84,13 +84,20 @@ questions:
       StockAllocator component used by both and publishing an OrderPlaced event removed the cycle and clarified
       transaction boundaries.
     practicalExample: |
-      Replace direct bidirectional calls with a domain event: OrderService publishes OrderPlaced and
-      InventoryListener reserves stock asynchronously or transactionally.
+      OrderService and InventoryService depended on each other. Extracting StockAllocator (the snippet)
+      gives both services a single dependency; the context starts without BeanCurrentlyInCreationException,
+      and order placement reserves stock through the shared collaborator. When side effects are better
+      decoupled, OrderService can publish OrderPlaced and an InventoryListener can reserve stock.
     codeExample: |
-      // Problem: constructor cycle
-      // OrderService(InventoryService inv) ... InventoryService(OrderService orders)
-      // Fix: extract shared collaborator
-      @Service class StockAllocator { private final InventoryRepository repo; /* ... */ }
+      // Problem: constructor cycle — Spring cannot create either bean first
+      @Service class OrderService { OrderService(InventoryService inventory) {} }
+      @Service class InventoryService { InventoryService(OrderService orders) {} }
+
+      // Fix: extract the shared collaborator both services depend on
+      @Service class StockAllocator {
+          private final InventoryRepository repo;
+          StockAllocator(InventoryRepository repo) { this.repo = repo; }
+      }
     commonMistakes: |
       Setting allow-circular-references=true to silence warnings; using field injection to make cycles "work";
       ignoring proxy behavior for early references; missing the underlying design smell.
@@ -185,11 +192,17 @@ questions:
       rollbackFor = Exception.class and validating rows before saving fixed consistency; tests asserted the table
       stays empty on failure.
     practicalExample: |
-      Put rollbackFor = Exception.class on batch methods that throw checked domain exceptions, and test commit and
-      rollback paths against a real database.
+      The import method saves each valid row, then throws the checked CsvFormatException on the first
+      invalid row. Because rollbackFor = Exception.class is set, every earlier insert is rolled back and
+      the database contains no partial import; without that setting the checked exception would commit.
     codeExample: |
       @Transactional(rollbackFor = Exception.class, timeout = 30, readOnly = false)
-      public void importCsv(InputStream in) throws CsvFormatException { /* ... */ }
+      public void importCsv(InputStream in) throws CsvFormatException {
+          for (CsvRow row : csvReader.read(in)) {
+              if (!row.isValid()) throw new CsvFormatException("Bad row " + row.lineNumber());
+              repository.save(row.toEntity());
+          }
+      }
     commonMistakes: |
       Catching exceptions inside the transactional method; expecting checked exceptions to roll back; private or
       self-invoked methods; doing HTTP calls while holding a transaction; missing tests for rollback.

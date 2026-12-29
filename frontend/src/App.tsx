@@ -71,7 +71,6 @@ export default function App() {
         <Route path="/questions/:idOrSlug" element={<QuestionDetailPage />} />
         <Route path="/coding" element={<CodingPage />} />
         <Route path="/coding/:slug" element={<CodingProblemPage />} />
-        <Route path="/playground" element={<Navigate to="/coding?tab=playground" replace />} />
         <Route path="/sql" element={<SqlPage />} />
         <Route path="/sql/:slug" element={<SqlPage />} />
         <Route path="/system-design" element={<SystemDesignPage />} />

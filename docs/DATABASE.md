@@ -43,7 +43,7 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | `learning_resources` | Curated/ingested resources: URL, title, publisher, author, summary, attribution, `publication_status` (`DRAFT`/`PUBLISHED`), extracted excerpt for admin review, source ingestion job link |
 | `resource_ingestion_jobs` | Ingestion history with status, HTTP code, error, resulting resource, subject/topic classification, extraction status (`NOT_STARTED`/`EXTRACTED`/`DUPLICATES`/`FAILED`/`SKIPPED`), extraction message/count and approval timestamp |
 
-### Admin cleanup, answer consolidation and Coding Playground
+### Admin cleanup and answer consolidation
 | Table | Purpose | Notable constraints/columns |
 | --- | --- | --- |
 | `question_cleanup_runs` | Deterministic question-bank cleanup run history | `created_by`, `job_id`, `created_at`, `updated_at`, `fingerprint`, `status` (`APPLYING`/`APPLIED`/`FAILED`/`REVERSED`), counts (`archived_count`, `category_change_count`, `exact_duplicate_count`, `similar_duplicate_count`, `needs_review_count`), `plan_json`, `changes_json` (archived items + category before/after state for restore/reversal), `reversed_at`, `reversed_by`; indexes on `created_at DESC` and `job_id` |
@@ -53,8 +53,6 @@ Connection pool is HikariCP (`DB_POOL_MAX`, default 8 local / 5 prod). JDBC URL 
 | `question_cleanup_job_operations` | Idempotent apply operations checkpointed per job (`ARCHIVE`/`CATEGORY`) | unique `(job_id, op_index)`, status (`PENDING`/`DONE`/`SKIPPED`), payload JSON, processed time; pending index for batch selection |
 | `answer_consolidation_runs` | Applied answer-section consolidation run history | `created_by`, `created_at`, `updated_at`, `fingerprint`, `status` (`APPLIED`/`ROLLED_BACK`), question/section/character counts, `rolled_back_at`, `rolled_back_by`; index on `created_at DESC, id DESC` |
 | `answer_consolidation_items` | Preserved original and consolidated answer sections per question for rollback | unique `(run_id, question_id)`; original/consolidated `quick`/`detailed`/`real_world` text (NOT NULL snapshots), `removed_blocks`, `reasons`, `rolled_back_at`; cascade on run delete |
-| `playground_exercises` | Seeded Coding Playground exercises (Java first, language-extensible) | unique `slug`; `language` (check constraint dropped in V5 to allow future languages), `difficulty` check, `topic`, `description`, `starter_code`, `solution_code`, `hints_json`, `sort_order`; index on `language` |
-| `playground_samples` | Sample stdin/expected stdout for a playground exercise | FK `exercise_id` → `playground_exercises` `ON DELETE CASCADE`; `input`, `expected_output`, `explanation`, `sort_order` |
 
 Cleanup never hard-deletes questions: duplicate copies receive `archived_at`, `archived_by`, `archived_by_run_id` and `archive_reason` while their `question_answers`, code examples, references and metadata stay intact. Restore/reverse clear the archive fields; category changes are stored with original and recommended subject/topic IDs so a run can be reversed. Every cleanup/restore/reverse action is also appended to `audit_logs`. Analysis/apply progress is checkpointed in the job/item/pair/operation tables; interrupted jobs resume from committed checkpoints without repeating completed batches or duplicating applied operations. Answer consolidation stores full before/after snapshots in `answer_consolidation_items`; applying sets `questions.answers_consolidated_at` so `ContentSeeder` preserves consolidated answers across restarts, and rollback restores every original section and clears the marker.
 
@@ -87,11 +85,12 @@ Cleanup never hard-deletes questions: duplicate copies receive `archived_at`, `a
 - `V1__init_schema.sql` creates all tables, indexes, check constraints and the default AI provider configuration row.
 - `V2__admin_users_and_ingestion_workflow.sql` adds username/active admin-managed accounts, question/resource publication status, frequently-asked flag, source/job links, extracted content and ingestion classification/extraction fields.
 - `V3__extracted_question_statuses.sql` expands the extraction status constraint with `EXTRACTED` and `DUPLICATES`.
-- `V4__question_cleanup_and_playground.sql` adds question archive/similarity-warning columns and `idx_questions_archived`, `question_cleanup_runs`, `playground_exercises` and `playground_samples`.
-- `V5__playground_language_extensible.sql` drops `chk_playground_language` so additional runner languages can be added without altering the exercise table.
+- `V4__question_cleanup_and_playground.sql` adds question archive/similarity-warning columns, `idx_questions_archived`, `question_cleanup_runs` and the (now retired) `playground_exercises`/`playground_samples` tables.
+- `V5__playground_language_extensible.sql` drops the legacy playground language check constraint.
 - `V6__resumable_cleanup_jobs.sql` extends `question_cleanup_runs` (`job_id`, `updated_at`, expanded status constraint with `APPLYING`/`FAILED`) and adds `question_cleanup_jobs`, `question_cleanup_job_items`, `question_cleanup_job_pairs` and `question_cleanup_job_operations` with checkpoint/claim/idempotency constraints and indexes.
 - `V7__answer_consolidation.sql` adds `answer_consolidation_runs`, `answer_consolidation_items` and `questions.answers_consolidated_at` / `answers_consolidated_run_id` with indexes and FK.
-- Add new migrations as `V8__description.sql` etc.; never edit an applied migration.
+- `V8__remove_coding_playground.sql` drops the retired `playground_samples` and `playground_exercises` tables.
+- Add new migrations as `V9__description.sql` etc.; never edit an applied migration.
 - Seed content is **not** in migrations. It is loaded idempotently by `ContentSeeder` from YAML at startup (`APP_SEED_ENABLED`).
 
 ## Seeded data (actual)
@@ -105,7 +104,6 @@ Cleanup never hard-deletes questions: duplicate copies receive `archived_at`, `a
 | System design problems | 8 (4 HLD + 4 LLD) |
 | Production scenarios | 12 |
 | Learning resources | 44 |
-| Playground exercises | 4 Java exercises with samples, hints and sample solutions |
 
 Seeding upserts by slug/URL and replaces answers/follow-ups/test cases, so restarts are idempotent. Existing seeded questions keep category corrections applied by admins/cleanup across restarts (the seeder does not overwrite an existing question's subject/topic/subtopic fields). Questions marked by an applied answer consolidation keep their consolidated answers across restarts; rolling back clears the marker and restores the original sections. The 186-question seed is quality-first and designed for expansion following `docs/CONTENT_GUIDELINES.md`.
 

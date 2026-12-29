@@ -197,9 +197,12 @@ export default function QuestionDetailPage() {
               <h2 className="mb-3 text-sm font-bold">Practical example</h2>
               {q.practicalExample && <RichText text={q.practicalExample} />}
               {q.codeExample && (
-                <pre className="scrollbar-thin mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 text-xs leading-6 text-slate-100 dark:border-white/10">
-                  <code>{q.codeExample}</code>
-                </pre>
+                <>
+                  <p className="label mt-4">Code example</p>
+                  <pre className="scrollbar-thin mt-1.5 overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 text-xs leading-6 text-slate-100 dark:border-white/10">
+                    <code>{q.codeExample}</code>
+                  </pre>
+                </>
               )}
             </div>
           )}

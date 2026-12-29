@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import CodingPage from '../pages/CodingPage';
@@ -18,11 +17,22 @@ const problem: CodingProblemSummary = {
   bookmarked: false,
 };
 
+const bookmarkedProblem: CodingProblemSummary = {
+  id: 2,
+  slug: 'valid-parentheses',
+  title: 'Valid Parentheses',
+  topic: 'Stacks',
+  difficulty: 'EASY',
+  tags: ['stack', 'string'],
+  status: 'LEARNING',
+  bookmarked: true,
+};
+
 const page: PageResponse<CodingProblemSummary> = {
-  content: [problem],
+  content: [problem, bookmarkedProblem],
   page: 0,
   size: 100,
-  totalElements: 1,
+  totalElements: 2,
   totalPages: 1,
   first: true,
   last: true,
@@ -46,12 +56,11 @@ function renderCoding() {
   );
 }
 
-describe('CodingPage combined problems and playground', () => {
+describe('CodingPage practice list', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
       if (url.startsWith('/api/coding/problems')) return jsonResponse(page);
-      if (url === '/api/playground/exercises') return jsonResponse([]);
       return new Response(JSON.stringify({ message: 'not found' }), {
         status: 404,
         headers: { 'Content-Type': 'application/json' },
@@ -59,26 +68,23 @@ describe('CodingPage combined problems and playground', () => {
     }));
   });
 
-  it('keeps one Coding Practice navigation entry and no separate Playground menu item', () => {
+  it('keeps one Coding Practice navigation entry with no Playground or execution menu item', () => {
     const items = NAV_GROUPS.flatMap((group) => group.items);
     expect(items.some((item) => item.to === '/playground')).toBe(false);
     expect(items.some((item) => item.to === '/coding' && item.label === 'Coding Practice')).toBe(true);
+    expect(items.some((item) => /playground/i.test(item.label))).toBe(false);
   });
 
-  it('shows problems by default and switches to the embedded Java Playground tab', async () => {
-    const user = userEvent.setup();
+  it('shows the problem list with topic, difficulty, progress and bookmarks without a playground tab', async () => {
     renderCoding();
 
     expect(await screen.findByRole('heading', { name: 'Coding Practice' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Problems/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Java Playground' })).toBeInTheDocument();
     expect(await screen.findByText('Two Sum')).toBeInTheDocument();
-    expect(screen.queryByText('Coding Playground')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'Java Playground' }));
-
-    expect(await screen.findByText('No playground exercises yet')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Problems/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Java Playground' })).toBeInTheDocument();
+    expect(screen.getByText('Valid Parentheses')).toBeInTheDocument();
+    expect(screen.getAllByText('Arrays & Hashing').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('Bookmarked')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Java Playground/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Problems/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Playground/i)).not.toBeInTheDocument();
   });
 });

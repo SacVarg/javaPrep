@@ -128,8 +128,9 @@ questions:
       A service built an event buffer as LinkedList and iterated it on every batch flush. Replacing it with ArrayList
       and pre-sizing reduced CPU per request by double digits because the JVM stayed in cache-friendly linear scans.
     practicalExample: |
-      Use ArrayList for API response lists and ArrayDeque for breadth-first traversal:
-      Deque<Node> queue = new ArrayDeque<>();
+      The snippet pre-sizes an ArrayList for a known batch so it avoids resizing, reads index 0 in
+      O(1), and uses ArrayDeque as a FIFO queue for BFS: nodes are visited level by level in insertion
+      order without LinkedList's per-node allocation and pointer chasing.
     codeExample: |
       List<String> events = new ArrayList<>(256); // pre-sized for a known batch
       events.add("created");

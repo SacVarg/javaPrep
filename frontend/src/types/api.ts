@@ -191,35 +191,6 @@ export interface CodingAttemptResult {
   progress: ProgressDto;
 }
 
-export interface CodingTestCaseRun {
-  index: number;
-  input: string;
-  expectedOutput: string;
-  actualOutput: string;
-  stderr: string;
-  compilerOutput?: string | null;
-  exitCode?: number | null;
-  durationMs: number;
-  timedOut: boolean;
-  passed: boolean;
-  skipped: boolean;
-  message: string;
-}
-
-export interface CodingRunResult {
-  status: string;
-  language: string;
-  executed: boolean;
-  compilerOutput?: string | null;
-  durationMs: number;
-  passedCount: number;
-  totalCount: number;
-  allPassed: boolean;
-  timedOut: boolean;
-  cases: CodingTestCaseRun[];
-  message: string;
-}
-
 export interface SqlExerciseSummary {
   id: number;
   slug: string;
@@ -1094,56 +1065,4 @@ export interface QuestionSimilarityCheck {
   message: string;
   matches: SimilarQuestionMatch[];
   suggestedCategory?: ClassificationSuggestion | null;
-}
-
-// ---------------------------------------------------------------------------
-// Coding Playground (isolated runner; never executed in the Spring Boot app)
-// ---------------------------------------------------------------------------
-
-export interface PlaygroundExerciseSummary {
-  id: number;
-  slug: string;
-  title: string;
-  language: string;
-  difficulty: Difficulty;
-  topic: string;
-  summary: string;
-  sampleCount: number;
-}
-
-export interface PlaygroundSample {
-  id: number;
-  input: string;
-  expectedOutput: string;
-  explanation?: string | null;
-}
-
-export interface PlaygroundExerciseDetail {
-  id: number;
-  slug: string;
-  title: string;
-  language: string;
-  difficulty: Difficulty;
-  topic: string;
-  description: string;
-  starterCode: string;
-  solutionCode: string;
-  hints: string[];
-  samples: PlaygroundSample[];
-}
-
-export interface PlaygroundRunResult {
-  status: string;
-  language: string;
-  stdout: string;
-  stderr: string;
-  compilerOutput: string;
-  exitCode?: number | null;
-  durationMs: number;
-  timedOut: boolean;
-  executed: boolean;
-  expectedOutput?: string | null;
-  outputMatches?: boolean | null;
-  comparisonMessage?: string | null;
-  message: string;
 }

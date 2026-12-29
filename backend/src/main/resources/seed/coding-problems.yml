@@ -122,7 +122,7 @@
   spaceComplexity: "O(n)"
   edgeCases:
     - "String with only opening brackets: \"(((\""
-    - "String starting with a closing bracket: \") (\""
+    - "String starting with a closing bracket: \")(\""
     - "Empty stack check when processing closing brackets"
     - "Nested valid brackets: \"([{}])\""
   explanation: |
@@ -228,13 +228,13 @@
   hints:
     - "Two anagrams have identical sorted characters — that is a canonical key."
     - "Alternatively use character frequency counts as the key to avoid sorting each word."
-  expectedApproach: "Map a canonical key (sorted characters or 26-length frequency signature) to the list of words."
+  expectedApproach: "Map a canonical key (sorted characters or 26-length frequency signature) to the list of words. A LinkedHashMap preserves first-seen group order for deterministic output."
   javaSolution: |
     import java.util.*;
 
     public class Solution {
         public List<List<String>> groupAnagrams(String[] words) {
-            Map<String, List<String>> groups = new HashMap<>();
+            Map<String, List<String>> groups = new LinkedHashMap<>();
             for (String word : words) {
                 char[] chars = word.toCharArray();
                 Arrays.sort(chars);
@@ -256,6 +256,7 @@
   explanation: |
     Grouping requires a deterministic key that is equal for anagrams and different otherwise. Sorting
     the characters produces such a key; using a 26-element count array is a linear-time alternative.
+    LinkedHashMap keeps the groups in first-seen order, matching the sample output.
   tags: [hashmap, strings, sorting]
   testCases:
     - input: "eat tea tan ate nat bat"
@@ -954,7 +955,7 @@
     courses. If no valid order exists, return an empty array.
   constraints: "1 <= numCourses <= 2000; 0 <= prerequisites.length <= 5000"
   inputFormat: "First line numCourses m, then m lines each with a b."
-  outputFormat: "Space-separated course order, or -1 if impossible."
+  outputFormat: "Space-separated course order; if a cycle makes an ordering impossible, the solution returns an empty array (shown as `[]`)."
   exampleInput: "4 4\n1 0\n2 0\n3 1\n3 2"
   exampleOutput: "0 1 2 3"
   starterCode: |
@@ -1014,8 +1015,8 @@
       expectedOutput: "0 1 2 3"
       explanation: "0 must come before 1 and 2, both before 3"
     - input: "2 2\n1 0\n0 1"
-      expectedOutput: "-1"
-      explanation: "Impossible cycle"
+      expectedOutput: "[]"
+      explanation: "Impossible cycle — the solution returns an empty array"
     - input: "3 0"
       expectedOutput: "0 1 2"
       explanation: "No dependencies"

@@ -201,7 +201,11 @@ questions:
       class QuestionControllerTest {
           @Autowired MockMvc mockMvc;
           @MockBean QuestionService questionService;
-          @Test void returnsUnprocessableForUnknownStatus() throws Exception { /* ... */ }
+          @Test void mapsMissingQuestionToNotFound() throws Exception {
+              when(questionService.get("missing")).thenThrow(ApiException.notFound("Question"));
+              mockMvc.perform(get("/api/questions/missing"))
+                     .andExpect(status().isNotFound());
+          }
       }
     commonMistakes: |
       Everything as @SpringBootTest; mocking the class under test; H2 hiding PostgreSQL SQL differences; dirty
@@ -245,7 +249,11 @@ questions:
       preStop sleep of 5 seconds, readiness gating on shutdown, and graceful shutdown with a 25s timeout under a 40s
       termination grace period eliminated the errors; Kafka listeners were switched to stop-and-drain.
     practicalExample: |
-      server.shutdown=graceful plus readinessState change and preStop sleep; SmartLifecycle beans drain consumers.
+      The snippet enables graceful HTTP shutdown with a 25-second phase timeout. During rollout Kubernetes
+      runs the preStop sleep while the readiness probe flips to REFUSING_TRAFFIC, so the load balancer stops
+      sending new requests; in-flight requests finish within 25 seconds and terminationGracePeriodSeconds (40)
+      leaves room for preStop (5) plus shutdown before the pod is killed. SmartLifecycle beans can drain consumers
+      in the same window.
     codeExample: |
       server:
         shutdown: graceful
