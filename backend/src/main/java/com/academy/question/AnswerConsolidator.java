@@ -33,6 +33,9 @@ public final class AnswerConsolidator {
     private record Block(String text, String normalized, Set<String> tokens, boolean code) {
     }
 
+    private record PlacedBlock(int section, Block block) {
+    }
+
     public static Result consolidate(String quick, String detailed, String realWorld) {
         String[] originals = {safe(quick), safe(detailed), safe(realWorld)};
         List<List<Block>> sectionBlocks = new ArrayList<>();
@@ -50,36 +53,57 @@ public final class AnswerConsolidator {
 
         if (duplicateFamily) {
             List<Block> kept = new ArrayList<>();
-            List<String> merged = new ArrayList<>();
             for (int i = 0; i < 3; i++) {
                 for (Block block : sectionBlocks.get(i)) {
-                    if (isDuplicateOfAny(block, kept)) {
+                    int duplicateIndex = duplicateIndexOf(block, kept);
+                    if (duplicateIndex >= 0) {
+                        // Keep the richer wording when one version contains the other
+                        // plus extra technical detail instead of dropping that detail.
+                        if (isRicher(block, kept.get(duplicateIndex))) {
+                            kept.set(duplicateIndex, block);
+                        }
                         removedBlocks++;
                     } else {
                         kept.add(block);
-                        merged.add(block.text());
                     }
                 }
             }
-            consolidated[0] = String.join("\n\n", merged).trim();
+            consolidated[0] = kept.stream().map(Block::text).reduce((a, b) -> a + "\n\n" + b).orElse("").trim();
             consolidated[1] = "";
             consolidated[2] = "";
             if (!consolidated[0].equals(originals[0])) {
                 reasons.add("Consolidated duplicate answer sections into the interview-ready answer; all distinct paragraphs and code blocks were kept.");
             }
         } else {
-            List<Block> keptAcrossSections = new ArrayList<>();
+            List<PlacedBlock> placed = new ArrayList<>();
             for (int i = 0; i < 3; i++) {
-                List<String> keptInSection = new ArrayList<>();
                 for (Block block : sectionBlocks.get(i)) {
-                    if (isDuplicateOfAny(block, keptAcrossSections)) {
+                    int duplicateIndex = -1;
+                    for (int j = 0; j < placed.size(); j++) {
+                        if (blocksDuplicate(block, placed.get(j).block())) {
+                            duplicateIndex = j;
+                            break;
+                        }
+                    }
+                    if (duplicateIndex >= 0) {
+                        PlacedBlock existing = placed.get(duplicateIndex);
+                        if (isRicher(block, existing.block())) {
+                            placed.set(duplicateIndex, new PlacedBlock(existing.section(), block));
+                        }
                         removedBlocks++;
                     } else {
-                        keptAcrossSections.add(block);
-                        keptInSection.add(block.text());
+                        placed.add(new PlacedBlock(i, block));
                     }
                 }
-                consolidated[i] = String.join("\n\n", keptInSection).trim();
+            }
+            for (int i = 0; i < 3; i++) {
+                StringBuilder sectionText = new StringBuilder();
+                for (PlacedBlock item : placed) {
+                    if (item.section() != i) continue;
+                    if (sectionText.length() > 0) sectionText.append("\n\n");
+                    sectionText.append(item.block().text());
+                }
+                consolidated[i] = sectionText.toString().trim();
                 if (!consolidated[i].equals(originals[i]) && !sectionBlocks.get(i).isEmpty()) {
                     reasons.add("Removed duplicate content from " + LABELS[i].toLowerCase(Locale.ROOT) + ".");
                 }
@@ -139,11 +163,20 @@ public final class AnswerConsolidator {
         return jaccard >= 0.82 || containment >= 0.92;
     }
 
-    private static boolean isDuplicateOfAny(Block block, List<Block> kept) {
-        for (Block existing : kept) {
-            if (blocksDuplicate(block, existing)) return true;
+    private static int duplicateIndexOf(Block block, List<Block> kept) {
+        for (int i = 0; i < kept.size(); i++) {
+            if (blocksDuplicate(block, kept.get(i))) return i;
         }
-        return false;
+        return -1;
+    }
+
+    /**
+     * Overlapping paraphrases are treated as one block, but the longer text always
+     * wins so a paragraph that repeats a shorter answer and adds extra detail is
+     * never discarded in favour of the shorter version.
+     */
+    private static boolean isRicher(Block candidate, Block existing) {
+        return candidate.normalized().length() > existing.normalized().length();
     }
 
     private static boolean blocksDuplicate(Block a, Block b) {

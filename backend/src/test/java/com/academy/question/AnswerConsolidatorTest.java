@@ -52,6 +52,40 @@ class AnswerConsolidatorTest {
     }
 
     @Test
+    void keepsExtraTechnicalDetailsWhenOneParagraphContainsAnother() {
+        String extra = "Also store the ISO currency code beside the minor-unit amount and reject mixed currencies in the constructor.";
+        String quick = BASE;
+        String detailed = BASE + " " + extra;
+        String realWorld = "During a checkout migration, keeping currency beside minor units prevented a 100x conversion error in the ledger.";
+
+        AnswerConsolidator.Result result = AnswerConsolidator.consolidate(quick, detailed, realWorld);
+
+        assertTrue(result.changed());
+        assertTrue(result.quick().contains(BASE));
+        assertTrue(result.quick().contains("ISO currency code"), "overlapping detailed paragraph must not be dropped when it carries extra detail");
+        assertEquals("", result.detailed());
+        assertEquals(realWorld, result.realWorld());
+        assertEquals(1, result.removedBlocks());
+    }
+
+    @Test
+    void keepsExtraDetailsWhenMergingASimilarAnswerFamily() {
+        String extra = "Also store the ISO currency code beside the minor-unit amount and reject mixed currencies in the constructor.";
+        String quick = BASE;
+        String detailed = BASE + " " + extra;
+        String realWorld = BASE;
+
+        AnswerConsolidator.Result result = AnswerConsolidator.consolidate(quick, detailed, realWorld);
+
+        assertTrue(result.changed());
+        assertTrue(result.quick().contains(BASE));
+        assertTrue(result.quick().contains("ISO currency code"));
+        assertEquals("", result.detailed());
+        assertEquals("", result.realWorld());
+        assertEquals(2, result.removedBlocks());
+    }
+
+    @Test
     void removesRepeatedParagraphsWithinASectionWhileKeepingTheFirstOccurrence() {
         String quick = "Explain why a database index speeds up selective lookups but adds write amplification and storage cost.";
         String paragraph = "Composite indexes follow the leftmost-prefix rule: a query filtering on the first column can use index (a, b), while a query filtering only on b generally cannot.";
